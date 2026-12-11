@@ -1,0 +1,4 @@
+.superpowers/
+.claude/
+/target
+fixtures/gateway/.secret/
