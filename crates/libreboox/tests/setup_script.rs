@@ -555,6 +555,37 @@ async fn undo_without_libreboox_restores_from_the_tablets_copy() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_without_a_setup_code_uses_only_the_tablets_copy_and_asks_libreboox_nothing() {
+    let e = env(true).await;
+    assert!(e.setup().await.status.success());
+    e.replug();
+    let o = e.run(&[&e.url, "undo"], &[]).await;
+    let text = out(&o);
+    assert!(o.status.success(), "{text}");
+    // Said in one line; not one request to libreboox.
+    assert_eq!(text.matches("No setup code").count(), 1, "{text}");
+    assert!(text.contains("tablet's copy"), "{text}");
+    assert_eq!(read(&e.tablet.join("curl-log")), "", "no request to libreboox");
+    assert!(!text.contains("cannot be reached") && !text.contains("could not be told"), "{text}");
+    assert_eq!(e.state("pkg/com.onyx.igetshop"), "0");
+    assert_eq!(e.state("pkg/com.onyx.appmarket"), "0");
+    assert!(!e.tablet.join("set/secure/always_on_vpn_app").exists());
+    assert_eq!(e.state("set/global/private_dns_mode"), "NULL");
+    // libreboox still holds the entries: it was not asked.
+    assert_eq!(e.record().await.unwrap().entries.len(), STOCK_ENTRIES.len());
+    assert!(text.contains("not updated") || text.contains("not contacted"), "{text}");
+    let calls = read(&e.tablet.join("calls"));
+    assert_eq!(calls.lines().last().unwrap(), "finish", "{calls}");
+
+    // Setup and Update still need a code; with a code, Undo asks libreboox as before.
+    for mode in ["setup", "update"] {
+        let o = e.run(&[&e.url, mode], &[]).await;
+        assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+        assert!(out(&o).contains("No setup code"), "{}", out(&o));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_with_no_record_anywhere_changes_nothing() {
     let e = env(false).await;
     write(&e.tablet.join(format!("pkg/{COMPANION}")), "1\n");

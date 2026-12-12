@@ -233,13 +233,13 @@ One operation from libreboox's web app does all of it: the companion is installe
 3. The tablet asks "Allow USB debugging?": tap **Allow**. The browser keeps its own key, so this is asked once per browser. These two prompts are the only taps.
 4. The page shows each step and its result as text. It ends with the tablet's restart.
 
-**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On **Set up tablet**, press **Set up**: the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` from the page, plug the tablet in, and run:
+**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, press the **Set up tablet** button (**Update the companion** or **Undo setup** in the other modes; **Set up** is the button of the in-browser runner): the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` once from the page and keep it on your computer (offline Undo needs it, see below), plug the tablet in, and run:
 
 ```sh
 LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org setup
 ```
 
-Passing the code in the environment keeps it out of the process list. The form `sh libreboox-setup.sh https://libreboox.example.org <code> setup` works too. The script does the same steps and prints each one. Allow on the tablet is asked once per computer.
+Passing the code in the environment keeps it out of the process list. The form `sh libreboox-setup.sh https://libreboox.example.org <code> setup` works too. The script does the same steps and prints each one. Allow on the tablet is asked once per computer. The script is a POSIX `sh` script and is tested on Linux; macOS and the BSDs are untested.
 
 **What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; RethinkDNS (install, VPN permission, always-on VPN with lockdown off, Private DNS Automatic); finish. Every change is recorded first, on libreboox and on the tablet, so Undo can restore it. Running setup again does no harm, so an unplugged cable is fixed by starting over.
 
@@ -249,7 +249,13 @@ Passing the code in the environment keeps it out of the process list. The form `
 
 **Update the companion.** Upload the newer APK (same key), open **Set up tablet**, choose **Update**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
-**Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached or has no record, only the command-line script can undo, from the copy of the record kept on the tablet (the browser page is served by libreboox): `sh libreboox-setup.sh https://libreboox.example.org <code> undo`, with a setup code if you still have one (`LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org undo`). Where the two copies differ, the tablet's copy wins and the script says so. The companion stays installed. The tablet restarts afterwards.
+**Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached or has no record, only the command-line script can undo, from the copy of the record kept on the tablet (the browser page is served by libreboox, so download `libreboox-setup.sh` once and keep it on your computer). Without a setup code, run:
+
+```sh
+sh libreboox-setup.sh https://libreboox.example.org undo
+```
+
+The script then does not contact libreboox at all and restores from the tablet's copy only (it says so); libreboox still lists the setup until you run Undo again with a code. With a setup code it also asks libreboox, and carries on from the tablet's copy if libreboox cannot be reached: `LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org undo`. Where the two copies differ, the tablet's copy wins and the script says so. The companion stays installed. The tablet restarts afterwards.
 
 **Return to stock** stays in the companion (Return restores the BOOX settings); do it before a firmware update (section 10).
 

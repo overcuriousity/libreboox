@@ -1,13 +1,16 @@
 #!/bin/sh
 # libreboox-setup.sh: sets up a BOOX tablet for libreboox over USB, using Google's adb.
 #
-#   sh libreboox-setup.sh URL SETUPCODE [setup|update|undo]
 #   LIBREBOOX_SETUP_CODE=SETUPCODE sh libreboox-setup.sh URL [setup|update|undo]
+#   sh libreboox-setup.sh URL SETUPCODE [setup|update|undo]
+#   sh libreboox-setup.sh URL undo                      (no setup code: offline Undo)
 #
 # URL is your libreboox (https://libreboox.example.org). The setup code comes from libreboox:
-# Devices, Set up tablet; it is valid for 30 minutes. The second form keeps the code out of the
-# process list. Undo also works while libreboox cannot be reached: it then uses the tablet's copy
-# of the setup record.
+# Devices, Set up tablet; it is valid for 30 minutes. The first form keeps the code out of the
+# process list. With two arguments the second is the mode when it is setup, update or undo, else
+# the setup code. Undo also works while libreboox cannot be reached: it then uses the tablet's copy
+# of the setup record. Without a setup code, Undo does not contact libreboox at all and uses only
+# the tablet's copy. Keep a copy of this script on your computer for that case.
 #
 # The script runs the step list libreboox serves and reports each step back. It needs adb (Google's
 # Android SDK Platform-Tools), curl and the usual POSIX tools; it installs nothing on this computer
@@ -46,8 +49,9 @@ say() { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
 
 usage() {
-    warn "Usage: sh libreboox-setup.sh URL SETUPCODE [setup|update|undo]"
-    warn "   or: LIBREBOOX_SETUP_CODE=SETUPCODE sh libreboox-setup.sh URL [setup|update|undo]"
+    warn "Usage: LIBREBOOX_SETUP_CODE=SETUPCODE sh libreboox-setup.sh URL [setup|update|undo]"
+    warn "   or: sh libreboox-setup.sh URL SETUPCODE [setup|update|undo]"
+    warn "   or: sh libreboox-setup.sh URL undo   (no setup code: Undo from the tablet's copy only)"
     [ $# -eq 0 ] || warn "$*"
     exit 2
 }
@@ -720,7 +724,12 @@ esac
 # Read once; no child process (adb, curl, …) gets it through the environment.
 unset LIBREBOOX_SETUP_CODE
 is_mode "$MODE" || usage "The mode is setup, update or undo."
-[ -n "$CODE" ] || usage "No setup code: give it as the second argument or in LIBREBOOX_SETUP_CODE."
+# Undo without a setup code: offline, from the tablet's copy only (libreboox is not contacted).
+OFFLINE=
+if [ -z "$CODE" ]; then
+    [ "$MODE" = undo ] || usage "No setup code: give it in LIBREBOOX_SETUP_CODE or as the second argument."
+    OFFLINE=1
+fi
 case $CODE in *[!A-Za-z0-9_-]*) usage "That is not a setup code: copy it again from libreboox." ;; esac
 [ ${#CODE} -le 128 ] || usage "That is not a setup code: copy it again from libreboox."
 case $URL in
@@ -763,7 +772,12 @@ printf 'Authorization: Setup %s\n' "$CODE" >"$T/auth"
 
 say "libreboox: $MODE over USB, with $URL"
 STEPS=$T/steps
-if ! http GET "/api/v1/setup/steps?mode=$MODE&format=lines" "$STEPS"; then
+if [ -n "$OFFLINE" ]; then
+    say "No setup code: Undo uses only the tablet's copy of the setup record and does not contact libreboox."
+    MISSED=1
+    UNREACHABLE=1
+    undo_lines >"$STEPS"
+elif ! http GET "/api/v1/setup/steps?mode=$MODE&format=lines" "$STEPS"; then
     if [ "$MODE" != undo ]; then
         die "libreboox cannot be reached at $URL: $(clean <"$T/curl.err")"
     fi
@@ -811,7 +825,10 @@ if [ "$SIGNED_IN" = 0 ]; then
     say "The tablet did not sign in to libreboox within 5 minutes. Check that it is on Wi-Fi, then open"
     say "libreboox Companion on the tablet to see what it says."
 fi
-if [ -n "$MISSED" ]; then
+if [ -n "$OFFLINE" ]; then
+    say "libreboox was not contacted, so it was not updated: it still lists this tablet's setup."
+    say "Run undo again with a setup code once libreboox is reachable to bring it up to date."
+elif [ -n "$MISSED" ]; then
     say "libreboox could not be reached, so it was not updated: it still lists this tablet's setup."
     [ -z "$UNREACHABLE" ] || say "Run undo again once libreboox is reachable to bring it up to date."
 fi
