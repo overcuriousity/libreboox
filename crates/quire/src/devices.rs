@@ -173,8 +173,10 @@ impl Store {
         Ok(row.and_then(|r| r.id))
     }
 
-    /// Marks the device revoked by `by` and deletes its grants. `false` when it was already revoked:
-    /// then the first revoke's time and author stay, so a later revoke never makes it undoable.
+    /// Marks the device revoked by `by`. `false` when it was already revoked: then the first revoke's
+    /// time and author stay, so a later revoke never makes it undoable. A companion's revoke deletes
+    /// the grants at once; an owner's keeps them for Undo (every grant lookup needs an unrevoked
+    /// device, so they are inert) until [`Store::purge_revoked_grants`] runs after [`UNDO_SECS`].
     pub async fn revoke_device(&self, id: &str, by: Revoker) -> Result<bool, Error> {
         let now = (self.clock)();
         let by = by.as_str();
@@ -188,18 +190,30 @@ impl Store {
         .execute(&mut *tx)
         .await
         .map_err(OcError::from)?;
-        sqlx::query!("DELETE FROM grants WHERE device_id = ?", id).execute(&mut *tx).await.map_err(OcError::from)?;
+        if by == Revoker::Companion.as_str() {
+            sqlx::query!("DELETE FROM grants WHERE device_id = ?", id)
+                .execute(&mut *tx)
+                .await
+                .map_err(OcError::from)?;
+        }
         tx.commit().await.map_err(OcError::from)?;
         Ok(done.rows_affected() == 1)
     }
 
-    /// Undoes `revoke_device`. Deleted grants are not restored.
-    pub async fn unrevoke_device(&self, id: &str) -> Result<(), Error> {
-        sqlx::query!("UPDATE device SET revoked = 0 WHERE id = ?", id)
-            .execute(self.pool())
-            .await
-            .map_err(OcError::from)?;
-        Ok(())
+    /// Deletes the grants of every device whose revoke can no longer be undone. The number deleted.
+    pub async fn purge_revoked_grants(&self) -> Result<u64, Error> {
+        let since = (self.clock)() - UNDO_SECS;
+        let owner = Revoker::Owner.as_str();
+        let done = sqlx::query!(
+            "DELETE FROM grants WHERE device_id IN (SELECT id FROM device WHERE revoked = 1
+               AND NOT (revoked_by IS ? AND revoked_at IS NOT NULL AND revoked_at >= ?))",
+            owner,
+            since
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(done.rows_affected())
     }
 
     /// Undoes an owner's revoke made at most [`UNDO_SECS`] ago. `false` when there is none to undo;
@@ -277,7 +291,14 @@ pub async fn revoke(st: &AppState, id: &str, by: Revoker) -> Result<bool, Error>
         Revoker::Companion => end_sessions(st, id).await,
         Revoker::Owner => {
             let (st, id) = (st.clone(), id.to_owned());
-            tokio::spawn(async move { end_sessions(&st, &id).await });
+            tokio::spawn(async move {
+                end_sessions(&st, &id).await;
+                // Once Undo is over the grants go; a restart in between leaves it to the next start.
+                tokio::time::sleep(std::time::Duration::from_secs(UNDO_SECS.unsigned_abs() + 1)).await;
+                if let Err(e) = st.store.purge_revoked_grants().await {
+                    tracing::warn!("Could not delete a revoked device's grants: {e}");
+                }
+            });
         }
     }
     Ok(changed)

@@ -823,3 +823,36 @@ async fn the_page_says_template_files_are_public() {
     let page = h.page("/integrations").await;
     assert!(page.contains("Files in this folder are public."), "{page}");
 }
+
+async fn grant_count(h: &Harness) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM grants").fetch_one(h.store.pool()).await.unwrap()
+}
+
+/// Undo restores the device's sync too: its grants stay through the Undo window (inert, as every
+/// lookup needs an unrevoked device) and are deleted once the revoke can no longer be undone.
+#[tokio::test]
+async fn owner_undo_keeps_the_grants_and_a_final_revoke_deletes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let (id, _) = h.enroll().await;
+    let far = h.now.load(Ordering::SeqCst) + 86_400;
+    sqlx::query("INSERT INTO grants (id, device_id, kind, expires_at) VALUES ('g1', ?, 'oss', ?)")
+        .bind(&id)
+        .bind(far)
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+
+    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    assert_eq!(grant_count(&h).await, 1);
+    h.now.fetch_add(5, Ordering::SeqCst);
+    assert_eq!(h.store.purge_revoked_grants().await.unwrap(), 0, "purged inside the Undo window");
+    assert_eq!(h.post(&format!("/devices/{id}/restore"), "").await.status(), StatusCode::OK);
+    assert!(!h.store.list_devices().await.unwrap()[0].revoked);
+    assert_eq!(grant_count(&h).await, 1);
+
+    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    h.now.fetch_add(11, Ordering::SeqCst);
+    assert_eq!(h.store.purge_revoked_grants().await.unwrap(), 1);
+    assert_eq!(grant_count(&h).await, 0);
+}

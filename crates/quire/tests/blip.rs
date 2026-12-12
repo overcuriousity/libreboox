@@ -31,6 +31,8 @@ struct Upstream {
     addr: String,
     heads: Arc<Mutex<Vec<String>>>,
     status: Arc<AtomicU16>,
+    /// A backend session the Gateway no longer knows: answered `401`.
+    lost: Arc<Mutex<Option<String>>>,
 }
 
 impl Upstream {
@@ -40,6 +42,7 @@ impl Upstream {
             addr: listener.local_addr().unwrap().to_string(),
             heads: Arc::default(),
             status: Arc::new(AtomicU16::new(101)),
+            lost: Arc::default(),
         };
         let u = up.clone();
         tokio::spawn(async move {
@@ -49,7 +52,10 @@ impl Upstream {
                 tokio::spawn(async move {
                     let head = read_head(&mut s).await;
                     u.heads.lock().unwrap().push(head.clone());
-                    let status = u.status.load(Ordering::SeqCst);
+                    let lost = u.lost.lock().unwrap().clone().is_some_and(|l| {
+                        header_of(&head, "cookie").is_some_and(|c| c == format!("SyncGatewaySession={l}"))
+                    });
+                    let status = if lost { 401 } else { u.status.load(Ordering::SeqCst) };
                     if status != 101 {
                         let reply = format!("HTTP/1.1 {status} No\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno");
                         s.write_all(reply.as_bytes()).await.unwrap();
@@ -469,6 +475,33 @@ async fn gateway_refusal_is_relayed_without_upgrade() {
         assert_eq!(status_of(&head), want, "Gateway {gw}: {head}");
         assert!(header_of(&head, "upgrade").is_none());
     }
+}
+
+/// The Gateway lost the backend session (data reset, restore, an owner's Undo after revoke ended
+/// the sessions): quire drops it, makes a new one and connects with that, in the same request.
+#[tokio::test]
+async fn a_backend_session_the_gateway_lost_is_replaced() {
+    let fake = FakeGateway::start("neocloud").await;
+    let up = Upstream::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), &fake.url, &up.addr).await;
+    let d = device(&s, "3f2b8c1e-0d4a-4b6e-9a57-1c2d3e4f5a6b").await;
+    let p = quire::gateway::principal(&d.id);
+    let old = fake.sessions_of(&p).pop().unwrap();
+    *up.lost.lock().unwrap() = Some(old.clone());
+
+    let (mut t, head) = upgrade(&s.addr, "/replicate/_blipsync", Some(&d.front)).await;
+    assert_eq!(status_of(&head), 101, "{head}");
+    assert_eq!(roundtrip(&mut t, b"after").await, b"after");
+    let stored: String = sqlx::query_scalar("SELECT backend_session FROM grants WHERE id = ?")
+        .bind(token_hash(&d.front))
+        .fetch_one(s.store.pool())
+        .await
+        .unwrap();
+    assert_ne!(stored, old);
+    let heads = up.heads();
+    assert_eq!(heads.len(), 2, "{heads:?}");
+    assert_eq!(header_of(&heads[1], "cookie"), Some(format!("SyncGatewaySession={stored}")));
 }
 
 /// Against the real Sync Gateway fixture (`scripts/gateway-fixture.sh up`): an upgrade through quire

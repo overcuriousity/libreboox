@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM grants WHERE device_id IN (SELECT id FROM device WHERE revoked = 1\n               AND NOT (revoked_by IS ? AND revoked_at IS NOT NULL AND revoked_at >= ?))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "03c7de655301dea8d1f1be6e46a58d62c3b3c9ec8e5bc33b1316ff3f9cecfa9c"
+}

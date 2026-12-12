@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE grants SET backend_session = NULL, backend_expires = NULL\n             WHERE id = ? AND kind = 'session' AND backend_session = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "88f84923a3e48798a1204bd906135b3620cc40bd58db19d38d993c26d8dee6b6"
+}

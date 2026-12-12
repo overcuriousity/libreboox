@@ -54,6 +54,7 @@ impl AppState {
                 tracing::info!("Deleted {pruned} app password(s) of removed Nextcloud accounts");
             }
         }
+        store.purge_revoked_grants().await?;
         let scrubbed = sinks::scrub(&store).await?;
         if scrubbed > 0 {
             tracing::info!("Rewrote {scrubbed} request record row(s) that held identifiers");

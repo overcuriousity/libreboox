@@ -96,6 +96,21 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
+    /// Forgets grant `id`'s backend session if it is still `backend`, so the next connect makes a
+    /// new one.
+    async fn drop_backend_session(&self, id: &str, backend: &str) -> Result<(), Error> {
+        sqlx::query!(
+            "UPDATE grants SET backend_session = NULL, backend_expires = NULL
+             WHERE id = ? AND kind = 'session' AND backend_session = ?",
+            id,
+            backend
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
     /// The watchdog's check: `true` while grant `id` is live. One indexed read per call; the expiry
     /// is pushed forward only once it is more than an hour behind.
     async fn keep_session(&self, id: &str) -> Result<bool, Error> {
@@ -150,23 +165,37 @@ async fn open(st: &AppState, mut req: Request) -> Result<Response, StatusCode> {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let id = token_hash(front_id(req.headers()).ok_or(StatusCode::UNAUTHORIZED)?);
-    let grant = st.store.live_session(&id).await.map_err(|e| internal(&e))?.ok_or(StatusCode::UNAUTHORIZED)?;
-    let backend = backend_session(st, &id, grant).await?;
-    let upstream = upstream_request(st, &req, &backend)?;
     let client = hyper::upgrade::on(&mut req);
-    let (headers, backend_io) = match tokio::time::timeout(CONNECT_TIMEOUT, connect(st, upstream)).await {
-        Ok(Ok(Ok(up))) => up,
-        Ok(Ok(Err(status))) => {
-            tracing::warn!(route = "replicate", %status, "Sync Gateway refused the replication upgrade");
-            return Err(if status == StatusCode::UNAUTHORIZED { status } else { StatusCode::SERVICE_UNAVAILABLE });
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(route = "replicate", "Sync Gateway did not take the replication upgrade: {e}");
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
-        }
-        Err(_) => {
-            tracing::warn!(route = "replicate", "Sync Gateway did not answer the replication upgrade in time");
-            return Err(StatusCode::SERVICE_UNAVAILABLE);
+    let mut retried = false;
+    let (headers, backend_io) = loop {
+        let grant = st.store.live_session(&id).await.map_err(|e| internal(&e))?.ok_or(StatusCode::UNAUTHORIZED)?;
+        let backend = backend_session(st, &id, grant).await?;
+        let upstream = upstream_request(st, &req, &backend)?;
+        match tokio::time::timeout(CONNECT_TIMEOUT, connect(st, upstream)).await {
+            Ok(Ok(Ok(up))) => break up,
+            // The Gateway no longer knows the backend session (its data was reset or restored, or
+            // an owner's revoke ended it before Undo): drop it, and connect once more with a new one.
+            Ok(Ok(Err(StatusCode::UNAUTHORIZED))) if !retried => {
+                tracing::info!(route = "replicate", "Sync Gateway refused the backend session; replacing it");
+                st.store.drop_backend_session(&id, &backend).await.map_err(|e| internal(&e))?;
+                retried = true;
+            }
+            Ok(Ok(Err(status))) => {
+                tracing::warn!(route = "replicate", %status, "Sync Gateway refused the replication upgrade");
+                if status == StatusCode::UNAUTHORIZED {
+                    st.store.drop_backend_session(&id, &backend).await.map_err(|e| internal(&e))?;
+                    return Err(status);
+                }
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(route = "replicate", "Sync Gateway did not take the replication upgrade: {e}");
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            Err(_) => {
+                tracing::warn!(route = "replicate", "Sync Gateway did not answer the replication upgrade in time");
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
         }
     };
     tokio::spawn(tunnel(st.store.clone(), id, client, backend_io));

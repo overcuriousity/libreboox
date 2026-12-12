@@ -237,10 +237,6 @@ async fn revoke_blocks_companion_and_native_tokens() {
     let grants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grants").fetch_one(h.store.pool()).await.unwrap();
     assert_eq!(grants, 0);
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
-    // Undo.
-    h.store.unrevoke_device(id).await.unwrap();
-    assert_eq!(call(&h, Method::GET, "/api/v1/companion/status", Some(tok), None).await.0, StatusCode::OK);
-    assert_eq!(h.store.device_by_bearer(&bearer).await.unwrap().as_deref(), Some(id));
 }
 
 #[tokio::test]
