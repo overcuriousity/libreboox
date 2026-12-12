@@ -2,6 +2,8 @@
 
 libreboox and Sync Gateway on one Linux server with systemd, nginx in front. One owner; the server is not shared with other users.
 
+Which BOOX endpoints libreboox answers, blocks or leaves to BOOX: [endpoints.md](endpoints.md).
+
 ## What runs where
 
 | Process | Listens on | Reachable from |

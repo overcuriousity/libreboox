@@ -7,6 +7,7 @@ libreboox answers a BOOX tablet's cloud calls on your own server: sign-in, note 
 Note sync runs through Couchbase Sync Gateway 3.2.2 Community, next to libreboox on the same server, reached only over loopback. The tablet side is libreboox Companion, in its own repository.
 
 - Deploy: [docs/guide.md](docs/guide.md)
+- What the tablet calls, what libreboox replaces and what it cannot: [docs/endpoints.md](docs/endpoints.md)
 - Offline install, update, rollback: [AIRGAP.md](AIRGAP.md)
 - Security reports: [SECURITY.md](SECURITY.md)
 
