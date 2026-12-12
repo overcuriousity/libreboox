@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.3] - 2026-12-13
+
 ### Added
 
 - `install.sh --system` sets up Sync Gateway 3.2.2 Community: the package (downloaded from `packages.couchbase.com` over https and checked against SHA-256 values pinned in `install.sh`), installed with `apt-get --no-remove` (Debian, Ubuntu) or `rpm` (Fedora, RHEL; Couchbase's rpm has no digests, so the pinned SHA-256 stands in), the drop-in that silences the package's own service, `/etc/sync-gateway/libreboox.json` (only when missing; `LIBREBOOX_GATEWAY_RECONFIGURE=1` rewrites it, keeping the old file as `.bak` and its rosmar directory), `sync-gateway.service`, enabled and started, then waits for the admin API on loopback and reports it in the summary. It runs on a first install, on an update of an install that has none yet, and on a re-run of the same version. A 3.2.2 already installed is kept, another version is left alone with a warning; a failure only warns: fix the cause and run the installer again. `LIBREBOOX_GATEWAY=0` skips it; a user install points at the guide. Couchbase's Community Edition licence forbids redistribution, so no release bundle carries the package.
