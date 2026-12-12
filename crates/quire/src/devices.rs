@@ -81,7 +81,7 @@ impl Store {
     ) -> Result<Option<Enrolled>, Error> {
         let now = (self.clock)();
         let code_hash = token_hash(&normalize(code));
-        let hint = token_hash(native_device_id);
+        let hint = self.device_hash(native_device_id);
         let (login, companion) = (token(), token());
         let (login_hash, companion_hash) = (token_hash(&login), token_hash(&companion));
         let mut tx = self.pool().begin().await.map_err(OcError::from)?;
@@ -105,7 +105,8 @@ impl Store {
         .await
         .map_err(OcError::from)?;
         let (device_id, account) = if let Some(p) = prev {
-            if p.identity_hint.as_deref() != Some(hint.as_str()) {
+            // No hint: stored before hints were keyed; this enrollment's identity is taken.
+            if p.identity_hint.as_deref().is_some_and(|h| h != hint) {
                 return Ok(None);
             }
             sqlx::query!("DELETE FROM grants WHERE device_id = ?", p.id)
@@ -113,9 +114,10 @@ impl Store {
                 .await
                 .map_err(OcError::from)?;
             sqlx::query!(
-                "UPDATE device SET model = ?, login_hash = ?, companion_hash = ?, bearer_hash = NULL, \
-                 bearer_expires = NULL, revoked = 0 WHERE id = ?",
+                "UPDATE device SET model = ?, identity_hint = ?, login_hash = ?, companion_hash = ?, \
+                 bearer_hash = NULL, bearer_expires = NULL, revoked = 0 WHERE id = ?",
                 model,
+                hint,
                 login_hash,
                 companion_hash,
                 p.id

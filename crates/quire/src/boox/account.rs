@@ -129,11 +129,11 @@ impl Store {
     }
 }
 
-/// `token_hash` of the lowercased, trimmed `DeviceUniqueId` (else `Mac`) header.
-fn fingerprint(headers: &HeaderMap) -> Option<String> {
+/// [`Store::device_hash`] of the lowercased, trimmed `DeviceUniqueId` (else `Mac`) header.
+fn fingerprint(store: &Store, headers: &HeaderMap) -> Option<String> {
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).filter(|v| !v.is_empty());
     let v = get("DeviceUniqueId").or_else(|| get("Mac"))?.trim().to_ascii_lowercase();
-    (!v.is_empty() && v.len() <= FINGERPRINT_MAX).then(|| token_hash(&v))
+    (!v.is_empty() && v.len() <= FINGERPRINT_MAX).then(|| store.device_hash(&v))
 }
 
 /// `Authorization: Bearer <t>`, or Onyx's storage SDK's bare 43-character base64url value.
@@ -211,7 +211,7 @@ fn core_feature() -> Response {
 
 async fn signin(st: &AppState, path: &str, req: Request) -> Result<Response, Fail> {
     let (parts, body) = req.into_parts();
-    let fp = fingerprint(&parts.headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let fp = fingerprint(&st.store, &parts.headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let bytes = to_bytes(body, BODY_MAX).await.map_err(|_| StatusCode::BAD_REQUEST)?;
     let field = |name: &str| {
         url::form_urlencoded::parse(&bytes).find(|(k, _)| k == name).map(|(_, v)| v.into_owned()).unwrap_or_default()

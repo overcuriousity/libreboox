@@ -161,6 +161,30 @@ async fn reenroll_same_installation_reuses_device() {
     assert_eq!(h.store.list_devices().await.unwrap().len(), 1);
 }
 
+/// The native identity is stored keyed (HMAC with the installation's secret), never as a plain
+/// hash; a device stored before that (no hint) adopts the identity of its next enrollment.
+#[tokio::test]
+async fn native_identity_is_stored_keyed_and_a_missing_one_is_adopted() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c1 = h.store.issue_enrollment_code().await.unwrap();
+    enroll(&h, &c1, INSTALL_A, "serial-1").await;
+    let hint = || async {
+        sqlx::query_scalar::<_, Option<String>>("SELECT identity_hint FROM device")
+            .fetch_one(h.store.pool())
+            .await
+            .unwrap()
+    };
+    assert_eq!(hint().await, Some(h.store.device_hash("serial-1")));
+    assert_ne!(hint().await, Some(quire::store::token_hash("serial-1")));
+    sqlx::query("UPDATE device SET identity_hint = NULL").execute(h.store.pool()).await.unwrap();
+    let c2 = h.store.issue_enrollment_code().await.unwrap();
+    assert_eq!(enroll(&h, &c2, INSTALL_A, "serial-1").await.0, StatusCode::OK);
+    assert_eq!(hint().await, Some(h.store.device_hash("serial-1")));
+    let c3 = h.store.issue_enrollment_code().await.unwrap();
+    assert_eq!(enroll(&h, &c3, INSTALL_A, "serial-2").await.0, StatusCode::UNAUTHORIZED);
+}
+
 #[tokio::test]
 async fn reenroll_with_other_native_device_is_rejected() {
     let dir = tempfile::tempdir().unwrap();

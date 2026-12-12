@@ -147,7 +147,10 @@ async fn signin_issues_bearer_and_binds_fingerprint() {
     // The fingerprint is bound (hashed, lowercased, trimmed); the bearer works.
     let fp: Option<String> =
         sqlx::query_scalar("SELECT fingerprint FROM device").fetch_one(h.store.pool()).await.unwrap();
-    assert_eq!(fp.unwrap(), quire::store::token_hash("aa:bb"));
+    // Keyed by the installation's own secret, so a stolen database does not give the MAC away.
+    let fp = fp.unwrap();
+    assert_eq!(fp, h.store.device_hash("aa:bb"));
+    assert_ne!(fp, quire::store::token_hash("aa:bb"));
     assert_eq!(send(&h, get("/api/1/users/me").bearer(token)).await.0, StatusCode::OK);
     // The same fingerprint may sign in again; the Mac header is the fallback.
     let (s, _) = send(&h, get("/api/1/users/signin").post().device(None).form(signin_form(&h, &h.login))).await;

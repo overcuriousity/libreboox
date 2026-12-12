@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit, Mac};
 use oc_kit::OcError;
 use rand::RngExt;
 use sha2::{Digest, Sha256};
@@ -43,6 +44,8 @@ fn system_clock() -> Clock {
 pub struct Store {
     pool: SqlitePool,
     uid: Arc<str>,
+    /// The key of [`Store::device_hash`]: one SHA-256 block, so HMAC uses it as it is.
+    device_key: Arc<[u8; 64]>,
     pub(crate) clock: Clock,
 }
 
@@ -55,22 +58,42 @@ impl Store {
         let mut m = sqlx::migrate!("./migrations");
         m.set_ignore_missing(true);
         m.run(&pool).await.map_err(OcError::internal)?;
-        let uid = Self::ensure_identity(&pool).await?;
-        Ok(Self { pool, uid: uid.into(), clock: system_clock() })
+        let (uid, key) = Self::ensure_identity(&pool).await?;
+        let key: [u8; 64] = hex::decode(key)
+            .ok()
+            .and_then(|k| k.try_into().ok())
+            .ok_or_else(|| Error::Config("The stored device key is not 64 bytes of hex.".into()))?;
+        Ok(Self { pool, uid: uid.into(), device_key: Arc::new(key), clock: system_clock() })
     }
 
-    /// Inserts the identity row if absent (a concurrent first start cannot create two) and reads it back.
-    async fn ensure_identity(pool: &SqlitePool) -> Result<String, Error> {
+    /// Inserts the identity row if absent (a concurrent first start cannot create two), gives it a
+    /// device key if it has none, and reads both back.
+    async fn ensure_identity(pool: &SqlitePool) -> Result<(String, String), Error> {
         let fresh = new_uid();
         sqlx::query!("INSERT OR IGNORE INTO identity (id, uid) VALUES (1, ?)", fresh)
             .execute(pool)
             .await
             .map_err(OcError::from)?;
-        let row = sqlx::query!(r#"SELECT uid AS "uid!" FROM identity WHERE id = 1"#)
+        let mut key = [0u8; 64];
+        rand::rng().fill(&mut key);
+        let key = hex::encode(key);
+        sqlx::query!("UPDATE identity SET device_key = ? WHERE id = 1 AND device_key IS NULL", key)
+            .execute(pool)
+            .await
+            .map_err(OcError::from)?;
+        let row = sqlx::query!(r#"SELECT uid AS "uid!", device_key AS "key!" FROM identity WHERE id = 1"#)
             .fetch_one(pool)
             .await
             .map_err(OcError::from)?;
-        Ok(row.uid)
+        Ok((row.uid, row.key))
+    }
+
+    /// A device identifier (MAC, serial) as stored: HMAC-SHA256 under this installation's key, hex.
+    /// Without the key the stored value cannot be brute-forced back to the identifier.
+    pub fn device_hash(&self, raw: &str) -> String {
+        let mut mac = <Hmac<Sha256> as KeyInit>::new(&(*self.device_key).into());
+        mac.update(raw.as_bytes());
+        hex::encode(mac.finalize().into_bytes())
     }
 
     /// The same store with another clock (tests).
@@ -185,6 +208,18 @@ mod tests {
         assert_eq!(second.uid(), uid);
         let rows = sqlx::query_scalar!("SELECT COUNT(*) FROM identity").fetch_one(second.pool()).await.unwrap();
         assert_eq!(rows, 1);
+    }
+
+    #[tokio::test]
+    async fn device_hash_is_keyed_per_installation_and_stable() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = Store::open(a.path()).await.unwrap();
+        let h = first.device_hash("aa:bb:cc:dd:ee:ff");
+        assert_eq!(h.len(), 64);
+        assert_ne!(h, token_hash("aa:bb:cc:dd:ee:ff"));
+        drop(first);
+        assert_eq!(Store::open(a.path()).await.unwrap().device_hash("aa:bb:cc:dd:ee:ff"), h);
+        assert_ne!(Store::open(b.path()).await.unwrap().device_hash("aa:bb:cc:dd:ee:ff"), h);
     }
 
     #[tokio::test]
