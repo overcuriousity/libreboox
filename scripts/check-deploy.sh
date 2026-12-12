@@ -2,7 +2,8 @@
 # Checks a quire deployment. Needs no credentials.
 #
 #   check-deploy.sh                    check the deploy files in this repository
-#   check-deploy.sh https://HOST       check a running server through its public address
+#   check-deploy.sh https://HOST       check a running server through its public address (and, run
+#                                      on that server, that the package's sync_gateway is stopped)
 #
 # Options for the second form:
 #   --plain-http        skip the TLS check, for a local quire without nginx
@@ -139,7 +140,7 @@ check_server() {
   esac
 
   if [ -z "$connect" ] && [ "$plain" = 0 ]; then
-    for port in 4984 4985; do
+    for port in 4984 4985 4986; do
       if curl -s --noproxy '*' --connect-timeout 3 --max-time 5 -o /dev/null "http://$host:$port/" 2>/dev/null; then
         fail "Sync Gateway port $port answers on $host"
       else
@@ -149,13 +150,23 @@ check_server() {
   fi
 }
 
+# Run on the server itself: the package's own sync_gateway service must not be running.
+check_package_unit() {
+  command -v systemctl >/dev/null || return 0
+  if systemctl is-active --quiet sync_gateway 2>/dev/null; then
+    fail "the package's sync_gateway service runs on this machine; see the guide, Sync Gateway step 3"
+  elif systemctl cat sync_gateway >/dev/null 2>&1; then
+    ok "the package's sync_gateway service is not running on this machine"
+  fi
+}
+
 main() {
   local plain=0 connect="" base=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --plain-http) plain=1; shift ;;
       --connect) [ $# -ge 2 ] || { echo "--connect needs ADDR:PORT" >&2; exit 2; }; connect=$2; shift 2 ;;
-      -h | --help) sed -n '2,11p' "$0"; exit 0 ;;
+      -h | --help) sed -n '2,12p' "$0"; exit 0 ;;
       -*) echo "Unknown option: $1" >&2; exit 2 ;;
       *) base=$1; shift ;;
     esac
@@ -165,6 +176,7 @@ main() {
   else
     command -v curl >/dev/null || { echo "curl is needed" >&2; exit 2; }
     check_server "$base" "$plain" "$connect"
+    check_package_unit
   fi
   if [ "$failed" = 0 ]; then echo "deploy check passed"; else echo "deploy check FAILED" >&2; exit 1; fi
 }

@@ -89,7 +89,8 @@ async fn run(cli: Cli) -> Result<(), Error> {
             let cfg = config::load_for_check(&config)?;
             quire::gateway::write_config(&cfg.gateway, &out, &rosmar_dir)?;
             println!(
-                "Wrote {}. Make it readable by the Sync Gateway user, then start Sync Gateway with:\n  sync_gateway {} {}",
+                "Wrote {}. With deploy/sync-gateway.service (it loads the file as a credential), apply it with:\n  \
+                 systemctl restart sync-gateway\nWithout that unit, run:\n  sync_gateway {} {}",
                 out.display(),
                 quire::gateway::FLAGS,
                 out.display()

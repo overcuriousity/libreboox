@@ -74,7 +74,7 @@ Set these in the environment of `sh install.sh`. Every question the installer as
 |---|---|
 | `QUIRE_FORCE=1` | reinstall the same version, or install an older one |
 | `QUIRE_VERIFY` | unset: verify build provenance if `gh` is installed and signed in; `1`: require it; `0`: skip it. Only an online install verifies |
-| `QUIRE_PUBLIC_URL` | the address users type; first install |
+| `QUIRE_PUBLIC_URL` | the https address the tablet and browser use; required on a first install, and the example host is refused |
 | `QUIRE_BIND` | the listen address, default `127.0.0.1:8080`; first install |
 | `QUIRE_ASSUME_DEFAULTS=1` | take the defaults without asking, even with a terminal |
 
@@ -129,10 +129,10 @@ The archive's `.cargo/config.toml` points Cargo at the bundled `vendor/` directo
 
 ## First start
 
-On first start quire creates the account `owner` and logs its password once (`journalctl -u quire | grep 'shown once'`). To set a new one, run the command inside the service's sandbox, so it uses the service's data directory and user:
+On first start quire creates the account `owner` and logs its password once (`journalctl -u quire | grep 'shown once'`). To set a new one, run the command inside the service's sandbox as its own dynamic user (`User=quire`), so it uses the service's data directory and works while quire runs:
 
 ```sh
-systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=quire \
+systemd-run --pty --wait -p DynamicUser=yes -p User=quire -p StateDirectory=quire \
   /usr/local/bin/quire owner-password --config /etc/quire/config.toml
 ```
 

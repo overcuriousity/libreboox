@@ -2,7 +2,8 @@
 # Builds the offline release bundles from the musl binaries in DIST/bin:
 # one archive per target (binary, install files, licences, SHA256SUMS) plus a vendored source archive.
 # Paths can be overridden: INSTALL_SH, SERVICE, NGINX, AIRGAP, CONFIG.
-# quire adds Sync Gateway's unit and config example, the guide and check-deploy.sh.
+# quire adds Sync Gateway's unit and config example, the guide and check-deploy.sh, and takes
+# THIRD-PARTY-LICENSES from scripts/third-party-licenses.sh.
 # REPO (owner/name, default $GITHUB_REPOSITORY) is the release install.sh downloads from.
 set -eu
 
@@ -26,12 +27,8 @@ git archive --format=tar HEAD | tar -C "$dist/src" -xf -
 cargo vendor --locked --versioned-dirs "$dist/src/vendor" | sed 's|^directory = .*|directory = "vendor"|' > "$dist/src/.cargo/config.toml"
 tar -C "$dist" -czf "$out/$app-$version-src-vendored.tar.gz" --transform "s|^src|$app-$version|" src
 
-cargo about generate --locked about.hbs > "$dist/THIRD-PARTY-LICENSES"
-find . -path ./target -prune -o -path "./$dist" -prune -o -type f \
-  \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' \) -print | sort | while read -r f; do
-  printf '\n\n==== %s ====\n\n' "$f" >> "$dist/THIRD-PARTY-LICENSES"
-  cat "$f" >> "$dist/THIRD-PARTY-LICENSES"
-done
+# oc-kit embeds fonts, icons and htmx; their licences come from its source.
+sh scripts/third-party-licenses.sh > "$dist/THIRD-PARTY-LICENSES"
 
 for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   name="$app-$version-$target"

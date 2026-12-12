@@ -179,13 +179,10 @@ main() {
     else
       bind="" url="" # set by ask, through eval
       ask bind BIND "Listen address" 127.0.0.1:8080
-      if is_loopback_bind "$bind"; then
-        ask url PUBLIC_URL "Public URL users type (empty: http://localhost only)" ""
-      else
-        ask url PUBLIC_URL "Public URL users type, e.g. https://$app.example.org" ""
-      fi
-      if [ -z "$url" ] && ! is_loopback_bind "$bind"; then
-        die "public_url is required when binding to $bind; set ${envp}_PUBLIC_URL. Nothing was written."
+      # quire needs an https public_url even on loopback: the tablet reaches it through nginx.
+      ask url PUBLIC_URL "Public URL the tablet and browser use, e.g. https://$app.example.org" ""
+      if [ -z "$url" ]; then
+        die "public_url is required; set ${envp}_PUBLIC_URL. Nothing was written."
       fi
       case "$bind$url" in *[\"\\]*) die "Quotes and backslashes are not allowed in bind or public_url." ;; esac
       stage_config "$bind" "$url"
@@ -195,6 +192,7 @@ main() {
       cat "$work/check.out" >&2
       die "check-config refused the config. Nothing was written."
     }
+    case "$cc_url" in *.example.org*) die "public_url is still the example ($cc_url); set ${envp}_PUBLIC_URL. Nothing was written." ;; esac
 
     install_bin "$bundle/$app"
     mkdir -p "/etc/$app"
@@ -380,13 +378,27 @@ main() {
   fi
   bin="$prefix/bin/$app"
 
+  # The couchbase-sync-gateway package enables its own sync_gateway service on every install and
+  # upgrade, on every interface; this drop-in keeps it from ever starting. Ours is sync-gateway.
+  quiet_package_gateway() {
+    d=/etc/systemd/system/sync_gateway.service.d
+    [ -f "$d/quire.conf" ] && return 0
+    mkdir -p "$d"
+    printf '%s\n' '# Written by quire install.sh: quire runs Sync Gateway as sync-gateway.service.' '[Unit]' \
+      'ConditionPathExists=/nonexistent-quire-disabled' >"$d/quire.conf"
+    systemctl daemon-reload
+    say "Wrote $d/quire.conf: the package's own sync_gateway service never starts."
+  }
+
   if [ "$system" -eq 1 ]; then
     version=$("$bundle/$app" --version 2>/dev/null | cut -d' ' -f2)
     [ -n "$version" ] || die "Cannot run $bundle/$app (wrong architecture, or $work is mounted noexec; set TMPDIR elsewhere)."
     unit="/etc/systemd/system/$app.service"
     if [ ! -f "$unit" ]; then
       first_install
+      quiet_package_gateway
     else
+      quiet_package_gateway
       [ -x "$bin" ] || die "$unit exists but $bin does not; restore it or remove the unit."
       old=$("$bin" --version 2>/dev/null | cut -d' ' -f2)
       [ -n "$old" ] || die "Cannot run $bin to read the installed version."

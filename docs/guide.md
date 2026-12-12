@@ -52,13 +52,16 @@ quire needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) stora
 
 2. Install it (`apt install ./couchbase-sync-gateway-community_3.2.2_x86_64.deb`, or `dnf install` the rpm). The binary lands in `/opt/couchbase-sync-gateway/bin/sync_gateway`.
 
-3. Stop the package's own service at once. It starts with an in-memory database and listens on `:4984` on every interface:
+3. Stop the package's own service, and keep it from ever starting again. The package enables and starts `sync_gateway` on every install and upgrade, with an in-memory database, listening on `:4984` on every interface. `install.sh --system` writes the drop-in below if it is missing; by hand:
 
    ```sh
    systemctl disable --now sync_gateway
+   mkdir -p /etc/systemd/system/sync_gateway.service.d
+   printf '[Unit]\nConditionPathExists=/nonexistent-quire-disabled\n' >/etc/systemd/system/sync_gateway.service.d/quire.conf
+   systemctl daemon-reload
    ```
 
-   A package upgrade starts it again; repeat this after every upgrade.
+   With the drop-in, `systemctl start sync_gateway` (as the package's upgrade runs it) succeeds without starting anything. Masking the unit instead would make the package's install script fail.
 
 4. Write Sync Gateway's config from quire's (database `neocloud`, quire's sync function, guest off, loopback ports):
 
@@ -107,7 +110,7 @@ From any machine:
 bash /usr/local/share/quire/check-deploy.sh https://quire.example.org
 ```
 
-It needs no credentials and checks: the TLS certificate, `/generate_204` → 204, HSTS, a refused BOOX route answering in the BOOX JSON envelope, `/replicate` without credentials → 401 (a 502 means nginx does not reach quire), the owner UI sending a signed-out browser to sign-in, and 4984/4985 closed on the public host name. Each run adds one "refused" row (`GET /api/1/apks`) to the request record.
+It needs no credentials and checks: the TLS certificate, `/generate_204` → 204, HSTS, a refused BOOX route answering in the BOOX JSON envelope, `/replicate` without credentials → 401 (a 502 means nginx does not reach quire), the owner UI sending a signed-out browser to sign-in, and Sync Gateway's ports 4984, 4985 and 4986 closed on the public host name. Run on the server itself, it also fails if the package's `sync_gateway` service is running. Each run adds one "refused" row (`GET /api/1/apks`) to the request record.
 
 ## 5. First sign-in
 
@@ -117,12 +120,14 @@ The first start creates the account `owner` and logs its password once:
 journalctl -u quire | grep 'shown once'
 ```
 
-Sign in at `https://quire.example.org/`. Under Account you can add a passkey. If the password is lost, set a new one; this runs inside the service's sandbox so it uses the service's data:
+Sign in at `https://quire.example.org/`. Under Account you can add a passkey. If the password is lost, set a new one. This runs inside the service's sandbox as the service's own dynamic user (`User=quire`), so it uses the service's data and works while quire runs:
 
 ```sh
-systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=quire \
+systemd-run --pty --wait -p DynamicUser=yes -p User=quire -p StateDirectory=quire \
   /usr/local/bin/quire owner-password --config /etc/quire/config.toml
 ```
+
+Leave out `-p User=quire` and systemd gives the command a different dynamic user and hands quire's whole data directory over to it.
 
 ## 6. Before connecting the tablet
 
@@ -174,4 +179,4 @@ To restore, stop both, replace both directories under `/var/lib/private/` from t
 | `/replicate` answers 502 | nginx does not reach quire: is `quire.service` running on `127.0.0.1:8080`? |
 | `/replicate` answers 503, sync fails | Sync Gateway is down or its database is not quire's; see the Status page and `journalctl -u sync-gateway`. |
 | Everything answers 421 | the `Host` nginx forwards is not `public_url`'s host name. |
-| `sync-gateway` fails with "address already in use" | the package's `sync_gateway` service is running again: `systemctl disable --now sync_gateway`. |
+| `sync-gateway` fails with "address already in use" | the package's `sync_gateway` service is running: the drop-in from step 2.3 is missing. |

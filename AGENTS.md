@@ -26,6 +26,7 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `scripts/gateway-fixture.sh`, `fixtures/gateway/`: a loopback Sync Gateway in podman for tests; `config.json` is `render_config` output (`QUIRE_BLESS=1 cargo test -p quire fixture_config` rewrites it). Real-Gateway tests: `QUIRE_TEST_GATEWAY=1 cargo test -p quire --test gateway_real --test blip`.
 - `deploy/`: systemd units (`quire.service`, `sync-gateway.service`), `nginx.conf`, `sync-gateway.json.example` (`render_config` output for `config.example.toml`; `QUIRE_BLESS=1 cargo test -p quire deploy_example` rewrites it).
 - `install.sh`, `scripts/bundle.sh`: the manifest's installer and bundle script; quire's CLI takes `--config` after the subcommand.
+- `scripts/third-party-licenses.sh`: writes THIRD-PARTY-LICENSES (crates plus oc-kit's embedded font, icon and htmx licences); `sh scripts/third-party-licenses.sh > THIRD-PARTY-LICENSES` regenerates it.
 - `scripts/check-deploy.sh`: checks the deploy files (no argument) or a running server (`https://host`).
 - `docs/guide.md`: the deployment guide. `docs/research/`: findings the design rests on.
 
