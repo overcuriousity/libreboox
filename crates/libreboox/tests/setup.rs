@@ -254,6 +254,12 @@ async fn steps_per_mode_match_the_spec() {
     let pairs: Vec<(&str, &str, &str)> =
         extras.iter().map(|e| (e.key.as_str(), e.ty.as_str(), e.value.as_str())).collect();
     assert_eq!(pairs, [("url", "s", ORIGIN), ("code", "s", steps::ENROLL_CODE)]);
+    // A companion that reads `idle` after `ok=started` lost its run (process died): fail at once.
+    let wait = provision.wait.as_ref().unwrap();
+    assert_eq!(wait.until, "state=connected");
+    assert_eq!(wait.fail, ["state=failed", "state=idle"]);
+    let idle = provision.hints.iter().find(|h| h.contains == "state=idle").unwrap();
+    assert_eq!(idle.say, "The companion stopped before it connected; run the command again for a fresh code.");
     let install = &setup.steps[1];
     assert!(matches!(install.action, Action::Install { app: AppKind::Companion, .. }));
     let incompatible = install.hints.iter().find(|h| h.contains == "INSTALL_FAILED_UPDATE_INCOMPATIBLE").unwrap();
@@ -306,10 +312,16 @@ fn lines_escape_tabs_newlines_and_backslashes() {
     assert_eq!(steps::decode_lines(&enc).unwrap(), odd);
     assert!(steps::decode_lines("libreboox-steps\t2\tsetup\t0\n").is_err());
     assert!(steps::decode_lines(&enc.replace("\\t", "\\q")).is_err());
-    // The served lists themselves carry no character that needs escaping, so a runner that
-    // forgets an escape still reads them right.
+    // The served lists carry no other character that needs escaping: the only escape is the `\n`
+    // between a wait's fail values (field 12), each value free of TAB, LF, CR and `\`.
     let enc = steps::encode_lines(&l);
-    assert!(!enc.contains('\\'), "{enc}");
+    for line in enc.lines().skip(1) {
+        for (i, f) in line.split('\t').enumerate() {
+            let rest = if i == 11 { f.replace("\\n", "") } else { f.to_owned() };
+            assert!(!rest.contains('\\'), "{line}");
+        }
+    }
+    assert!(enc.contains("state=failed\\nstate=idle"), "{enc}");
 }
 
 #[tokio::test]

@@ -87,8 +87,12 @@ json_str() {
     }'
 }
 
+# Drops control characters (all but TAB and LF) from text shown to the owner: tablet output and
+# libreboox's messages never move the cursor or recolour the terminal.
+clean() { tr -d '\000-\010\013-\037\177'; }
+
 # The `error` sentence of a libreboox JSON answer.
-error_of() { sed -n 's/.*"error":"\([^"]*\)".*/\1/p' "$1" | head -n 1; }
+error_of() { sed -n 's/.*"error":"\([^"]*\)".*/\1/p' "$1" | head -n 1 | clean; }
 
 # One provider extra for the device shell (steps::quote_extra): every `:` in the value becomes
 # `\:`, then every `'` in `key:type:value` becomes `'\''`, then the whole is wrapped in '…'.
@@ -179,6 +183,8 @@ undo_cmd() {
 # http METHOD PATH OUT [BODY]: one request to libreboox. Sets HTTP_CODE (and $T/headers). Fails
 # only when libreboox could not be reached at all.
 http() {
+    # Offline Undo: once libreboox could not be reached, nothing more is sent to it.
+    [ -z "$UNREACHABLE" ] || return 1
     tmo=60
     case $2 in /api/v1/setup/apk/*) tmo=900 ;; esac
     if [ $# -ge 4 ]; then
@@ -191,8 +197,6 @@ http() {
     fi
 }
 
-UNREACHABLE=
-MISSED=
 # Undo goes on without libreboox; Setup and Update stop.
 missed() {
     if [ "$MODE" = undo ]; then
@@ -203,9 +207,16 @@ missed() {
     fail_run "libreboox did not take the report: $1. Nothing more was changed."
 }
 
+# record_of ANSWER: the record of a 200 report answer (`{"record":…}`), `null`, or failure.
+record_of() {
+    case $(cat "$1") in '{"record":'*'}') ;; *) return 1 ;; esac
+    sed -e 's/^{"record"://' -e 's/}$//' "$1"
+}
+
 # report BODYFILE: POST a report. On 200 the answer's record becomes the latest record.
 report() {
     if ! http POST /api/v1/setup/report "$T/answer" "$1"; then
+        [ "$MODE" != undo ] || UNREACHABLE=1
         missed "it cannot be reached"
         return 0
     fi
@@ -213,8 +224,16 @@ report() {
         missed "$(error_of "$T/answer") (HTTP $HTTP_CODE)"
         return 0
     fi
-    rec=$(sed -e 's/^{"record"://' -e 's/}$//' "$T/answer")
+    if ! rec=$(record_of "$T/answer"); then
+        missed "its answer is not a setup record"
+        return 0
+    fi
     [ "$rec" = null ] || printf '%s' "$rec" >"$T/record"
+}
+
+# is_record FILE: a record as libreboox hands it out (canonical, version 1).
+is_record() {
+    case $(cat "$1") in '{"version":1,"installationId":"'*'}') return 0 ;; *) return 1 ;; esac
 }
 
 # The installationId member of a report, when it is known.
@@ -226,7 +245,8 @@ id_member() {
 # Undo the tablet's accepted copy. Fails when there is none at all.
 current_record() {
     [ -s "$T/record" ] && return 0
-    if [ -n "$INSTALL_ID" ] && http GET "/api/v1/setup/record/$INSTALL_ID" "$T/got" && [ "$HTTP_CODE" = 200 ]; then
+    if [ -n "$INSTALL_ID" ] && http GET "/api/v1/setup/record/$INSTALL_ID" "$T/got" && [ "$HTTP_CODE" = 200 ] &&
+        is_record "$T/got"; then
         cp "$T/got" "$T/record"
         return 0
     fi
@@ -257,7 +277,7 @@ dev() {
     strip_cr "$T/raw" >"$2"
     strip_cr "$T/rawerr" >"$T/err"
     cat "$2" "$T/err" >>"$T/all"
-    awk 'index($0, "LBX_INFO ") == 1 { print "  " substr($0, 10) }' "$2" "$T/err"
+    awk 'index($0, "LBX_INFO ") == 1 { print "  " substr($0, 10) }' "$2" "$T/err" | clean
     if [ "$rc" -ne 0 ] && ! connected; then lost; fi
     return 0
 }
@@ -327,12 +347,12 @@ record_before() {
     fi
     [ "$HTTP_CODE" = 200 ] ||
         fail_run "libreboox refused the before values: $(error_of "$T/answer") Nothing was changed."
-    rec=$(sed -e 's/^{"record"://' -e 's/}$//' "$T/answer")
-    [ "$rec" != null ] || fail_run "libreboox kept no record of the before values. Nothing was changed."
+    rec=$(record_of "$T/answer") && [ "$rec" != null ] ||
+        fail_run "libreboox kept no record of the before values. Nothing was changed."
     printf '%s' "$rec" >"$T/record"
     dev "content call --uri content://$AUTHORITY --method record-put --extra $(quote_extra record s "$rec")" "$T/put"
     grep -Fq 'ok=true' "$T/put" ||
-        fail_run "The tablet did not keep the setup record: $(tail -n 3 "$T/all") Nothing was changed."
+        fail_run "The tablet did not keep the setup record: $(tail -n 3 "$T/all" | clean) Nothing was changed."
 }
 
 # Action `provider`. Returns 2 when the step is skipped (no record for {record}).
@@ -383,7 +403,7 @@ install_app() {
     if ! adb push "$apk" "/data/local/tmp/libreboox-$1.apk" </dev/null >"$T/push" 2>&1; then
         cat "$T/push" >>"$T/all"
         connected || lost
-        fail_run "adb could not copy the APK to the tablet: $(tail -n 2 "$T/push")"
+        fail_run "adb could not copy the APK to the tablet: $(tail -n 2 "$T/push" | clean)"
     fi
     dev "$2" "$T/act"
 }
@@ -453,17 +473,24 @@ restore() {
     : >"$T/tab.e"
     have=
     # 1. libreboox's copy (404 or unreachable: none) and the tablet's.
+    srv=
     if http GET "/api/v1/setup/record/$INSTALL_ID" "$T/srv.json"; then
         case $HTTP_CODE in
         200)
-            entries_of "$T/srv.json" >"$T/srv.e"
-            have=1
+            if is_record "$T/srv.json"; then
+                entries_of "$T/srv.json" >"$T/srv.e"
+                have=1
+                srv=1
+            else
+                say "  libreboox's answer is not a setup record."
+            fi
             ;;
         404) say "  libreboox has no setup record for this tablet." ;;
         *) say "  libreboox did not hand out its setup record: $(error_of "$T/srv.json")" ;;
         esac
-    else
+    elif [ -z "$UNREACHABLE" ]; then
         say "  libreboox cannot be reached: using the tablet's copy of the setup record."
+        UNREACHABLE=1
         MISSED=1
     fi
     dev "content call --uri content://$AUTHORITY --method record-get" "$T/rg"
@@ -473,8 +500,10 @@ restore() {
         have=1
     elif [ "$WHY" = "the tablet has none" ]; then
         say "  The tablet has no copy of the setup record."
-    else
+    elif [ -n "$srv" ]; then
         say "  The tablet's copy of the setup record is ignored ($WHY); using libreboox's."
+    else
+        say "  The tablet's copy of the setup record is ignored ($WHY)."
     fi
     # 2. Neither copy.
     [ -n "$have" ] || {
@@ -507,10 +536,14 @@ restore() {
     fi
 }
 
-# Action `reboot`: the connection dropping is success; with `wait`, wait for the sign-in.
+# Action `reboot`: the connection dropping is success.
 reboot_tablet() {
-    adb shell "$2" </dev/null >"$T/raw" 2>&1 || true
-    [ "$1" = wait ] && [ -n "$INSTALL_ID" ] || return 0
+    adb shell "$1" </dev/null >"$T/raw" 2>&1 || true
+}
+
+# After the reboot's report: wait for the sign-in (every 5 s, up to 5 minutes).
+wait_sign_in() {
+    [ -n "$INSTALL_ID" ] || return 0
     say "  Waiting for the tablet to sign in to libreboox (up to 5 minutes)..."
     start=$(date +%s)
     n=0
@@ -536,14 +569,14 @@ explain() {
     while [ "$j" -lt "$nh" ]; do
         c=$(fld $((hi + 1 + 2 * j)))
         if [ -z "$c" ] || grep -Fq -e "$c" "$T/all"; then
-            fld $((hi + 2 + 2 * j))
+            fld $((hi + 2 + 2 * j)) | clean
             return 0
         fi
         j=$((j + 1))
     done
     if [ -s "$T/all" ]; then
         printf 'The tablet answered:\n'
-        tail -n 5 "$T/all"
+        tail -n 5 "$T/all" | clean
     else
         printf 'The step did not pass its check.'
     fi
@@ -570,7 +603,7 @@ run_step() {
         provider "$(fld 4)" || prc=$?
         [ "$prc" -ne 2 ] || return 0
         ;;
-    reboot) reboot_tablet "$(fld 4)" "$(fld 5)" ;;
+    reboot) reboot_tablet "$(fld 5)" ;;
     restore)
         restore
         why=$RESTORE_WHY
@@ -600,7 +633,7 @@ run_step() {
         wcmd=$(fld 10)
         if [ -n "$ok" ] && [ -n "$wcmd" ]; then
             until_=$(fld 11)
-            fail_=$(fld 12)
+            fld 12 >"$T/fail"
             tmo=$(fld 13)
             start=$(date +%s)
             n=0
@@ -611,7 +644,7 @@ run_step() {
                     ok=1
                     break
                 fi
-                grep -Fq -e "$fail_" "$T/wait" && break
+                grep -Fq -f "$T/fail" "$T/wait" && break
                 n=$((n + 1))
                 [ "$n" -lt "$tmo" ] && [ $(($(date +%s) - start)) -lt "$tmo" ] || break
                 sleep 1
@@ -653,6 +686,7 @@ run_step() {
         if ! http POST /api/v1/setup/report "$T/answer" "$T/body" || [ "$HTTP_CODE" != 200 ]; then
             warn "  libreboox did not take the last report; the tablet is set up anyway."
         fi
+        [ "$(fld 4)" != wait ] || wait_sign_in
     else
         report "$T/body"
     fi
@@ -683,6 +717,8 @@ case $# in
     MODE=$3
     ;;
 esac
+# Read once; no child process (adb, curl, …) gets it through the environment.
+unset LIBREBOOX_SETUP_CODE
 is_mode "$MODE" || usage "The mode is setup, update or undo."
 [ -n "$CODE" ] || usage "No setup code: give it as the second argument or in LIBREBOOX_SETUP_CODE."
 case $CODE in *[!A-Za-z0-9_-]*) usage "That is not a setup code: copy it again from libreboox." ;; esac
@@ -713,6 +749,8 @@ else
     die "No SHA-256 tool was found (sha256sum, shasum or openssl)."
 fi
 
+UNREACHABLE=
+MISSED=
 T=$(mktemp -d "${TMPDIR:-/tmp}/libreboox-setup.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 trap 'warn ""; warn "Stopped. USB debugging is still on."; exit 130' INT
@@ -727,12 +765,12 @@ say "libreboox: $MODE over USB, with $URL"
 STEPS=$T/steps
 if ! http GET "/api/v1/setup/steps?mode=$MODE&format=lines" "$STEPS"; then
     if [ "$MODE" != undo ]; then
-        die "libreboox cannot be reached at $URL: $(cat "$T/curl.err")"
+        die "libreboox cannot be reached at $URL: $(clean <"$T/curl.err")"
     fi
     say "libreboox cannot be reached: Undo uses the tablet's copy of the setup record, and libreboox is not updated."
-    UNREACHABLE=1
     MISSED=1
     undo_lines >"$STEPS"
+    UNREACHABLE=1
 else
     case $HTTP_CODE in
     200) ;;

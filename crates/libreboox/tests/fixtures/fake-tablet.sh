@@ -8,7 +8,8 @@
 #   tmp/                   /data/local/tmp
 #   id                     the companion's installation id
 #   record                 the companion's copy of the setup record (exact text)
-#   prov, connected, prov-fail, armed   the provisioning provider's state
+#   prov, connected, prov-fail, prov-idle, armed   the provisioning provider's state
+#   model                  ro.product.model (default Go103_2)
 #   calls                  every provider call: method, then key=value per extra (decoded)
 # Output formats are the Go 10.3's (docs/research/2026-12-usb-setup-spike.md, task U3 report).
 
@@ -21,7 +22,7 @@ getprop() {
     case $1 in
     ro.build.version.release) echo 15 ;;
     ro.build.version.sdk) echo 35 ;;
-    ro.product.model) echo Go103_2 ;;
+    ro.product.model) if [ -f "$FAKE_TABLET/model" ]; then cat "$FAKE_TABLET/model"; else echo Go103_2; fi ;;
     ro.build.display.id) echo 2026-12-05_02-14_4.3.1-rel_1204_e6f0bcd6f ;;
     esac
 }
@@ -283,7 +284,10 @@ content() {
     status)
         s=$(cat "$D/prov" 2>/dev/null || echo idle)
         if [ "$s" = running ]; then
-            if [ -f "$D/prov-fail" ]; then
+            if [ -f "$D/prov-idle" ]; then
+                # The companion's process died and lost its in-memory result.
+                s=idle
+            elif [ -f "$D/prov-fail" ]; then
                 s=failed:$(cat "$D/prov-fail")
             else
                 s=connected

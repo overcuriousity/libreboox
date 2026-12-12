@@ -123,14 +123,23 @@ async fn env(rethinkdns: bool) -> Env {
     stock_tablet(&tablet);
     let bin = dir.path().join("bin");
     let adb = fixtures().join("fake-adb.sh");
-    executable(&bin.join("adb"), &format!("#!/bin/sh\nexec sh '{}' \"$@\"\n", adb.display()));
+    // adb (and curl below) also log whether LIBREBOOX_SETUP_CODE reached them through the environment.
+    executable(
+        &bin.join("adb"),
+        &format!(
+            "#!/bin/sh\nprintf 'env:%s\\n' \"${{LIBREBOOX_SETUP_CODE:-}}\" >>\"$FAKE_TABLET/env-log\"\nexec sh '{}' \"$@\"\n",
+            adb.display()
+        ),
+    );
     // The script's own waits (1 s, 5 s) pass at once.
     executable(&bin.join("sleep"), "#!/bin/sh\nexit 0\n");
     // curl, logged: the setup code must never be one of its arguments.
     let path = std::env::var("PATH").unwrap();
     executable(
         &bin.join("curl"),
-        &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$FAKE_TABLET/curl-log\"\nPATH='{path}' exec curl \"$@\"\n"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$FAKE_TABLET/curl-log\"\nprintf 'env:%s\\n' \"${{LIBREBOOX_SETUP_CODE:-}}\" >>\"$FAKE_TABLET/env-log\"\nPATH='{path}' exec curl \"$@\"\n"
+        ),
     );
     Env { _dir: dir, tablet, bin, url: format!("http://localhost:{port}"), code, store, apps, app }
 }
@@ -170,6 +179,7 @@ impl Env {
         let _ = std::fs::remove_file(self.tablet.join("unplugged"));
         write(&self.tablet.join("log"), "");
         let _ = std::fs::remove_file(self.tablet.join("calls"));
+        let _ = std::fs::remove_file(self.tablet.join("curl-log"));
     }
 
     fn tablet_copy(&self) -> String {
@@ -388,6 +398,13 @@ async fn setup_runs_every_step_in_order_and_records_before_acting() {
     // The companion switches adb off after the reboot (the fake "unplugs").
     assert!(e.tablet.join("unplugged").exists());
     assert!(text.contains("USB debugging"), "{text}");
+    // The reboot is reported right after the restart, before the sign-in polls.
+    let curl = read(&e.tablet.join("curl-log"));
+    let last_report =
+        curl.lines().collect::<Vec<_>>().iter().rposition(|l| l.contains("/api/v1/setup/report")).unwrap();
+    let first_poll = curl.lines().position(|l| l.contains("/api/v1/setup/signed-in/")).unwrap();
+    assert!(last_report < first_poll, "{curl}");
+    assert!(r.steps.iter().any(|s| s.id == "reboot" && s.ok));
     // Nobody signs in here: the script says what to check after its 5 minutes.
     assert!(text.contains("did not sign in"), "{text}");
 }
@@ -444,6 +461,9 @@ async fn undo_restores_both_copies_merged_in_the_contracts_order() {
     assert!(o.status.success(), "{text}");
     let log = e.log();
     assert!(!log.contains(&e.code));
+    // The script drops LIBREBOOX_SETUP_CODE from its environment at once: no child sees it.
+    let env_log = read(&e.tablet.join("env-log"));
+    assert!(!env_log.is_empty() && !env_log.contains(&e.code), "{env_log}");
     // libreboox's entries in record order (the tablet's value wins), then tablet-only keys sorted.
     let order = [
         "pm enable --user 0 com.onyx.igetshop",
@@ -499,7 +519,7 @@ async fn a_tampered_tablet_copy_is_ignored() {
         let o = e.run(&[&e.url, &e.code, "undo"], &[]).await;
         let text = out(&o);
         assert!(o.status.success(), "{i}: {text}");
-        assert!(text.contains("ignored"), "{i}: {text}");
+        assert!(text.contains("ignored") && text.contains("using libreboox's"), "{i}: {text}");
         // The tablet-only calculator key never ran: only libreboox's copy was used.
         assert!(!e.log().contains("com.onyx.calculator") && !e.log().contains("a_extra"), "{i}: {}", e.log());
         assert_eq!(e.state("pkg/com.onyx.calculator"), "3");
@@ -520,6 +540,9 @@ async fn undo_without_libreboox_restores_from_the_tablets_copy() {
     let text = out(&o);
     assert!(o.status.success(), "{text}");
     assert!(text.contains("not updated"), "{text}");
+    // Once libreboox is unreachable, nothing more is sent to it; nobody says it holds a copy.
+    assert_eq!(read(&e.tablet.join("curl-log")).lines().count(), 1, "{}", read(&e.tablet.join("curl-log")));
+    assert!(!text.contains("using libreboox's"), "{text}");
     assert_eq!(e.state("pkg/com.onyx.igetshop"), "0");
     assert_eq!(e.state("pkg/com.onyx.appmarket"), "0");
     assert!(!e.tablet.join("set/secure/always_on_vpn_app").exists());
@@ -634,4 +657,24 @@ async fn an_apk_that_does_not_match_its_hash_is_not_installed() {
     assert!(text.contains("SHA-256"), "{text}");
     assert!(!e.log().contains("libreboox-rethinkdns.apk"), "{}", e.log());
     assert!(!e.tablet.join("pkg/com.celzero.bravedns").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_companion_that_reads_idle_after_starting_fails_at_once() {
+    let e = env(false).await;
+    write(&e.tablet.join("prov-idle"), "");
+    // Tablet text with control characters (an escape sequence) is shown without them.
+    write(&e.tablet.join("model"), "Go\u{1b}[31m103\u{7}");
+    let o = e.setup().await;
+    let text = out(&o);
+    assert!(!o.status.success(), "{text}");
+    assert!(
+        text.contains("The companion stopped before it connected; run the command again for a fresh code."),
+        "{text}"
+    );
+    assert!(text.contains("USB debugging is still on"), "{text}");
+    let calls = read(&e.tablet.join("calls"));
+    assert_eq!(calls.lines().filter(|l| *l == "status").count(), 1, "{calls}");
+    assert!(text.contains("Go[31m103"), "{text}");
+    assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
 }

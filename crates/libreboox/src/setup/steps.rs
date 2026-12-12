@@ -30,9 +30,10 @@
 //!      shell). The host runner builds the complete device command as one string in a variable and
 //!      passes it as the single argument of `adb shell "$cmd"` (WebUSB: as the shell command string);
 //!      never through `eval`, never pasted into a host command line.
-//!    - `reboot`: `adb shell <cmd>`; the connection dropping is success. With `wait`, poll
-//!      `GET /api/v1/setup/signed-in/<installationId>` (every 5 s, up to 5 minutes) and say
-//!      "Tablet signed in" or what to check.
+//!    - `reboot`: `adb shell <cmd>`; the connection dropping is success. Then report the step
+//!      (7.) at once; a report that fails here is only a warning (the tablet restarts anyway).
+//!      Only after that, with `wait`, poll `GET /api/v1/setup/signed-in/<installationId>` (every
+//!      5 s, up to 5 minutes) and say "Tablet signed in" or what to check.
 //!    - `restore` (`setup::record::restore_plan` is the reference):
 //!      1. Read libreboox's copy (`GET /api/v1/setup/record/<installationId>`; 404 or unreachable =
 //!         none) and the tablet's: provider `record-get`; on `ok=true` capture `record=<value>` up to
@@ -59,7 +60,9 @@
 //!    trailing `\r` removed, equals `value`. `contains`: the text contains `value`. Exit codes are
 //!    never used: Android's tools exit 0 on failure.
 //! 5. **Wait** (if not null): run `adb shell <wait.cmd>` every second until its stdout contains
-//!    `until` (passed), contains `fail` (failed), or `timeoutSecs` have passed (failed).
+//!    `until` (passed), contains any of the `fail` values (failed), or `timeoutSecs` have passed
+//!    (failed). Provision's wait fails on `state=failed` and on `state=idle` (after `ok=started`,
+//!    `idle` means the companion's process died and lost its result; it never turns `connected`).
 //! 6. **Capture.** If `capture` is not empty, take the value after `<capture>=` in the action's stdout
 //!    up to the next `,` `}` or whitespace (the provider answers `Result: Bundle[{ok=true, k=v}]`).
 //!    `whoami` captures `installationId`, which every later report carries.
@@ -90,7 +93,7 @@
 //! | 9 | check value |
 //! | 10 | wait cmd (empty = no wait; then 11–12 are empty and 13 is `0`) |
 //! | 11 | wait until |
-//! | 12 | wait fail |
+//! | 12 | wait fail values, joined by LF (so written `\n`); each value non-empty, without TAB, LF, CR or `\` |
 //! | 13 | wait timeout, decimal seconds |
 //! | 14 | capture |
 //! | 15 | R = number of records, then R pairs: key, probe |
@@ -232,7 +235,8 @@ pub struct Check {
 pub struct Wait {
     pub cmd: String,
     pub until: String,
-    pub fail: String,
+    /// Any of these in the output fails the wait. Each is non-empty and has no TAB, LF, CR or `\`.
+    pub fail: Vec<String>,
     pub timeout_secs: u32,
 }
 
@@ -492,7 +496,8 @@ fn provision(public_url: &str) -> Step {
     s.wait = Some(Wait {
         cmd: provider_call("status"),
         until: "state=connected".into(),
-        fail: "state=failed".into(),
+        // `idle` after `ok=started`: the companion's process died and lost its result (U3).
+        fail: vec!["state=failed".into(), "state=idle".into()],
         timeout_secs: 60,
     });
     s.hints = vec![
@@ -500,6 +505,7 @@ fn provision(public_url: &str) -> Step {
         hint("reason=boox-host", "The companion refused libreboox's address: it is a BOOX host."),
         hint("reason=missing-code", "No enrollment code reached the companion. Start again."),
         hint("reason=busy", "The companion is busy with another operation. Wait a minute, then start again."),
+        hint("state=idle", "The companion stopped before it connected; run the command again for a fresh code."),
         hint(
             "failed:error_uninstall_powersync",
             "PowerSync still holds a connection. Use Return in PowerSync or uninstall it, then start again.",
@@ -715,12 +721,8 @@ fn fields(s: &Step) -> Vec<String> {
         Action::Reboot { wait, cmd } => ("reboot", if *wait { "wait" } else { "nowait" }.to_owned(), cmd.clone()),
         Action::Restore => ("restore", String::new(), String::new()),
     };
-    let w = s.wait.clone().unwrap_or(Wait {
-        cmd: String::new(),
-        until: String::new(),
-        fail: String::new(),
-        timeout_secs: 0,
-    });
+    let w =
+        s.wait.clone().unwrap_or(Wait { cmd: String::new(), until: String::new(), fail: Vec::new(), timeout_secs: 0 });
     let mut f = vec![
         s.id.clone(),
         s.title.clone(),
@@ -733,7 +735,7 @@ fn fields(s: &Step) -> Vec<String> {
         s.check.value.clone(),
         w.cmd,
         w.until,
-        w.fail,
+        w.fail.join("\n"),
         w.timeout_secs.to_string(),
         s.capture.clone(),
         s.record.len().to_string(),
@@ -795,6 +797,10 @@ fn decode_step(line: &str) -> Result<Step, String> {
         }
         None
     } else {
+        let fail: Vec<String> = fail.split('\n').map(str::to_owned).collect();
+        if fail.iter().any(String::is_empty) {
+            return Err("an empty wait fail value".into());
+        }
         Some(Wait { cmd: wcmd, until, fail, timeout_secs })
     };
     let capture = f.next()?;
