@@ -5,9 +5,14 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use aes::cipher::{BlockCipherEncrypt, KeyInit};
+use aes::{Aes128, Block};
+use axum::Json;
 use axum::http::{Method, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
+use md5::{Digest, Md5};
 use oc_kit::OcError;
+use serde_json::json;
 
 use super::{envelope, template};
 use crate::error::Error;
@@ -93,10 +98,63 @@ async fn try_record(store: &Store, method: &Method, path: &str, category: Catego
     Ok(())
 }
 
+pub const CLOUD_CERTIFICATES_KEY: &str = "quire-cloud-storage";
+const CLOUD_PROVIDER_LIST: &str = r#"{"certificates":[]}"#;
+
+/// The cloud-data host's answer to `GET …/certificates/findByNameWithKey?name=cloudStorageV2` (or
+/// `cloudStorage`), without the envelope (Alexandria `cloud_certificates.go`, `privacy.go:37-45`). The
+/// Library's WebDAV and other cloud accounts refuse to start without it. The list is empty, so every
+/// provider uses the firmware's built-in defaults and no vendor application key is handed out.
+/// `None` for any other name: the caller refuses it.
+pub fn cloud_certificates(query: Option<&str>) -> Option<Response> {
+    let name =
+        url::form_urlencoded::parse(query.unwrap_or("").as_bytes()).find(|(k, _)| k == "name").map(|(_, v)| v)?;
+    if name != "cloudStorageV2" && name != "cloudStorage" {
+        return None;
+    }
+    let cert = aes_ecb_hex(CLOUD_CERTIFICATES_KEY, CLOUD_PROVIDER_LIST);
+    Some(Json(json!({"cert": cert, "key": CLOUD_CERTIFICATES_KEY})).into_response())
+}
+
+/// The firmware's `AESEncryptUtils.encrypt`: AES-128 keyed with MD5(key), ECB, PKCS#5 padding,
+/// lowercase hex. ECB is what the firmware speaks; the plaintext is public anyway.
+fn aes_ecb_hex(key: &str, plain: &str) -> String {
+    let cipher = Aes128::new(&Md5::digest(key.as_bytes()));
+    let mut data = plain.as_bytes().to_vec();
+    let pad = 16 - data.len() % 16;
+    data.resize(data.len() + pad, pad as u8);
+    let mut out = Vec::with_capacity(data.len());
+    for chunk in data.as_chunks::<16>().0 {
+        let mut block = Block::from(*chunk);
+        cipher.encrypt_block(&mut block);
+        out.extend_from_slice(&block);
+    }
+    hex::encode(out)
+}
+
 fn truncate(s: &str, max: usize) -> &str {
     let mut end = s.len().min(max);
     while !s.is_char_boundary(end) {
         end -= 1;
     }
     &s[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_certificates_known_answer() {
+        // Cross-checked with: openssl enc -aes-128-ecb -K $(printf %s quire-cloud-storage | md5sum)
+        assert_eq!(
+            aes_ecb_hex(CLOUD_CERTIFICATES_KEY, CLOUD_PROVIDER_LIST),
+            "d939692d3b7eee5640d401bf2b7bc530042d0eded2cb94f5b483481154ddc5c5"
+        );
+        // Alexandria's vector, for its key.
+        assert_eq!(
+            aes_ecb_hex("alexandria-cloud-storage", CLOUD_PROVIDER_LIST),
+            "e3f43d4313d00215e9aaec03359ba96a67d03d6e0a1dc14e5d843d70119e8f19"
+        );
+    }
 }

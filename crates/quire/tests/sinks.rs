@@ -221,3 +221,82 @@ async fn boox_json_answers_carry_the_minimal_headers_and_no_csp() {
     assert_eq!(h[header::STRICT_TRANSPORT_SECURITY], "max-age=63072000");
     assert!(!h.contains_key(header::CONTENT_SECURITY_POLICY));
 }
+
+fn decrypt_like_firmware(key: &str, cert: &str) -> String {
+    use aes::cipher::{BlockCipherDecrypt, KeyInit};
+    use md5::Digest;
+    let raw = hex::decode(cert).unwrap();
+    assert!(!raw.is_empty() && raw.len().is_multiple_of(16), "{cert}");
+    let cipher = aes::Aes128::new(&md5::Md5::digest(key.as_bytes()));
+    let mut out = Vec::new();
+    for chunk in raw.chunks(16) {
+        let mut block = aes::Block::try_from(chunk).unwrap();
+        cipher.decrypt_block(&mut block);
+        out.extend_from_slice(&block);
+    }
+    let pad = usize::from(*out.last().unwrap());
+    assert!((1..=16).contains(&pad), "padding {pad}");
+    assert!(out[out.len() - pad..].iter().all(|b| usize::from(*b) == pad));
+    out.truncate(out.len() - pad);
+    String::from_utf8(out).unwrap()
+}
+
+#[tokio::test]
+async fn cloud_storage_certificates_decrypt_to_an_empty_provider_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = app(dir.path()).await;
+    for name in ["cloudStorageV2", "cloudStorage"] {
+        let uri = format!("/sink/data/api/certificates/findByNameWithKey?name={name}");
+        let res = app.clone().oneshot(req(Method::GET, &uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{name}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+        let v = json_body(res).await;
+        let obj = v.as_object().unwrap();
+        assert_eq!(obj.len(), 2, "{v}");
+        assert_eq!(v["key"], "quire-cloud-storage");
+        let plain = decrypt_like_firmware(v["key"].as_str().unwrap(), v["cert"].as_str().unwrap());
+        assert_eq!(plain, r#"{"certificates":[]}"#);
+    }
+    assert!(rows(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn other_certificate_names_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = app(dir.path()).await;
+    for uri in [
+        "/sink/data/api/certificates/findByNameWithKey?name=calendar",
+        "/sink/data/api/certificates/findByNameWithKey",
+        "/sink/data/api/certificates/findByNameWithKey?name=cloudStorageV2x",
+    ] {
+        let res = app.clone().oneshot(req(Method::GET, uri).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(json_body(res).await, json!({"code": -1, "result_code": -1, "error": "Not Found"}));
+    }
+    let post = req(Method::POST, "/sink/data/api/certificates/findByNameWithKey?name=cloudStorageV2");
+    let res = app.oneshot(post.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        rows(&store).await,
+        vec![
+            ("GET".into(), "/sink/data/api/certificates/findByNameWithKey".into(), "refused".into(), 3),
+            ("POST".into(), "/sink/data/api/certificates/findByNameWithKey".into(), "refused".into(), 1),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn boox_routes_refuse_a_foreign_host_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = app(dir.path()).await;
+    for (m, p) in [(Method::POST, "/sink/log/x"), (Method::GET, "/generate_204"), (Method::GET, "/api/1/apks")] {
+        let r = Request::builder().method(m.clone()).uri(p).header(header::HOST, "evil.test").body(Body::empty());
+        let res = app.clone().oneshot(r.unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::MISDIRECTED_REQUEST, "{m} {p}");
+    }
+    let r = Request::get("/generate_204").body(Body::empty()).unwrap();
+    assert_eq!(app.clone().oneshot(r).await.unwrap().status(), StatusCode::MISDIRECTED_REQUEST, "no Host");
+    let r = Request::get("/generate_204").header(header::HOST, format!("{HOST}:8443")).body(Body::empty()).unwrap();
+    assert_eq!(app.oneshot(r).await.unwrap().status(), StatusCode::MISDIRECTED_REQUEST, "other port");
+    assert!(rows(&store).await.is_empty());
+}

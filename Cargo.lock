@@ -2970,6 +2970,7 @@ dependencies = [
 name = "quire"
 version = "2026.12.0"
 dependencies = [
+ "aes",
  "axum",
  "base64 0.23.1",
  "clap",
@@ -2977,6 +2978,7 @@ dependencies = [
  "futures-util",
  "hex",
  "http-body-util",
+ "md-5",
  "oc-check",
  "oc-kit",
  "rand 0.10.5",

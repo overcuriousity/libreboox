@@ -14,6 +14,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
+use oc_kit::config::Deployment;
+
 use crate::app::AppState;
 use sinks::Category;
 
@@ -29,6 +31,8 @@ pub enum Route {
     TemplateHub,
     /// The file name after `/templates/files/`, unchecked.
     TemplateFile(String),
+    /// The cloud-data host's cloud-storage certificate list, which the Library needs for WebDAV.
+    CloudCertificates,
     Telemetry,
     Refused,
     Unknown,
@@ -260,6 +264,9 @@ pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> R
     if oss_auth || uid_key || under(path, &format!("/{}", ids.bucket)) {
         return Route::Oss;
     }
+    if *method == Method::GET && path == "/sink/data/api/certificates/findByNameWithKey" {
+        return Route::CloudCertificates;
+    }
     match listed(path) {
         Some(Category::Telemetry) => return Route::Telemetry,
         Some(_) => return Route::Refused,
@@ -316,32 +323,50 @@ pub fn template(path: &str) -> String {
     out
 }
 
-/// What `dispatch` needs: the app, and the identifiers it classifies OSS paths by.
+/// What `dispatch` needs: the app, the identifiers it classifies OSS paths by, and the deployment
+/// (host check, HSTS).
 #[derive(Clone)]
 pub struct Boox {
     st: AppState,
     ids: Arc<Ids>,
-    hsts: bool,
+    dep: Arc<Deployment>,
 }
 
 impl Boox {
-    pub fn new(st: AppState, hsts: bool) -> Self {
+    pub fn new(st: AppState, dep: Deployment) -> Self {
         let ids = Arc::new(Ids::new(st.store.uid(), st.store.bucket()));
-        Self { st, ids, hsts }
+        Self { st, ids, dep: Arc::new(dep) }
     }
 }
 
 /// Middleware around the owner UI: a recognised BOOX request is answered here, anything else goes on.
+/// No trace layer: paths and queries must not be logged. No body limit here: the handlers cap what
+/// they read (JSON at 64 KiB in later tasks; blobs and the WebSocket tunnel stream).
 pub async fn dispatch(State(b): State<Boox>, req: Request, next: Next) -> Response {
     let auth = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     match classify(req.method(), req.uri().path(), auth, &b.ids) {
         Route::Unknown => next.run(req).await,
         route => {
-            let mut res = handle(&b.st, route, req).await;
-            boox_headers(res.headers_mut(), b.hsts);
+            let mut res = if host_allowed(&req, &b.dep) {
+                handle(&b.st, route, req).await
+            } else {
+                (StatusCode::MISDIRECTED_REQUEST, "This server does not answer for that host name.").into_response()
+            };
+            boox_headers(res.headers_mut(), b.dep.secure);
             res
         }
     }
+}
+
+/// The same host check oc-kit applies to the owner UI: `Host` (or the URI's authority) must be the
+/// public URL's host and port. `X-Forwarded-Host` is ignored, as nginx passes `Host` through.
+fn host_allowed(req: &Request, dep: &Deployment) -> bool {
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+    host.is_some_and(|h| dep.host_allowed(h))
 }
 
 async fn handle(st: &AppState, route: Route, req: Request) -> Response {
@@ -356,6 +381,10 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         | Route::Oss
         | Route::TemplateHub
         | Route::TemplateFile(_) => not_implemented(),
+        Route::CloudCertificates => match sinks::cloud_certificates(req.uri().query()) {
+            Some(res) => res,
+            None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
+        },
         Route::Unknown => envelope::fail(StatusCode::NOT_FOUND),
     }
 }
@@ -424,6 +453,9 @@ mod tests {
             (Method::GET, "/api/1/sink/data", None, a("/sink/data")),
             (Method::GET, "/sink/data/api/firmware/update", None, Route::Refused),
             (Method::GET, "/sink/data", None, Route::Refused),
+            (Method::GET, "/sink/data/api/certificates/findByNameWithKey", None, Route::CloudCertificates),
+            (Method::POST, "/sink/data/api/certificates/findByNameWithKey", None, Route::Refused),
+            (Method::GET, "/sink/data/api/certificates/findByName", None, Route::Refused),
             (Method::GET, "/sink/shop/book/list", None, Route::Refused),
             (Method::GET, "/sink/other", None, Route::Unknown),
             (Method::GET, "/sink/logger", None, Route::Unknown),

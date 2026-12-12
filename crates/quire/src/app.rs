@@ -72,7 +72,7 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let unknown = Router::new().fallback(unknown).with_state(st.clone());
     let ui = owner.merge(asset_router()).merge(assets().1.clone()).merge(unknown);
     let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, Limits::default());
-    Ok(ui.layer(from_fn_with_state(Boox::new(st, dep.secure), boox::dispatch)))
+    Ok(ui.layer(from_fn_with_state(Boox::new(st, dep), boox::dispatch)))
 }
 
 /// Neither a BOOX route nor an owner page: recorded as `unknown`, then `404`.
