@@ -584,3 +584,12 @@ test("checks, doneIf and captures read stdout only; hints and LBX_INFO read stde
   assert.equal(result.step, "grant");
   assert.equal(result.say, "It went boom.");
 });
+
+test("a failed reboot report is only a warning: the tablet has restarted already", async () => {
+  const w = world();
+  w.server.refuse = (b) => (b.step === "reboot" ? 401 : undefined);
+  const { result, events } = await run(w, SETUP);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.signedIn, true);
+  assert.ok(events.some((e) => e.type === "warn" && /restart/.test(e.text)));
+});

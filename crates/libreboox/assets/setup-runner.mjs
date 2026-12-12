@@ -244,8 +244,11 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     if (!r.reported) {
       const body = { ...(st.id ? { installationId: st.id } : {}), step: step.id, ok: r.ok };
       const res = await post(body);
-      // A failed step stops below anyway; a passed one stops when libreboox did not take its report.
-      if (!res.accepted && r.ok) return done({ step: step.id, title: step.title, message: refused(res), lines: tail(outputs) });
+      // A failed step stops below anyway; a passed one stops when libreboox did not take its report,
+      // except the restart, which has happened by then.
+      if (!res.accepted && r.ok && step.action.kind === "reboot") {
+        emit({ type: "warn", text: "libreboox did not take the report of the restart; the tablet restarts anyway." });
+      } else if (!res.accepted && r.ok) return done({ step: step.id, title: step.title, message: refused(res), lines: tail(outputs) });
     }
     if (!r.ok) {
       return done({
