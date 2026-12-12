@@ -25,6 +25,10 @@ passkeys = true
 # Integrations (web app). A config file that still has templates_dir, ntp_hosts or
 # captive_portal_url is refused.
 
+# The companion APK the USB setup installs. It ships in the release bundle; install.sh puts it in
+# <prefix>/share/libreboox/ and writes this key into the config it generates.
+# companion_apk = "/usr/local/share/libreboox/companion.apk"
+
 # Sync Gateway, on loopback only; the admin port is never exposed.
 [app.gateway]
 public_url = "http://127.0.0.1:4984"

@@ -13,12 +13,11 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
-use libreboox::apk::ApkInfo;
 use libreboox::app::{AppState, build};
 use libreboox::setup::record;
 use libreboox::setup::steps::{self, Action, Expect, Mode, StepList};
 use libreboox::store::Store;
-use libreboox::tablet_apps::{AppKind, TabletApps};
+use libreboox::tablet_apps::AppKind;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -30,7 +29,8 @@ const T0: i64 = 1_800_000_000;
 struct Harness {
     app: axum::Router,
     store: Store,
-    apps: TabletApps,
+    /// `[app] companion_apk`: absent until a test bundles one.
+    companion: PathBuf,
     data: PathBuf,
     now: Arc<AtomicI64>,
     cookie: String,
@@ -39,8 +39,9 @@ struct Harness {
 fn write_config(dir: &Path) -> PathBuf {
     let path = dir.join("libreboox.toml");
     let toml = format!(
-        "public_url = \"{ORIGIN}\"\ndata_dir = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:9\"\n",
-        dir.join("data")
+        "public_url = \"{ORIGIN}\"\ndata_dir = {:?}\n[app]\ncompanion_apk = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:9\"\n",
+        dir.join("data"),
+        dir.join("companion.apk")
     );
     std::fs::write(&path, toml).unwrap();
     path
@@ -52,10 +53,17 @@ async fn harness(dir: &Path) -> Harness {
     let now = Arc::new(AtomicI64::new(T0));
     let clock = now.clone();
     st.store = st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
-    let (store, apps) = (st.store.clone(), st.tablet_apps.clone());
+    let store = st.store.clone();
     let password = libreboox::web::ensure_owner(st.store.pool()).await.unwrap().unwrap();
     let app = build(st).await.unwrap().layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
-    let mut h = Harness { app, store, apps, data: dir.join("data"), now, cookie: String::new() };
+    let mut h = Harness {
+        app,
+        store,
+        companion: dir.join("companion.apk"),
+        data: dir.join("data"),
+        now,
+        cookie: String::new(),
+    };
     let pw: String = url::form_urlencoded::byte_serialize(password.as_bytes()).collect();
     let r = Request::post("/auth/sign-in")
         .header(header::HOST, HOST)
@@ -149,24 +157,9 @@ impl Harness {
         serde_json::from_str(&text(res).await).unwrap()
     }
 
-    async fn store_rethinkdns(&self) {
-        let part = self.apps.part_path();
-        std::fs::write(&part, b"not really an apk").unwrap();
-        let info = ApkInfo {
-            package: "com.celzero.bravedns".into(),
-            version_code: 55,
-            version_name: "v055".into(),
-            cert_sha256: "ab".repeat(32),
-            sha256: "cd".repeat(32),
-        };
-        self.apps.store(AppKind::Rethinkdns, &part, info, T0).await.unwrap();
-    }
-
+    /// Bundles the debug companion fixture at `companion_apk`, as install.sh would.
     async fn store_companion(&self) {
-        let part = self.apps.part_path();
-        std::fs::write(&part, fixture("companion-debug.apk")).unwrap();
-        let info = libreboox::apk::inspect(&part).unwrap();
-        self.apps.store(AppKind::Companion, &part, info, T0).await.unwrap();
+        std::fs::write(&self.companion, fixture("companion-debug.apk")).unwrap();
     }
 
     async fn report(&self, code: &str, body: Value) -> (StatusCode, Value) {
@@ -201,15 +194,8 @@ async fn steps_per_mode_match_the_spec() {
     want.extend(DISABLE);
     want.extend(["save-record", "finish", "reboot"]);
     assert_eq!(ids(&setup), want);
-    // Without the RethinkDNS APK, no RethinkDNS step; with it, the five before the record is saved.
-    h.store_rethinkdns().await;
-    let setup = h.steps("setup", Auth::Code(&code)).await;
-    let mut want: Vec<&str> =
-        vec!["check", "install-companion", "enable-companion", "whoami", "record-guard", "grant", "provision"];
-    want.extend(DISABLE);
-    want.extend(RETHINK);
-    want.extend(["save-record", "finish", "reboot"]);
-    assert_eq!(ids(&setup), want);
+    // Nothing but the companion is installed: libreboox serves no other APK.
+    assert!(ids(&setup).iter().all(|id| !RETHINK.contains(&id.as_str())));
 
     let update = h.steps("update", Auth::Cookie).await;
     assert_eq!(
@@ -284,7 +270,12 @@ async fn steps_need_the_companion_apk_except_for_undo() {
     let code = h.new_code().await;
     let (s, v) = h.json(Method::GET, "/api/v1/setup/steps?mode=setup", Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::CONFLICT);
-    assert!(v["error"].as_str().unwrap().contains("companion"), "{v}");
+    assert_eq!(v["error"], libreboox::bundled::MISSING, "{v}");
+    // A file that is not the companion is refused with its reason.
+    std::fs::write(&h.companion, fixture("unsigned.apk")).unwrap();
+    let (s, v) = h.json(Method::GET, "/api/v1/setup/steps?mode=update", Auth::Code(&code), None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(v["error"].as_str().unwrap().contains("not signed"), "{v}");
     assert_eq!(h.steps("undo", Auth::Code(&code)).await.mode, Mode::Undo);
     let (s, _) = h.json(Method::GET, "/api/v1/setup/steps?mode=bogus", Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
@@ -295,7 +286,6 @@ async fn lines_and_json_decode_to_the_same_steps() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
-    h.store_rethinkdns().await;
     let code = h.new_code().await;
     for mode in ["setup", "update", "undo"] {
         let json = h.steps(mode, Auth::Code(&code)).await;
@@ -460,15 +450,17 @@ async fn enroll_code_is_fresh_and_single_use() {
 }
 
 #[tokio::test]
-async fn apk_route_serves_the_stored_file() {
+async fn apk_route_serves_the_bundled_file() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     let code = h.new_code().await;
     let (s, v) = h.json(Method::GET, "/api/v1/setup/apk/companion", Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
-    assert!(v["error"].is_string());
-    let (s, _) = h.json(Method::GET, "/api/v1/setup/apk/other", Auth::Code(&code), None).await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(v["error"], libreboox::bundled::MISSING);
+    for other in ["other", "rethinkdns"] {
+        let (s, _) = h.json(Method::GET, &format!("/api/v1/setup/apk/{other}"), Auth::Code(&code), None).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{other}");
+    }
     h.store_companion().await;
     let res = h.get("/api/v1/setup/apk/companion", Auth::Code(&code)).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -478,6 +470,24 @@ async fn apk_route_serves_the_stored_file() {
     assert_eq!(res.headers()["x-libreboox-sha256"], want.as_str());
     let body = res.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(body.as_ref(), apk.as_slice());
+
+    // An update replaces the file with a rename while libreboox runs: the next request serves the
+    // new file with its own hash.
+    let next = fixture("same-key.apk");
+    let tmp = h.companion.with_extension("apk.new");
+    std::fs::write(&tmp, &next).unwrap();
+    std::fs::rename(&tmp, &h.companion).unwrap();
+    let res = h.get("/api/v1/setup/apk/companion", Auth::Code(&code)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let want = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&next));
+    assert_eq!(res.headers()["x-libreboox-sha256"], want.as_str());
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes().as_ref(), next.as_slice());
+
+    // Another app's APK at companion_apk is not served.
+    std::fs::write(&h.companion, fixture("no-manifest.apk")).unwrap();
+    let (s, v) = h.json(Method::GET, "/api/v1/setup/apk/companion", Auth::Code(&code), None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(v["error"].as_str().unwrap().contains("cannot be used"), "{v}");
 }
 
 fn before_of(record: &Value, key: &str) -> Option<String> {
@@ -807,9 +817,15 @@ async fn setup_page_shows_code_command_and_runner_slot() {
     assert!(page.contains("id=\"setup-runner\""));
     assert!(page.contains("data-mode=\"setup\""));
     assert!(page.contains("com.onyx.igetshop") && page.contains("com.onyx.appmarket"), "list shown before running");
-    assert!(page.contains("Upload the companion APK"), "no companion stored yet");
+    assert!(page.contains("This libreboox has no companion bundled"), "no companion bundled yet: {page}");
+    assert!(!page.contains("RethinkDNS"), "{page}");
     let undo = h.page("/setup?mode=undo").await;
     assert!(undo.contains("data-mode=\"undo\""));
+    assert!(!undo.contains("no companion bundled"), "Undo needs no companion");
+    h.store_companion().await;
+    let page = h.page("/setup?mode=update").await;
+    assert!(!page.contains("no companion bundled"), "{page}");
+    assert!(page.contains("version 0.1.0 (1)"), "{page}");
 
     let code = h.new_code().await;
     let r = h

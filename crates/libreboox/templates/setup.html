@@ -6,15 +6,15 @@
   {%- endfor %}
   </nav>
   {%- if mode == "setup" %}
-  <p>Installs libreboox Companion on the tablet over USB, connects it to libreboox, turns off what should be off, and switches USB debugging off at the end. Nothing is typed on the tablet.</p>
+  <p>Installs libreboox Companion{% if let Some(v) = companion_version %} {{ v }}, bundled with this libreboox,{% endif %} on the tablet over USB, connects it to libreboox, turns off what should be off, and switches USB debugging off at the end. Nothing is typed on the tablet.</p>
   {%- else if mode == "update" %}
-  <p>Installs the companion APK stored in libreboox over the one on the tablet. The connection to libreboox stays as it is.</p>
+  <p>Installs the companion bundled with this libreboox{% if let Some(v) = companion_version %} (version {{ v }}){% endif %} over the one on the tablet. The connection to libreboox stays as it is.</p>
   {%- else %}
   <p>Re-enables exactly the apps setup disabled and restores the Android settings it changed, from this tablet's setup record. The companion stays installed; its Return to stock is separate.</p>
   {%- endif %}
-  {%- if !has_companion && mode != "undo" %}
-  <div class="oc-notice oc-notice--warning" role="status">{{ oc_kit::ui::Icon::Warning }}<span class="oc-notice__text">Upload the companion APK first, under <a href="/integrations/apps">Integrations, Tablet apps</a>.</span></div>
-  {%- endif %}
+  {%- if mode != "undo" %}{% if let Some(p) = companion_problem %}
+  <div class="oc-notice oc-notice--warning" role="status">{{ oc_kit::ui::Icon::Warning }}<span class="oc-notice__text">{{ p }}</span></div>
+  {%- endif %}{% endif %}
   <h2 class="oc-text-section">Before you plug the tablet in</h2>
   <ol>
     <li>Settings, About: tap the build number until developer options appear.</li>
@@ -27,11 +27,6 @@
     {%- for (pkg, what) in disable %}
     <li>Disables {{ what }} (<span class="oc-mono">{{ pkg }}</span>) if it is enabled.</li>
     {%- endfor %}
-    {%- if rethinkdns %}
-    <li>Installs RethinkDNS, allows its VPN, makes it the always-on VPN (lockdown off) and sets Private DNS to Automatic.</li>
-    {%- else %}
-    <li>No RethinkDNS APK is uploaded, so RethinkDNS is left out.</li>
-    {%- endif %}
   </ul>
   <p class="oc-secondary">Each previous value is recorded first, so Undo can restore it.</p>
   {%- endif %}

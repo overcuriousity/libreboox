@@ -8,7 +8,7 @@ Download these from the release page on a connected machine:
 
 | File | Purpose |
 |---|---|
-| `libreboox-<version>-x86_64-unknown-linux-musl-offline.tar.gz` (or `aarch64`) | static binary, `install.sh`, systemd units for libreboox and Sync Gateway, nginx template, example configs, the guide, `check-deploy.sh`, licences, `SHA256SUMS` |
+| `libreboox-<version>-x86_64-unknown-linux-musl-offline.tar.gz` (or `aarch64`) | static binary, `install.sh`, systemd units for libreboox and Sync Gateway, nginx template, example configs, the guide, `check-deploy.sh`, `companion.apk` (the release-signed companion the USB setup installs), licences, `SHA256SUMS` |
 | `install.sh` | the installer, also inside each bundle |
 | `SHA256SUMS` | checksums of the release files |
 | `libreboox-<version>-src-vendored.tar.gz` | optional: source with every dependency vendored, to build without network |
@@ -61,6 +61,8 @@ Run the new release's `install.sh` the same way as the first install (`--system`
 The installer refuses to install an older version over a newer one ("downgrade from Y to X"), because an older binary would start on a newer database schema. It also stops with "already at X" for the same version. `LIBREBOOX_FORCE=1` overrides both.
 
 The check runs as root, outside the service. It uses the unit's `Environment=` lines, so drop-in overrides count. It does not read `EnvironmentFile=`, and a secret file it cannot read (such as one under `/run/credentials/`) is skipped. A setting that comes only from there is first tested when the service starts, and a failure then triggers the rollback. A `_FILE` variable for a setting that is not a secret, such as `LIBREBOOX__BIND_FILE`, must point at a file root can read, or the check fails.
+
+The files in `/usr/local/share/libreboox/`, `companion.apk` among them, are replaced only after the new version runs healthy, so a rollback leaves the old companion next to the old binary. A running libreboox picks up a replaced `companion.apk` without a restart.
 
 After a rollback, the data the new version left is kept as `/var/lib/private/libreboox.failed.<backup name>`; delete it by hand once you no longer need it.
 
@@ -125,7 +127,7 @@ cd libreboox-<version>
 SQLX_OFFLINE=true cargo build --release --offline --locked -p libreboox
 ```
 
-The archive's `.cargo/config.toml` points Cargo at the bundled `vendor/` directory. Fonts, icons and htmx are already inside the source tree.
+The archive's `.cargo/config.toml` points Cargo at the bundled `vendor/` directory. Fonts, icons and htmx are already inside the source tree. The source archive holds no companion APK: copy `companion.apk` from the offline bundle to the path `[app] companion_apk` names (default `/usr/local/share/libreboox/companion.apk`).
 
 ## First start
 

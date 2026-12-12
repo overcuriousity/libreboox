@@ -43,11 +43,14 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Validate the config without touching data; prints bind and public_url.
+    /// Validate the config without touching data; prints bind, public_url and companion_apk.
     CheckConfig {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Read an APK's package, version and signing certificate; prints key=value lines (the release
+    /// workflow checks the bundled companion against companion.lock with it).
+    InspectApk { apk: PathBuf },
 }
 
 #[tokio::main]
@@ -69,7 +72,15 @@ async fn run(cli: Cli) -> Result<(), Error> {
         Command::CheckConfig { config } => {
             let cfg = config::load_for_check(&config)?;
             cfg.kit.deployment()?;
-            println!("bind={}\npublic_url={}", cfg.bind, cfg.base());
+            println!("bind={}\npublic_url={}\ncompanion_apk={}", cfg.bind, cfg.base(), cfg.companion_apk.display());
+            Ok(())
+        }
+        Command::InspectApk { apk } => {
+            let i = libreboox::apk::inspect(&apk).map_err(|e| Error::Config(format!("{}: {e}", apk.display())))?;
+            println!(
+                "package={}\nversion_name={}\nversion_code={}\nsha256={}\ncert_sha256={}",
+                i.package, i.version_name, i.version_code, i.sha256, i.cert_sha256
+            );
             Ok(())
         }
         Command::EnrollCode { config } => {

@@ -1,6 +1,7 @@
 pub mod apk;
 pub mod app;
 pub mod boox;
+pub mod bundled;
 pub mod companion;
 pub mod config;
 pub mod devices;

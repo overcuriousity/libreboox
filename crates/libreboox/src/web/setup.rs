@@ -8,8 +8,8 @@
 //!
 //! | route | answer |
 //! |---|---|
-//! | `GET steps?mode=setup\|update\|undo&format=json\|lines` | the [`StepList`](crate::setup::steps::StepList); `409` when setup/update has no companion APK |
-//! | `GET apk/{companion\|rethinkdns}` | the APK bytes, `x-libreboox-sha256`; `404` when not uploaded |
+//! | `GET steps?mode=setup\|update\|undo&format=json\|lines` | the [`StepList`](crate::setup::steps::StepList); `409` when setup/update has no usable bundled companion |
+//! | `GET apk/companion` | the bundled companion's bytes, `x-libreboox-sha256`; `404` when there is none, `409` when it is unusable |
 //! | `POST enroll-code` | `{"code": "…"}` single-use, 10 minutes; `429` after 10 per setup code |
 //! | `POST report` | `{"record": <record JSON or null>}` |
 //! | `GET record/{installationId}?format=json\|lines` | the record; `404` when none |
@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 use super::{Ctx, everyday};
 use crate::app::AppState;
+use crate::bundled::Bundled;
 use crate::error::Error;
 use crate::setup::record::{self, Change};
 use crate::setup::session::{SIGNED_IN_GRACE, Session};
@@ -141,41 +142,32 @@ async fn step_list(State(st): State<AppState>, _a: SetupAuth, Query(q): Query<Fo
         Ok(e) => e,
         Err(r) => return r,
     };
-    let stored = async |k| st.tablet_apps.stored(k).await.map(|s| s.is_some());
-    let (companion, rethinkdns) = match (stored(AppKind::Companion).await, stored(AppKind::Rethinkdns).await) {
-        (Ok(c), Ok(r)) => (c, r),
-        (Err(e), _) | (_, Err(e)) => return internal(&e),
-    };
-    if mode != Mode::Undo && !companion {
-        return fail(StatusCode::CONFLICT, "Upload the companion APK first (Integrations, Tablet apps).");
+    if mode != Mode::Undo
+        && let Some(problem) = st.companion_apk.status().await.problem(st.companion_apk.path())
+    {
+        return fail(StatusCode::CONFLICT, &problem);
     }
-    let list = steps::list(mode, &steps::Ctx { public_url: origin(&st), rethinkdns });
+    let list = steps::list(mode, &steps::Ctx { public_url: origin(&st), rethinkdns: false });
     match enc {
         Encoding::Json => Json(list).into_response(),
         Encoding::Lines => lines(steps::encode_lines(&list)),
     }
 }
 
-/// Streams the stored APK from one open handle: a concurrent Replace deletes the old file, which
-/// then either is still open here (whole old file) or is not found (404).
+/// Streams the bundled companion from one open handle, checked to be the file that was inspected,
+/// so `x-libreboox-sha256` always matches the bytes sent. No other app is served.
 async fn apk(State(st): State<AppState>, _a: SetupAuth, Path(kind): Path<String>) -> Response {
-    let Some(kind) = AppKind::parse(&kind) else {
+    if AppKind::parse(&kind) != Some(AppKind::Companion) {
         return fail(StatusCode::NOT_FOUND, "No such app.");
-    };
-    let not_uploaded = || fail(StatusCode::NOT_FOUND, &format!("No {} APK is uploaded.", kind.label()));
-    let (info, path) = match st.tablet_apps.get(kind).await {
-        Ok(Some(x)) => x,
-        Ok(None) => return not_uploaded(),
+    }
+    let (info, file, len) = match st.companion_apk.open().await {
+        Ok(Ok(x)) => x,
+        Ok(Err(b)) => {
+            let problem = b.problem(st.companion_apk.path()).unwrap_or_default();
+            let status = if b == Bundled::Missing { StatusCode::NOT_FOUND } else { StatusCode::CONFLICT };
+            return fail(status, &problem);
+        }
         Err(e) => return internal(&e),
-    };
-    let file = match tokio::fs::File::open(&path).await {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return not_uploaded(),
-        Err(e) => return internal(&Error::Config(format!("Cannot read a stored APK: {e}."))),
-    };
-    let len = match file.metadata().await {
-        Ok(m) => m.len(),
-        Err(e) => return internal(&Error::Config(format!("Cannot read a stored APK: {e}."))),
     };
     let mut res = Body::from_stream(ReaderStream::new(file)).into_response();
     let h = res.headers_mut();
@@ -274,10 +266,11 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
     };
     // Setup's provision and Update's grant both run after the companion's install.
     let companion = if matches!(body.step.as_str(), "grant" | "provision") && body.ok == Some(true) {
-        match st.tablet_apps.stored(AppKind::Companion).await {
-            Ok(s) => s.map(|s| record::clean(&format!("{} ({})", s.info.version_name, s.info.version_code))),
-            Err(e) => return internal(&e),
-        }
+        st.companion_apk
+            .status()
+            .await
+            .ready()
+            .map(|i| record::clean(&format!("{} ({})", i.version_name, i.version_code)))
     } else {
         None
     };
@@ -355,8 +348,10 @@ struct ModeLink {
 struct SetupPage {
     mode: &'static str,
     modes: Vec<ModeLink>,
-    has_companion: bool,
-    rethinkdns: bool,
+    /// Why setup cannot install the companion (none when the bundled one is usable).
+    companion_problem: Option<String>,
+    /// The bundled companion's version, `name (code)`.
+    companion_version: Option<String>,
     disable: Vec<(&'static str, &'static str)>,
     start: &'static str,
 }
@@ -400,11 +395,12 @@ async fn page(State(st): State<AppState>, ctx: Ctx, Query(q): Query<ModeForm>) -
         .into_iter()
         .map(|(m, label)| ModeLink { mode: m.as_str(), label, current: m == mode })
         .collect();
+    let bundled = st.companion_apk.status().await;
     let view = SetupPage {
         mode: mode.as_str(),
         modes,
-        has_companion: st.tablet_apps.stored(AppKind::Companion).await?.is_some(),
-        rethinkdns: st.tablet_apps.stored(AppKind::Rethinkdns).await?.is_some(),
+        companion_problem: bundled.problem(st.companion_apk.path()),
+        companion_version: bundled.ready().map(|i| format!("{} ({})", i.version_name, i.version_code)),
         disable: steps::DISABLE.to_vec(),
         start: match mode {
             Mode::Setup => "Set up tablet",

@@ -65,6 +65,7 @@ jobs:
       - run: |
           shellcheck install.sh scripts/*.sh fixtures/gateway/*.sh crates/libreboox/tests/fixtures/*.sh # repo-specific
           shellcheck -s sh crates/libreboox/assets/libreboox-setup.sh # repo-specific
+      - run: sh scripts/fetch-companion.sh --lint # repo-specific: empty until the first companion release
 
   js: # repo-specific
     runs-on: ubuntu-latest

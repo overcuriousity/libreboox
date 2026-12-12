@@ -18,7 +18,6 @@ use libreboox::app::{AppState, build};
 use libreboox::setup::record::{self, Entry, SetupRecord};
 use libreboox::setup::steps::{self, Mode};
 use libreboox::store::Store;
-use libreboox::tablet_apps::{AppKind, TabletApps};
 use tower::ServiceExt;
 
 const INSTALL: &str = "3f2b8c1e-0d4a-4b6e-9a57-1c2d3e4f5a6b";
@@ -46,7 +45,6 @@ struct Env {
     url: String,
     code: String,
     store: Store,
-    apps: TabletApps,
     app: axum::Router,
 }
 
@@ -81,7 +79,7 @@ fn stock_tablet(t: &Path) {
     write(&t.join("log"), "");
 }
 
-async fn env(rethinkdns: bool) -> Env {
+async fn env() -> Env {
     let dir = tempfile::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -89,14 +87,15 @@ async fn env(rethinkdns: bool) -> Env {
     write(
         &cfg_path,
         &format!(
-            "public_url = \"https://localhost:{port}\"\ndata_dir = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:9\"\n",
-            dir.path().join("data")
+            "public_url = \"https://localhost:{port}\"\ndata_dir = {:?}\n[app]\ncompanion_apk = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:9\"\n",
+            dir.path().join("data"),
+            dir.path().join("companion.apk")
         ),
     );
     let cfg = libreboox::config::load(&cfg_path).unwrap();
     let mut st = AppState::open(cfg).await.unwrap();
     st.store = st.store.clone().with_clock(Arc::new(|| T0));
-    let (store, apps) = (st.store.clone(), st.tablet_apps.clone());
+    let store = st.store.clone();
     libreboox::web::ensure_owner(store.pool()).await.unwrap().unwrap();
     let owner: i64 = sqlx::query_scalar("SELECT id FROM oc_users").fetch_one(store.pool()).await.unwrap();
     let code = store.create_setup_session(owner).await.unwrap();
@@ -106,18 +105,8 @@ async fn env(rethinkdns: bool) -> Env {
         axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
     });
 
-    // The companion APK (and, if asked, RethinkDNS: the same bytes under its own name).
-    let fixture = fixtures().join("companion-debug.apk");
-    let part = apps.part_path();
-    std::fs::copy(&fixture, &part).unwrap();
-    let info = libreboox::apk::inspect(&part).unwrap();
-    apps.store(AppKind::Companion, &part, info.clone(), T0).await.unwrap();
-    if rethinkdns {
-        let part = apps.part_path();
-        std::fs::copy(&fixture, &part).unwrap();
-        let info = libreboox::apk::ApkInfo { package: "com.celzero.bravedns".into(), ..info };
-        apps.store(AppKind::Rethinkdns, &part, info, T0).await.unwrap();
-    }
+    // The bundled companion, where install.sh would put it.
+    std::fs::copy(fixtures().join("companion-debug.apk"), dir.path().join("companion.apk")).unwrap();
 
     let tablet = dir.path().join("tablet");
     stock_tablet(&tablet);
@@ -141,7 +130,7 @@ async fn env(rethinkdns: bool) -> Env {
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$FAKE_TABLET/curl-log\"\nprintf 'env:%s\\n' \"${{LIBREBOOX_SETUP_CODE:-}}\" >>\"$FAKE_TABLET/env-log\"\nPATH='{path}' exec curl \"$@\"\n"
         ),
     );
-    Env { _dir: dir, tablet, bin, url: format!("http://localhost:{port}"), code, store, apps, app }
+    Env { _dir: dir, tablet, bin, url: format!("http://localhost:{port}"), code, store, app }
 }
 
 impl Env {
@@ -204,14 +193,9 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
 }
 
-const STOCK_ENTRIES: [(&str, &str); 6] = [
-    ("pkg:com.onyx.igetshop", "0"),
-    ("pkg:com.onyx.appmarket", "0"),
-    ("appop:com.celzero.bravedns:ACTIVATE_VPN", "default"),
-    ("setting:secure:always_on_vpn_app", "absent"),
-    ("setting:secure:always_on_vpn_lockdown", "absent"),
-    ("setting:global:private_dns_mode", "null"),
-];
+/// What setup records on a stock tablet. libreboox serves no RethinkDNS APK, so its steps are left
+/// out of the list and record nothing.
+const STOCK_ENTRIES: [(&str, &str); 2] = [("pkg:com.onyx.igetshop", "0"), ("pkg:com.onyx.appmarket", "0")];
 
 /// Runs a function of the script (sourced with `LIBREBOOX_SETUP_LIB=1`, so `main` does not run).
 fn call(func: &str, args: &[&str]) -> Output {
@@ -227,7 +211,7 @@ fn call(func: &str, args: &[&str]) -> Output {
 
 #[tokio::test]
 async fn the_script_is_served_to_anyone_as_a_download() {
-    let e = env(false).await;
+    let e = env().await;
     let r = Request::get("/setup/libreboox-setup.sh")
         .header(header::HOST, e.url.trim_start_matches("http://"))
         .body(Body::empty())
@@ -324,14 +308,14 @@ fn the_scripts_copies_of_the_contract_match_the_server() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_runs_every_step_in_order_and_records_before_acting() {
-    let e = env(true).await;
+    let e = env().await;
     write(&e.tablet.join("crlf"), "");
     let o = e.setup().await;
     let text = out(&o);
     assert!(o.status.success(), "{text}");
 
     // Every step, in order, numbered.
-    let ctx = steps::Ctx { public_url: e.url.replace("http:", "https:"), rethinkdns: true };
+    let ctx = steps::Ctx { public_url: e.url.replace("http:", "https:"), rethinkdns: false };
     let list = steps::list(Mode::Setup, &ctx);
     let n = list.steps.len();
     let mut pos = 0;
@@ -391,10 +375,9 @@ async fn setup_runs_every_step_in_order_and_records_before_acting() {
     assert_eq!(e.state("pkg/com.onyx.igetshop"), "3");
     assert_eq!(e.state("pkg/com.onyx.appmarket"), "3");
     assert_eq!(e.state(&format!("pkg/{COMPANION}")), "1");
-    assert_eq!(e.state("pkg/com.celzero.bravedns"), "1");
-    assert_eq!(e.state("op/com.celzero.bravedns/ACTIVATE_VPN"), "allow");
-    assert_eq!(e.state("set/secure/always_on_vpn_app"), "=com.celzero.bravedns");
-    assert_eq!(e.state("set/global/private_dns_mode"), "=opportunistic");
+    assert!(!e.tablet.join("pkg/com.celzero.bravedns").exists());
+    assert!(!e.tablet.join("set/secure/always_on_vpn_app").exists());
+    assert_eq!(e.state("set/global/private_dns_mode"), "NULL");
     // The companion switches adb off after the reboot (the fake "unplugs").
     assert!(e.tablet.join("unplugged").exists());
     assert!(text.contains("USB debugging"), "{text}");
@@ -411,7 +394,7 @@ async fn setup_runs_every_step_in_order_and_records_before_acting() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_cut_at_step_5_completes_when_run_again() {
-    let e = env(false).await;
+    let e = env().await;
     write(&e.tablet.join("pull-after"), "pm disable-user --user 0 com.onyx.igetshop");
     let o = e.setup().await;
     let text = out(&o);
@@ -448,7 +431,7 @@ fn diverging_copy(r: &SetupRecord) -> String {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_restores_both_copies_merged_in_the_contracts_order() {
-    let e = env(true).await;
+    let e = env().await;
     assert!(e.setup().await.status.success());
     let r = e.record().await.unwrap();
     write(&e.tablet.join("record"), &diverging_copy(&r));
@@ -468,10 +451,6 @@ async fn undo_restores_both_copies_merged_in_the_contracts_order() {
     let order = [
         "pm enable --user 0 com.onyx.igetshop",
         "pm default-state --user 0 com.onyx.appmarket",
-        "appops set com.celzero.bravedns ACTIVATE_VPN default",
-        "settings delete secure always_on_vpn_app",
-        "settings delete secure always_on_vpn_lockdown",
-        "settings put global private_dns_mode null",
         "pm default-state --user 0 com.onyx.calculator",
         "settings delete global a_extra",
     ];
@@ -499,7 +478,7 @@ async fn undo_restores_both_copies_merged_in_the_contracts_order() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tampered_tablet_copy_is_ignored() {
-    let e = env(false).await;
+    let e = env().await;
     assert!(e.setup().await.status.success());
     let r = e.record().await.unwrap();
     let good = diverging_copy(&r);
@@ -531,7 +510,7 @@ async fn a_tampered_tablet_copy_is_ignored() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_without_libreboox_restores_from_the_tablets_copy() {
-    let e = env(true).await;
+    let e = env().await;
     assert!(e.setup().await.status.success());
     e.replug();
     // A port nobody listens on.
@@ -556,7 +535,7 @@ async fn undo_without_libreboox_restores_from_the_tablets_copy() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_without_a_setup_code_uses_only_the_tablets_copy_and_asks_libreboox_nothing() {
-    let e = env(true).await;
+    let e = env().await;
     assert!(e.setup().await.status.success());
     e.replug();
     let o = e.run(&[&e.url, "undo"], &[]).await;
@@ -587,7 +566,7 @@ async fn undo_without_a_setup_code_uses_only_the_tablets_copy_and_asks_libreboox
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn setup_stops_before_any_change_when_libreboox_lacks_the_tablets_record() {
-    let e = env(false).await;
+    let e = env().await;
     assert!(e.setup().await.status.success());
     let copy = e.tablet_copy();
     assert!(copy.contains(r#""entries":[{"#), "{copy}");
@@ -625,7 +604,7 @@ async fn setup_stops_before_any_change_when_libreboox_lacks_the_tablets_record()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_with_no_record_anywhere_changes_nothing() {
-    let e = env(false).await;
+    let e = env().await;
     write(&e.tablet.join(format!("pkg/{COMPANION}")), "1\n");
     let o = e.run(&[&e.url, &e.code, "undo"], &[]).await;
     let text = out(&o);
@@ -638,7 +617,7 @@ async fn undo_with_no_record_anywhere_changes_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_entry_outside_the_grammar_runs_no_undo() {
-    let e = env(false).await;
+    let e = env().await;
     assert!(e.setup().await.status.success());
     let r = e.record().await.unwrap();
     let mut t = r.clone();
@@ -658,7 +637,7 @@ async fn an_entry_outside_the_grammar_runs_no_undo() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_undo_does_not_stop_the_others() {
-    let e = env(false).await;
+    let e = env().await;
     assert!(e.setup().await.status.success());
     write(&e.tablet.join("stuck/com.onyx.igetshop"), "");
     e.replug();
@@ -678,7 +657,7 @@ async fn a_failed_undo_does_not_stop_the_others() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn without_adb_the_script_names_googles_platform_tools() {
-    let e = env(false).await;
+    let e = env().await;
     let empty = e.tablet.join("empty-bin");
     std::fs::create_dir_all(&empty).unwrap();
     let mut c = Command::new("/bin/sh");
@@ -691,7 +670,7 @@ async fn without_adb_the_script_names_googles_platform_tools() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wrong_setup_code_stops_before_the_tablet_is_touched() {
-    let e = env(false).await;
+    let e = env().await;
     let o = e.run(&[&e.url, "wrongcode_wrongcode_wrongcode_wrongcode_xx", "setup"], &[]).await;
     let text = out(&o);
     assert!(!o.status.success(), "{text}");
@@ -709,28 +688,20 @@ async fn a_wrong_setup_code_stops_before_the_tablet_is_touched() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_apk_that_does_not_match_its_hash_is_not_installed() {
-    let e = env(false).await;
-    let part = e.apps.part_path();
-    std::fs::write(&part, b"not the rethinkdns apk").unwrap();
-    let info = libreboox::apk::ApkInfo {
-        package: "com.celzero.bravedns".into(),
-        version_code: 55,
-        version_name: "v055".into(),
-        cert_sha256: "ab".repeat(32),
-        sha256: "cd".repeat(32),
-    };
-    e.apps.store(AppKind::Rethinkdns, &part, info, T0).await.unwrap();
+    let e = env().await;
+    // A SHA-256 tool that disagrees with the header stands in for bytes altered on the way.
+    executable(&e.bin.join("sha256sum"), &format!("#!/bin/sh\nprintf '%s  %s\\n' {} \"$1\"\n", "0".repeat(64)));
     let o = e.setup().await;
     let text = out(&o);
     assert!(!o.status.success(), "{text}");
     assert!(text.contains("SHA-256"), "{text}");
-    assert!(!e.log().contains("libreboox-rethinkdns.apk"), "{}", e.log());
-    assert!(!e.tablet.join("pkg/com.celzero.bravedns").exists());
+    assert!(!e.log().contains("libreboox-companion.apk"), "{}", e.log());
+    assert!(!e.tablet.join("pkg/dev.overcuriousity.libreboox.companion").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_companion_that_reads_idle_after_starting_fails_at_once() {
-    let e = env(false).await;
+    let e = env().await;
     write(&e.tablet.join("prov-idle"), "");
     // Tablet text with control characters (an escape sequence) is shown without them.
     write(&e.tablet.join("model"), "Go\u{1b}[31m103\u{7}");

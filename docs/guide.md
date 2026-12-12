@@ -34,7 +34,7 @@ For your user only, leave out `sudo` and `--system`. Offline, from a release bun
 LIBREBOOX_PUBLIC_URL=https://libreboox.example.org sh install.sh --archive libreboox-<version>-x86_64-unknown-linux-musl-offline.tar.gz --system
 ```
 
-This installs `/usr/local/bin/libreboox`, `/etc/libreboox/config.toml` and the hardened unit `libreboox.service` (dynamic user, data in `/var/lib/libreboox`), and starts it. Updates and rollback: see `AIRGAP.md` (next to this guide in `/usr/local/share/libreboox/`, and at the top of the source tree). The bundle's other files land in `/usr/local/share/libreboox/`.
+This installs `/usr/local/bin/libreboox`, `/etc/libreboox/config.toml` and the hardened unit `libreboox.service` (dynamic user, data in `/var/lib/libreboox`), and starts it. Updates and rollback: see `AIRGAP.md` (next to this guide in `/usr/local/share/libreboox/`, and at the top of the source tree). The bundle's other files land in `/usr/local/share/libreboox/`, among them `companion.apk`, the companion the USB setup installs (section 7).
 
 From source, a static binary:
 
@@ -155,14 +155,15 @@ After the switch these paths answer 404 and show up under Requests as refused or
 
 ## 7. Tablet apps
 
-The USB setup installs two apps from files stored in libreboox. Upload them under **Integrations, Tablet apps** (the page takes an APK up to 256 MiB):
+The USB setup installs **libreboox Companion**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh` writes sets it, and the default is `/usr/local/share/libreboox/companion.apk`. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
 
-- **libreboox Companion**, required. Build it and sign it with your own key first: section 8. libreboox refuses an unsigned file and a file signed with a different key than the one stored (it shows the reason).
-- **RethinkDNS**, optional. Without it, setup leaves the DNS filter out. Download the APK from F-Droid or from RethinkDNS's GitHub releases (package `com.celzero.bravedns`).
+**Integrations, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start (Undo still works). A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
 
-The page shows each app's version, SHA-256 and signing certificate. An upload signed with a different key than the stored one is refused until you Remove the stored APK. A tablet set up with one key can only be updated with the same key: keep the key (section 8) and keep the certificate fingerprint you see here.
+A tablet set up with one signing key can only be updated with an APK signed by the same key. Keep the key (section 8) and the certificate fingerprint you see on that page; if a newer libreboox bundles a companion with another certificate, the tablet refuses the update.
 
-## 8. Release signing (the owner does this; libreboox never holds the key)
+## 8. Release signing and the companion release (the owner does this; libreboox never holds the key)
+
+Signing stays on your computer: the key never goes to GitHub, CI or the server. The companion is released from its own repository with `scripts/release.sh`, and the libreboox release pins that release in `companion.lock`; GitHub Actions only downloads and checks it.
 
 Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Commands run on your computer; the paths below are the ones the companion's build expects.
 
@@ -175,7 +176,7 @@ Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Com
    chmod 600 ~/libreboox-release.jks
    ```
 
-   (An EC P-256 key works as well: `-keyalg EC -groupname secp256r1`.) The keystore is PKCS12, so the key's password is the keystore's password. Back the file and its password up somewhere safe and offline. Never commit either. If the key is lost or you change it, a tablet cannot be updated: on the Set up tablet page run Undo, in the companion use Return to stock, uninstall the companion, then under Integrations, Tablet apps choose Remove and upload the APK signed with the new key, and set up again.
+   (An EC P-256 key works as well: `-keyalg EC -groupname secp256r1`.) The keystore is PKCS12, so the key's password is the keystore's password. Back the file and its password up somewhere safe and offline. Never commit either. If the key is lost or you change it, a tablet cannot be updated: on the Set up tablet page run Undo, in the companion use Return to stock, uninstall the companion, then install a libreboox release that bundles the companion signed with the new key, and set up again.
 
 2. Tell the build where the key is. The companion's Gradle build reads `~/.local/share/libreboox-companion/signing/app.properties`:
 
@@ -195,41 +196,35 @@ Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Com
    keyPassword=...
    ```
 
-3. Build the release APK, in the `libreboox-companion` checkout (add `--offline` when you build without a network):
+3. Release the companion, in the `libreboox-companion` checkout, on a clean `main`. Set `versionName` (and a higher `versionCode`) in `app/build.gradle.kts` and commit first; VERSION must equal `versionName`. A dry run first, then the release:
 
    ```sh
-   export ANDROID_HOME=$HOME/Android/Sdk
-   ./gradlew :app:assembleRelease
+   scripts/release.sh VERSION              # builds, tests, lints, verifies; writes dist/ only
+   scripts/release.sh VERSION --publish    # the same, then tags vVERSION, pushes the tag, creates the GitHub release
    ```
 
-   The result is `app/build/outputs/apk/release/app-release.apk`, signed with your key. Without the properties file the build produces `app-release-unsigned.apk` instead: do not upload that.
+   (`GRADLE_FLAGS=--offline` builds without a network; `JAVA_HOME`, `ANDROID_HOME` and `BUILD_TOOLS` override the defaults.) The script refuses an unsigned build (no properties file), runs `apksigner verify --print-certs`, writes `dist/libreboox-companion-VERSION.apk` with its SHA-256 and the certificate SHA-256, and prints the `companion.lock` for libreboox:
 
-4. Check the signature and note the certificate:
-
-   ```sh
-   $ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+   ```
+   version=VERSION
+   url=https://github.com/overcuriousity/libreboox-companion/releases/download/vVERSION/libreboox-companion-VERSION.apk
+   sha256=…
+   cert_sha256=…
    ```
 
-   It prints `Signer #1 certificate SHA-256 digest`. After the upload, the same value is in the Tablet apps table.
+4. Paste those four lines into `companion.lock` at the root of the libreboox repository (keep the comment lines), commit, and release libreboox as usual (CHANGELOG section, version in `Cargo.toml`, tag `vYYYY.M.N`). The release workflow refuses to run while `companion.lock` is empty. It downloads the APK over https, refuses it unless its SHA-256 matches, checks package, version and certificate with `libreboox inspect-apk`, and puts it into every offline bundle as `companion.apk` (listed in `SHA256SUMS`). CI accepts an empty `companion.lock`.
 
-5. Upload `app-release.apk` under Integrations, Tablet apps.
+5. Install or update libreboox from that release (section 1). **Integrations, Tablet apps** then shows the certificate SHA-256 from step 3.
 
-Without Gradle's signing (for example, to sign an unsigned APK later), align first, then sign, then verify:
-
-```sh
-BT=$ANDROID_HOME/build-tools/36.0.0
-$BT/zipalign -p -f -v 4 app/build/outputs/apk/release/app-release-unsigned.apk companion-aligned.apk
-$BT/apksigner sign --ks ~/libreboox-release.jks --ks-key-alias libreboox --out libreboox-companion.apk companion-aligned.apk
-$BT/apksigner verify --print-certs libreboox-companion.apk
-```
+To check an APK by hand: `$ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs FILE` prints `Signer #1 certificate SHA-256 digest`; `libreboox inspect-apk FILE` prints the same certificate with package, version and SHA-256.
 
 The debug build is for development and tests only; never put it on a tablet you use.
 
 ## 9. Setting up the tablet
 
-One operation from libreboox's web app does all of it: the companion is installed, enabled, granted, enrolled and connected without typing anything on the tablet; the BOOX shop and app store are disabled; RethinkDNS is installed and made the always-on VPN (when its APK is uploaded); Private DNS is set to Automatic; and USB debugging ends off.
+One operation from libreboox's web app does all of it: the companion is installed, enabled, granted, enrolled and connected without typing anything on the tablet; the BOOX shop and app store are disabled; and USB debugging ends off.
 
-**Before.** Do section 6 first (stock BOOX), upload the apps (section 7), and read the RethinkDNS checklist below. A tablet that already runs the old PowerSync must have it uninstalled first.
+**Before.** Do section 6 first (stock BOOX) and check that **Integrations, Tablet apps** shows the bundled companion (section 7). A tablet that already runs the old PowerSync must have it uninstalled first.
 
 **On the tablet, once:**
 1. Settings, About: tap the build number until developer options appear.
@@ -249,13 +244,11 @@ LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org 
 
 Passing the code in the environment keeps it out of the process list. The form `sh libreboox-setup.sh https://libreboox.example.org <code> setup` works too. The script does the same steps and prints each one. Allow on the tablet is asked once per computer. The script is a POSIX `sh` script and is tested on Linux; macOS and the BSDs are untested.
 
-**What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; RethinkDNS (install, VPN permission, always-on VPN with lockdown off, Private DNS Automatic); finish. Every change is recorded first, on libreboox and on the tablet, so Undo can restore it. Running setup again does no harm, so an unplugged cable is fixed by starting over. If the tablet holds a setup record that libreboox does not have (libreboox was restored from an older backup, say), Setup and Update stop before changing anything: run Undo first, then set up again.
+**What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; finish. Every change is recorded first, on libreboox and on the tablet, so Undo can restore it. Running setup again does no harm, so an unplugged cable is fixed by starting over. If the tablet holds a setup record that libreboox does not have (libreboox was restored from an older backup, say), Setup and Update stop before changing anything: run Undo first, then set up again.
 
 **Finish.** The tablet restarts, because the BOOX apps take their new endpoints only after a restart. The companion switches USB debugging off after that restart. The page then waits up to 5 minutes for the tablet's first sign-in and shows "Tablet signed in" or what to check. If the companion cannot switch it off, it shows "USB debugging is still on: turn it off in Developer options": do that. After a failed run the page also says USB debugging is still on.
 
-**RethinkDNS checklist** (RethinkDNS has no way to be configured from outside): open it on the tablet; choose DNS-only mode; set the upstream to Quad9; import the block list for BOOX's hosts; leave "Block all apps" and lockdown off, so the tablet never loses internet. libreboox's own host must not be blocked.
-
-**Update the companion.** Upload the newer APK (same key), open **Set up tablet**, choose **Update**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
+**Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
 **Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached or has no record, only the command-line script can undo, from the copy of the record kept on the tablet (the browser page is served by libreboox, so download `libreboox-setup.sh` once and keep it on your computer). Without a setup code, run:
 

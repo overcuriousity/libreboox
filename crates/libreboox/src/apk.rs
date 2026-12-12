@@ -1,4 +1,4 @@
-//! Reading an uploaded APK: package name and version from the binary `AndroidManifest.xml`, and the
+//! Reading the bundled companion APK: package name and version from the binary `AndroidManifest.xml`, and the
 //! signing certificate from the APK Signing Block (scheme v3, else v2).
 //!
 //! The file is untrusted: every length and offset is checked against the file or the buffer it
@@ -11,7 +11,7 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-/// What libreboox keeps about an uploaded APK.
+/// What libreboox reads from an APK.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApkInfo {
     pub package: String,
@@ -72,8 +72,8 @@ pub fn inspect(path: &Path) -> Result<ApkInfo, ApkError> {
     inspect_hashed(path, hex::encode(h.finalize()))
 }
 
-/// [`inspect`] for a file whose SHA-256 the caller computed while writing it.
-pub fn inspect_hashed(path: &Path, sha256: String) -> Result<ApkInfo, ApkError> {
+/// [`inspect`] once the file's SHA-256 is known.
+fn inspect_hashed(path: &Path, sha256: String) -> Result<ApkInfo, ApkError> {
     let mut f = File::open(path)?;
     let len = f.metadata()?.len();
     let cd = central_directory(&mut f, len)?;

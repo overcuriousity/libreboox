@@ -28,7 +28,6 @@ use crate::error::Error;
 
 pub(crate) use integrations::NO_PASSWORD;
 pub use integrations::{Accounts, Health};
-pub use tablet_apps::UPLOAD_PREFIX as APK_UPLOAD_PREFIX;
 
 /// The one account, created on first start.
 pub const OWNER: &str = "owner";

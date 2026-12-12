@@ -1,0 +1,7 @@
+# The libreboox Companion release every libreboox release bundles (release.yml downloads it, checks
+# it against these values and puts it into each offline bundle as companion.apk). Written by the
+# companion repository's scripts/release.sh; see docs/guide.md, section 8.
+version=
+url=
+sha256=
+cert_sha256=

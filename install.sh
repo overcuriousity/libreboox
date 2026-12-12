@@ -97,9 +97,10 @@ main() {
     case "$1" in 127.*|'[::1]':*) return 0 ;; *) return 1 ;; esac
   }
 
-  # stage_config BIND PUBLIC_URL: the example config with both values set, in "$staged".
+  # stage_config BIND PUBLIC_URL: the example config with both values set, and companion_apk at
+  # this prefix's share directory, in "$staged".
   stage_config() {
-    awk -v bind="$1" -v url="$2" '
+    awk -v bind="$1" -v url="$2" -v apk="$prefix/share/$app/companion.apk" '
       function rest() {
         if (!b) print "bind = \"" bind "\""
         if (!u && url != "") print "public_url = \"" url "\""
@@ -108,6 +109,7 @@ main() {
       /^\[/ { rest() }
       !b && /^#? *bind *=/ { print "bind = \"" bind "\""; b = 1; next }
       !u && /^#? *public_url *=/ { if (url != "") print "public_url = \"" url "\""; else print; u = 1; next }
+      /^#? *companion_apk *=/ { print "companion_apk = \"" apk "\""; next }
       { print }
       END { rest() }
     ' "$bundle/config.example.toml" >"$staged"
@@ -126,6 +128,7 @@ main() {
     fi
     cc_bind=$(sed -n 's/^bind=//p' "$work/check.out")
     cc_url=$(sed -n 's/^public_url=//p' "$work/check.out")
+    cc_apk=$(sed -n 's/^companion_apk=//p' "$work/check.out")
     [ -n "$cc_bind" ] && [ -n "$cc_url" ]
   }
 
@@ -147,6 +150,16 @@ main() {
     fi
     # Without curl, Type=notify readiness is all there is.
     systemctl is-active --quiet "$app"
+  }
+
+  # The companion APK the USB setup installs, from the bundle. Replaced with a rename: a running
+  # libreboox reads either the old file or the new one, never half of one. An update puts it in place
+  # only once the new version runs, so a rollback leaves the old one with the old binary.
+  install_companion() {
+    [ -f "$bundle/companion.apk" ] || return 0
+    mkdir -p "$prefix/share/$app"
+    install -m 0644 "$bundle/companion.apk" "$prefix/share/$app/companion.apk.new"
+    mv -f "$prefix/share/$app/companion.apk.new" "$prefix/share/$app/companion.apk"
   }
 
   install_bin() {
@@ -184,7 +197,7 @@ main() {
       if [ -z "$url" ]; then
         die "public_url is required; set ${envp}_PUBLIC_URL. Nothing was written."
       fi
-      case "$bind$url" in *[\"\\]*) die "Quotes and backslashes are not allowed in bind or public_url." ;; esac
+      case "$bind$url$prefix" in *[\"\\]*) die "Quotes and backslashes are not allowed in bind, public_url or the prefix." ;; esac
       stage_config "$bind" "$url"
       ask_app
     fi
@@ -212,6 +225,8 @@ main() {
     stage_unit
     install -m 0644 "$work/unit" "$unit"
     sum_of "$unit" >"/etc/$app/.unit.sha256"
+    # Before the first start, so libreboox finds the companion at once.
+    install_companion
     systemctl daemon-reload
     if ! systemctl enable --now "$app" || ! wait_healthy "$cc_bind" "$cc_url"; then
       die "$app did not become healthy. See: journalctl -u $app -n 50"
@@ -425,6 +440,13 @@ main() {
     sync-gateway.json.example check-deploy.sh; do
     if [ -f "$bundle/$f" ]; then install -m 0644 "$bundle/$f" "$doc/$f"; fi
   done
+  install_companion
+  if [ -f "$doc/companion.apk" ]; then
+    say "Companion for the USB setup: $doc/companion.apk"
+    if [ "$system" -eq 1 ] && [ "${cc_apk:-}" != "$doc/companion.apk" ]; then
+      echo "Warning: /etc/$app/config.toml has companion_apk = ${cc_apk:-(unset)}; set it to $doc/companion.apk." >&2
+    fi
+  fi
   say "Reverse proxy template: $doc/nginx.conf"
   say "Sync Gateway unit and guide: $doc/sync-gateway.service, $doc/guide.md"
 }

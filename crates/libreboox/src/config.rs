@@ -17,6 +17,8 @@ pub struct Config {
     pub bind: SocketAddr,
     pub data_dir: PathBuf,
     pub gateway: GatewayConfig,
+    /// The companion APK the USB setup installs: the one shipped in the release bundle.
+    pub companion_apk: PathBuf,
     pub kit: OcConfig,
 }
 
@@ -36,7 +38,13 @@ pub struct GatewayConfig {
 #[serde(deny_unknown_fields)]
 struct AppSettings {
     gateway: GatewayConfig,
+    #[serde(default)]
+    companion_apk: Option<PathBuf>,
 }
+
+/// Where `install.sh --system` puts the bundled companion with the default prefix. The installer
+/// writes `companion_apk` into the config it generates, so another prefix is set explicitly.
+pub const DEFAULT_COMPANION_APK: &str = "/usr/local/share/libreboox/companion.apk";
 
 /// `[app]` keys that moved to the web app's Integrations page.
 const RETIRED_KEYS: [&str; 3] = ["templates_dir", "ntp_hosts", "captive_portal_url"];
@@ -80,7 +88,14 @@ impl Config {
         .map_err(|e| {
             Error::Config(format!("Invalid [app] configuration ([app.gateway] needs public_url and admin_url): {e}."))
         })?;
-        Ok(Self { bind: kit.bind, data_dir: kit.data_dir(APP), gateway: app.gateway, public_url, kit })
+        Ok(Self {
+            bind: kit.bind,
+            data_dir: kit.data_dir(APP),
+            gateway: app.gateway,
+            companion_apk: app.companion_apk.unwrap_or_else(|| PathBuf::from(DEFAULT_COMPANION_APK)),
+            public_url,
+            kit,
+        })
     }
 
     pub fn validate(&self) -> Result<(), Error> {
@@ -104,6 +119,12 @@ impl Config {
         if !valid_db {
             return Err(Error::Config(format!(
                 "[app.gateway] database must be lowercase letters, digits, _ or -, starting with a letter; got {db:?}."
+            )));
+        }
+        if !self.companion_apk.is_absolute() {
+            return Err(Error::Config(format!(
+                "[app] companion_apk must be an absolute path, such as {DEFAULT_COMPANION_APK}; got {}.",
+                self.companion_apk.display()
             )));
         }
         Ok(())
@@ -219,6 +240,21 @@ mod tests {
         assert_eq!(cfg("https://libreboox.example").wss_base(), "wss://libreboox.example");
         assert_eq!(cfg("https://libreboox.example:8443").base(), "https://libreboox.example:8443");
         assert_eq!(cfg("https://libreboox.example:8443").wss_base(), "wss://libreboox.example:8443");
+    }
+
+    #[test]
+    fn companion_apk_defaults_to_the_system_install_and_can_be_set() {
+        let c = cfg("https://libreboox.example");
+        assert_eq!(c.companion_apk, Path::new("/usr/local/share/libreboox/companion.apk"));
+        let c = parse_str(&format!(
+            "public_url = \"https://libreboox.example\"\n[app]\ncompanion_apk = \"/opt/lb/share/libreboox/companion.apk\"\n{GATEWAY}"
+        ))
+        .unwrap();
+        assert_eq!(c.companion_apk, Path::new("/opt/lb/share/libreboox/companion.apk"));
+        assert!(c.validate().is_ok());
+        let mut c = c;
+        c.companion_apk = PathBuf::from("share/companion.apk");
+        assert!(c.validate().unwrap_err().to_string().contains("companion_apk"));
     }
 
     #[test]
