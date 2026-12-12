@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO unknown_request (method, template, category, count, first_seen, last_seen)\n               VALUES (?1, ?2, ?3, 1, ?4, ?4)\n               ON CONFLICT (method, template) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "f3516a3ea8854584eaf2e2da9f3470e939e41b0a37c0d4c9af32f130ad8886ad"
+}

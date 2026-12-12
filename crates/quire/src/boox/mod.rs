@@ -1,0 +1,485 @@
+//! The tablet-facing API: classification of every request, and the BOOX side of the dispatch.
+//!
+//! `dispatch` runs before oc-kit's security stack. A request `classify` recognises is answered here,
+//! outside the owner UI's origin check and sessions (the tablet is not a browser, and ksync sends a
+//! `SyncGatewaySession` cookie). Everything else goes on to the owner UI, whose fallback records it.
+
+pub mod envelope;
+pub mod sinks;
+
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+
+use crate::app::AppState;
+use sinks::Category;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    Companion,
+    /// The path with `/api/v2`, `/api/1` and `/api` stripped.
+    Account(String),
+    Blip,
+    Oss,
+    LogSink,
+    Generate204,
+    TemplateHub,
+    /// The file name after `/templates/files/`, unchecked.
+    TemplateFile(String),
+    Telemetry,
+    Refused,
+    Unknown,
+}
+
+/// The installation's identifiers that OSS paths start with.
+#[derive(Debug, Clone)]
+pub struct Ids {
+    uid: String,
+    bucket: String,
+}
+
+impl Ids {
+    pub fn new(uid: impl Into<String>, bucket: impl Into<String>) -> Self {
+        Self { uid: uid.into(), bucket: bucket.into() }
+    }
+}
+
+/// Where a table rule applies: below the main API (`/api/1`, `/api/v2`, `/api`, which are stripped
+/// first), or to the raw path at the root of quire's origin.
+#[derive(Clone, Copy)]
+enum Scope {
+    Api,
+    Root,
+}
+
+#[derive(Clone, Copy)]
+enum Match {
+    /// Exactly this path.
+    Is(&'static str),
+    /// This path and everything below it (whole segments).
+    Under(&'static str),
+}
+
+use Category::{Refused, Telemetry};
+use Match::{Is, Under};
+use Scope::{Api, Root};
+
+/// What the tablet may ask for that quire never answers. Paths come from
+/// `docs/inventory/2026-12-11-boox-retrofit-endpoints.tsv`; each group names its row in section 2 of
+/// `docs/inventory/2026-12-11-boox-tablet-inventory.md`. A path not listed here is not guessed: below
+/// the API it goes to the account API, elsewhere it is unknown, and either way it gets recorded.
+#[rustfmt::skip]
+const TABLE: &[(Scope, Match, Category)] = &[
+    // Telemetry and device management / Reading statistics (OnyxStatisticsService; the speech usage
+    // record of SpeechCloudService). `statistics/user/left` and `statistics/v2/user/storage` are
+    // account calls (Task A5), so this group lists exact paths.
+    (Api, Is("/statistics"), Telemetry),
+    (Api, Is("/statistics/update"), Telemetry),
+    (Api, Is("/statistics/hideRecord"), Telemetry),
+    (Api, Is("/statistics/hideRecordByDocId"), Telemetry),
+    (Api, Is("/statistics/annotationByDocId"), Telemetry),
+    (Api, Is("/statistics/annotationByMd5"), Telemetry),
+    (Api, Is("/statistics/annotationList"), Telemetry),
+    (Api, Is("/statistics/readDistribute"), Telemetry),
+    (Api, Is("/statistics/readTimeInfo"), Telemetry),
+    (Api, Is("/statistics/readingInfo"), Telemetry),
+    (Api, Is("/statistics/searchNote"), Telemetry),
+    (Api, Under("/statistics/person"), Telemetry),
+    (Api, Is("/statistics/usageRecord/save"), Telemetry),
+    (Api, Is("/configUsers"), Telemetry),
+    // Telemetry / Log and crash reports (OnyxLogService), when sent to the main host. On the log
+    // host (`/sink/log`) they reach the log sink instead.
+    (Api, Is("/encrypt/key"), Telemetry),
+    (Api, Is("/reports"), Telemetry),
+    // Telemetry / Device identity and activation (launcher; these carry serial, IMEI and MAC).
+    (Api, Is("/device/detail/activate"), Telemetry),
+    (Api, Is("/devices/getSN"), Telemetry),
+    (Api, Is("/devices/updateIMEI"), Telemetry),
+    (Api, Is("/devicessn/getByCpu"), Telemetry),
+    (Api, Is("/DeviceCerts/cert"), Telemetry),
+    (Api, Is("/devices/findByMac"), Telemetry),
+    (Api, Is("/devices/updateInstallationIdByMac"), Telemetry),
+    (Api, Is("/users/findByDeviceMac"), Telemetry),
+    (Api, Is("/users/createByDevice"), Telemetry),
+    // Telemetry / Anti-theft and device protection (DeviceProtectService).
+    (Api, Is("/devices"), Telemetry),
+    (Api, Is("/devices/canReset"), Telemetry),
+    (Api, Is("/devices/resetPass"), Telemetry),
+    (Api, Is("/devices/reset/password"), Telemetry),
+    // Telemetry / Privacy and terms update check.
+    (Api, Under("/updateLogs"), Telemetry),
+    // Telemetry / Usage limits and feature flags. `service/core/feature` is answered (Task A5).
+    (Api, Under("/userPowers"), Telemetry),
+    (Api, Is("/deviceconfigs/query"), Telemetry),
+    (Api, Is("/service/noteLab/features"), Telemetry),
+
+    // Telemetry / Firmware OTA (OnyxOTAService): phase 1 answers no firmware request.
+    (Api, Under("/firmware"), Refused),
+    (Api, Is("/TpFirmwares/getUpdate"), Refused),
+    // Content and store / App store (OnyxOTAService app part, EACCloudService).
+    (Api, Under("/apks"), Refused),
+    (Api, Under("/app"), Refused),
+    (Api, Is("/categories/app"), Refused),
+    (Api, Under("/appConf"), Refused),
+    (Api, Under("/AppConfs"), Refused),
+    // Content and store / Book store and shop (OnyxBookStoreService, the JD and YueWen services).
+    (Api, Under("/book"), Refused),
+    (Api, Under("/books"), Refused),
+    (Api, Under("/category"), Refused),
+    (Api, Under("/orders"), Refused),
+    (Api, Under("/vips"), Refused),
+    // The shop host (`shopBookUrl`).
+    (Root, Under("/sink/shop"), Refused),
+    // The cloud-data host (`onyxCloudDataHostBaseUrl`), Alexandria's 404 data sink.
+    (Root, Under("/sink/data"), Refused),
+    // Sync and storage / Send2Boox and push (OnyxPushService, OnyxShareService).
+    (Api, Under("/push"), Refused),
+    (Api, Is("/filedatas/shareFileData"), Refused),
+    (Api, Is("/url"), Refused),
+    // Sync and storage / Backup of app data (OnyxBackupService) and export to the Onyx cloud
+    // (OnyxNoteService `AppDatas/newUploadNote`).
+    (Api, Under("/appDatas"), Refused),
+    (Api, Under("/AppDatas"), Refused),
+    // Content and store / Education: groups, classes, homework, library groups.
+    (Api, Under("/group"), Refused),
+    (Api, Under("/groups"), Refused),
+    (Api, Under("/librarys"), Refused),
+    (Api, Is("/courses/my"), Refused),
+    (Api, Under("/homeworks"), Refused),
+    (Api, Is("/im/getRundomGroup"), Refused),
+    (Api, Is("/im/deleteRundomGroup"), Refused),
+    (Api, Under("/adusers"), Refused),
+    // Content and store / WeChat (EasyTransfer IoT), and the meeting-minutes WeChat push.
+    (Api, Under("/wechatIot"), Refused),
+    (Api, Under("/wechatIotMsg"), Refused),
+    (Api, Is("/iotProducts"), Refused),
+    (Api, Under("/weixin/server"), Refused),
+    // Content and store / Feedback.
+    (Api, Is("/feedbacks"), Refused),
+    // AI / Handwriting recognition: MyScript licence activation and model download.
+    (Api, Is("/myScriptActives"), Refused),
+    (Api, Is("/myScriptModels/check"), Refused),
+    (Api, Is("/myscripts"), Refused),
+    // AI / Dictionaries (dict, kime), StarDict lists.
+    (Api, Under("/dictionary"), Refused),
+    (Api, Is("/dictionaries"), Refused),
+    (Api, Is("/keyboard"), Refused),
+    (Api, Under("/stardicts"), Refused),
+    // Content and store / Cloud fonts.
+    (Api, Is("/fonts"), Refused),
+    // Content and store / Screensavers, mottos, poems (DreamCloudService).
+    (Api, Under("/screenSavers"), Refused),
+    (Api, Under("/mottos"), Refused),
+    (Api, Under("/poetries"), Refused),
+    // AI / Assistant, meeting minutes, book parsing, speech recognition: refused for now (spec
+    // §6.2.5, §6.7).
+    (Api, Under("/service/ai"), Refused),
+    (Api, Is("/ai/prompt/list"), Refused),
+    (Api, Under("/bookparse"), Refused),
+    (Root, Is("/compatible-mode/v1/files"), Refused),
+    (Api, Under("/service/asr"), Refused),
+    (Api, Under("/service/volc"), Refused),
+];
+
+/// `path` with `prefix` removed, if `prefix` is whole segments of it.
+fn strip_segments<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    path.strip_prefix(prefix).filter(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn under(path: &str, prefix: &str) -> bool {
+    strip_segments(path, prefix).is_some()
+}
+
+/// The account path: `/api/v2`, then `/api/1`, then `/api` stripped, in that order (Alexandria
+/// `service.go:360-362`), each only as whole segments.
+fn account_path(path: &str) -> &str {
+    let p = strip_segments(path, "/api/v2").unwrap_or(path);
+    let p = strip_segments(p, "/api/1").unwrap_or(p);
+    strip_segments(p, "/api").unwrap_or(p)
+}
+
+/// The key the table's `Api` rules match: every API prefix stripped (relative Retrofit paths such as
+/// `api/1/device/detail/activate` arrive below the API base, doubling the prefix), without a trailing
+/// slash. `None` for paths outside the API.
+fn api_key(path: &str) -> Option<&str> {
+    if !under(path, "/api") {
+        return None;
+    }
+    let mut p = path;
+    while let Some(rest) = ["/api/v2", "/api/1", "/api"].iter().find_map(|pre| strip_segments(p, pre)) {
+        p = rest;
+    }
+    let p = if p.len() > 1 { p.strip_suffix('/').unwrap_or(p) } else { p };
+    Some(p)
+}
+
+fn listed(path: &str) -> Option<Category> {
+    let api = api_key(path);
+    TABLE.iter().find_map(|(scope, m, cat)| {
+        let key = match scope {
+            Scope::Api => api?,
+            Scope::Root => path,
+        };
+        let hit = match m {
+            Match::Is(p) => key == *p,
+            Match::Under(p) => under(key, p),
+        };
+        hit.then_some(*cat)
+    })
+}
+
+/// Paths of the main API that go to the account API (Alexandria `service.go` `Owns`).
+const ACCOUNT_PREFIXES: [&str; 7] =
+    ["/api/1", "/api/v2", "/api/users", "/api/token", "/api/config", "/api/statistics", "/api/devices"];
+
+pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> Route {
+    if path == "/generate_204" {
+        return if matches!(*method, Method::GET | Method::HEAD) { Route::Generate204 } else { Route::Unknown };
+    }
+    if under(path, "/api/v1/companion") {
+        return Route::Companion;
+    }
+    if under(path, "/sink/log") {
+        return Route::LogSink;
+    }
+    if under(path, "/replicate") {
+        return Route::Blip;
+    }
+    if path == "/templates/hub" {
+        return Route::TemplateHub;
+    }
+    if let Some(name) = path.strip_prefix("/templates/files/") {
+        return Route::TemplateFile(name.to_owned());
+    }
+    let oss_auth = auth.is_some_and(|a| a.starts_with("OSS "));
+    let uid_key =
+        path.strip_prefix('/').and_then(|p| p.strip_prefix(ids.uid.as_str())).is_some_and(|r| r.starts_with('/'));
+    if oss_auth || uid_key || under(path, &format!("/{}", ids.bucket)) {
+        return Route::Oss;
+    }
+    match listed(path) {
+        Some(Category::Telemetry) => return Route::Telemetry,
+        Some(_) => return Route::Refused,
+        None => {}
+    }
+    if ACCOUNT_PREFIXES.iter().any(|p| strip_segments(path, p).is_some_and(|r| r.starts_with('/'))) {
+        return Route::Account(account_path(path).to_owned());
+    }
+    Route::Unknown
+}
+
+/// Longest template stored, in bytes.
+const TEMPLATE_MAX: usize = 512;
+
+/// A segment that names one thing among many: all digits, at least 8 hex characters, a UUID, or at
+/// least 20 characters of `[A-Za-z0-9_-]`.
+fn is_id(seg: &str) -> bool {
+    let all = |f: fn(char) -> bool| !seg.is_empty() && seg.chars().all(f);
+    all(|c| c.is_ascii_digit())
+        || (seg.len() >= 8 && all(|c| c.is_ascii_hexdigit()))
+        || is_uuid(seg)
+        || (seg.len() >= 20 && all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+}
+
+fn is_uuid(seg: &str) -> bool {
+    let groups: Vec<&str> = seg.split('-').collect();
+    groups.len() == 5
+        && groups.iter().zip([8, 4, 4, 4, 12]).all(|(g, n)| g.len() == n && g.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The path as it is recorded: identifier segments become `{id}`, and the result is at most 512
+/// bytes. The version right after `api` (`/api/1`) is kept, so templates stay readable.
+pub fn template(path: &str) -> String {
+    let mut out = String::with_capacity(path.len().min(TEMPLATE_MAX));
+    let mut prev = "";
+    for (i, seg) in path.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        let version = prev == "api" && seg.chars().all(|c| c.is_ascii_digit());
+        out.push_str(if is_id(seg) && !version { "{id}" } else { seg });
+        prev = seg;
+        if out.len() > TEMPLATE_MAX {
+            break;
+        }
+    }
+    if out.len() > TEMPLATE_MAX {
+        let mut end = TEMPLATE_MAX;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
+}
+
+/// What `dispatch` needs: the app, and the identifiers it classifies OSS paths by.
+#[derive(Clone)]
+pub struct Boox {
+    st: AppState,
+    ids: Arc<Ids>,
+    hsts: bool,
+}
+
+impl Boox {
+    pub fn new(st: AppState, hsts: bool) -> Self {
+        let ids = Arc::new(Ids::new(st.store.uid(), st.store.bucket()));
+        Self { st, ids, hsts }
+    }
+}
+
+/// Middleware around the owner UI: a recognised BOOX request is answered here, anything else goes on.
+pub async fn dispatch(State(b): State<Boox>, req: Request, next: Next) -> Response {
+    let auth = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    match classify(req.method(), req.uri().path(), auth, &b.ids) {
+        Route::Unknown => next.run(req).await,
+        route => {
+            let mut res = handle(&b.st, route, req).await;
+            boox_headers(res.headers_mut(), b.hsts);
+            res
+        }
+    }
+}
+
+async fn handle(st: &AppState, route: Route, req: Request) -> Response {
+    match route {
+        // The body is dropped unread.
+        Route::LogSink | Route::Generate204 => StatusCode::NO_CONTENT.into_response(),
+        Route::Telemetry => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Telemetry).await,
+        Route::Refused => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
+        Route::Companion
+        | Route::Account(_)
+        | Route::Blip
+        | Route::Oss
+        | Route::TemplateHub
+        | Route::TemplateFile(_) => not_implemented(),
+        Route::Unknown => envelope::fail(StatusCode::NOT_FOUND),
+    }
+}
+
+/// Placeholder for the routes later tasks implement (Companion A4, Account A5, Blip A7, OSS A8,
+/// templates A9). Recorded nowhere.
+fn not_implemented() -> Response {
+    envelope::fail(StatusCode::NOT_IMPLEMENTED)
+}
+
+/// The BOOX side's own small header set, in place of oc-kit's: no CSP (JSON and XML; the Template Hub
+/// page sets its own), no origin check, no session.
+fn boox_headers(h: &mut HeaderMap, hsts: bool) {
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    let json =
+        h.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("application/json"));
+    if json && !h.contains_key(header::CACHE_CONTROL) {
+        h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    if hsts {
+        // As oc-kit's security headers set it.
+        h.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=63072000"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn ids() -> Ids {
+        Ids::new("q_abc", "quire-abc")
+    }
+
+    #[test]
+    fn classify_table() {
+        let a = |p: &str| Route::Account(p.to_owned());
+        let cases: &[(Method, &str, Option<&str>, Route)] = &[
+            (Method::POST, "/api/1/users/signin", None, a("/users/signin")),
+            (Method::GET, "/api/v2/users/me", None, a("/users/me")),
+            (Method::GET, "/replicate/_blipsync", None, Route::Blip),
+            (Method::POST, "/sink/log/anything", None, Route::LogSink),
+            (Method::GET, "/generate_204", None, Route::Generate204),
+            (Method::GET, "/templates/hub", None, Route::TemplateHub),
+            (Method::PUT, "/q_abc/note/x", None, Route::Oss),
+            (Method::GET, "/", Some("OSS a:b"), Route::Oss),
+            (Method::GET, "/", None, Route::Unknown),
+            (Method::POST, "/api/1/statistics/update", None, Route::Telemetry),
+            (Method::GET, "/api/1/apks", None, Route::Refused),
+            (Method::GET, "/api/v2/service/ai/conversation", None, Route::Refused),
+            (Method::POST, "/api/v1/companion/enroll", None, Route::Companion),
+            (Method::GET, "/wp-login.php", None, Route::Unknown),
+            // Beyond the brief's table.
+            (Method::GET, "/api/users/me", None, a("/users/me")),
+            (Method::GET, "/api/1/statistics/user/left", None, a("/statistics/user/left")),
+            (Method::GET, "/api/v2/statistics/v2/user/storage", None, a("/statistics/v2/user/storage")),
+            (Method::GET, "/api/v2/service/core/feature", None, a("/service/core/feature")),
+            (Method::GET, "/api/1/users/syncToken", None, a("/users/syncToken")),
+            (Method::POST, "/api/1/statistics/", None, Route::Telemetry),
+            (Method::GET, "/api/1/statistics/person/aa:bb:cc", None, Route::Telemetry),
+            (Method::POST, "/api/1/devices/updateIMEI", None, Route::Telemetry),
+            (Method::GET, "/api/DeviceCerts/cert", None, Route::Telemetry),
+            (Method::GET, "/api/1/api/1/device/detail/activate", None, Route::Telemetry),
+            (Method::GET, "/api/1/updateLogs/privacy/updatedAt", None, Route::Telemetry),
+            (Method::POST, "/api/1/userPowers/useinfo", None, Route::Telemetry),
+            (Method::GET, "/api/1/sink/data", None, a("/sink/data")),
+            (Method::GET, "/sink/data/api/firmware/update", None, Route::Refused),
+            (Method::GET, "/sink/data", None, Route::Refused),
+            (Method::GET, "/sink/shop/book/list", None, Route::Refused),
+            (Method::GET, "/sink/other", None, Route::Unknown),
+            (Method::GET, "/sink/logger", None, Route::Unknown),
+            (Method::POST, "/api/myScriptActives", None, Route::Refused),
+            (Method::GET, "/api/1/firmware/update", None, Route::Refused),
+            (Method::POST, "/api/1/appDatas/uploadData", None, Route::Refused),
+            (Method::POST, "/compatible-mode/v1/files", None, Route::Refused),
+            (Method::GET, "/api/1/apksx", None, a("/apksx")),
+            (Method::GET, "/api/apks", None, Route::Refused),
+            (Method::GET, "/apks", None, Route::Unknown),
+            (Method::GET, "/devices", None, Route::Unknown),
+            (Method::GET, "/api/v1/other", None, Route::Unknown),
+            (Method::GET, "/api/apix", None, Route::Unknown),
+            (Method::GET, "/templates/files/dots.pdf", None, Route::TemplateFile("dots.pdf".into())),
+            (Method::GET, "/templates/hubx", None, Route::Unknown),
+            (Method::GET, "/replicate", None, Route::Blip),
+            (Method::GET, "/quire-abc", None, Route::Oss),
+            (Method::GET, "/quire-abc/q_abc/x", None, Route::Oss),
+            (Method::GET, "/quire-abcd", None, Route::Unknown),
+            (Method::GET, "/q_abc", None, Route::Unknown),
+            (Method::GET, "/auth/sign-in", Some("OSS a:b"), Route::Oss),
+            (Method::GET, "/auth/sign-in", Some("Bearer x"), Route::Unknown),
+            (Method::GET, "/healthz", None, Route::Unknown),
+            (Method::POST, "/generate_204", None, Route::Unknown),
+            (Method::HEAD, "/generate_204", None, Route::Generate204),
+        ];
+        for (m, p, auth, want) in cases {
+            assert_eq!(&classify(m, p, *auth, &ids()), want, "{m} {p} {auth:?}");
+        }
+    }
+
+    #[test]
+    fn template_collapses_ids() {
+        assert_eq!(template("/api/1/devices/1234567/x"), "/api/1/devices/{id}/x");
+        assert_eq!(template("/a/0f3c9a7b2d1e/b"), "/a/{id}/b");
+        assert_eq!(template("/a/550e8400-e29b-41d4-a716-446655440000"), "/a/{id}");
+        assert_eq!(template("/a/abcdefghijklmnopqrstuvwxyz"), "/a/{id}");
+        assert_eq!(template("/api/1/users/me"), "/api/1/users/me");
+    }
+
+    #[test]
+    fn template_keeps_short_words_and_the_api_version() {
+        assert_eq!(template("/api/v2/users/me"), "/api/v2/users/me");
+        assert_eq!(template("/a/0f3c9a7"), "/a/0f3c9a7");
+        assert_eq!(template("/a/1"), "/a/{id}");
+        assert_eq!(template("/a/deadbeef/"), "/a/{id}/");
+        assert_eq!(template("/a/abcdefghijklmnopqrs"), "/a/abcdefghijklmnopqrs");
+        assert_eq!(template("/a/abc.def.ghi.jkl.mno.pqr"), "/a/abc.def.ghi.jkl.mno.pqr");
+        assert_eq!(template("/"), "/");
+    }
+
+    #[test]
+    fn template_is_bounded() {
+        let long = format!("/{}", "a.".repeat(1000));
+        assert!(template(&long).len() <= 512);
+        let wide = format!("/{}", "ä.".repeat(400));
+        assert!(template(&wide).len() <= 512);
+    }
+}

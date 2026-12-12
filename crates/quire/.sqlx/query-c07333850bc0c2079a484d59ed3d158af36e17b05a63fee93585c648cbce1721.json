@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO unknown_request (method, template, category, count, first_seen, last_seen)\n           SELECT ?1, ?2, ?3, 1, ?4, ?4\n           WHERE EXISTS (SELECT 1 FROM unknown_request WHERE method = ?1 AND template = ?2)\n              OR (SELECT COUNT(*) FROM unknown_request WHERE NOT (method = ?5 AND template = ?6)) < ?7\n           ON CONFLICT (method, template) DO UPDATE SET count = count + 1, last_seen = excluded.last_seen",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "c07333850bc0c2079a484d59ed3d158af36e17b05a63fee93585c648cbce1721"
+}

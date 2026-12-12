@@ -2,6 +2,8 @@ use std::sync::{Arc, OnceLock};
 
 use axum::Router;
 use axum::extract::{FromRef, State};
+use axum::http::{Method, StatusCode, Uri};
+use axum::middleware::from_fn_with_state;
 use axum::response::Response;
 use axum::routing::get;
 use oc_kit::assets::{AssetSet, app_assets, asset_router};
@@ -11,6 +13,8 @@ use oc_kit::security::{Limits, secure};
 use oc_kit::ui::{Html, Page, Profile, TopBar};
 use rust_embed::RustEmbed;
 
+use crate::boox::sinks::{self, Category};
+use crate::boox::{self, Boox};
 use crate::config::{APP, Config};
 use crate::error::Error;
 use crate::store::Store;
@@ -50,8 +54,9 @@ fn assets() -> &'static (&'static AssetSet, Router) {
     ASSETS.get_or_init(|| app_assets::<QuireFiles>("_quire"))
 }
 
-/// Everything quire serves, inside oc-kit's security stack. The owner UI sits behind sessions;
-/// the BOOX routes (Task A3) join next to the assets, outside the session layer.
+/// Everything quire serves. `boox::dispatch` runs first: a request it recognises is answered by the
+/// BOOX side with its own small header set. Everything else reaches the owner UI inside oc-kit's
+/// security stack, where the owner pages sit behind sessions and the fallback records the request.
 pub async fn build(st: AppState) -> Result<Router, Error> {
     let dep = st.cfg.kit.deployment()?;
     let sessions = oc_kit::session::session_layer(st.store.pool(), APP, &dep).await?;
@@ -64,8 +69,16 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
         .merge(resource_metadata_router().with_state(auth))
         .with_state(st.clone())
         .layer(sessions);
-    let app = owner.merge(asset_router()).merge(assets().1.clone());
-    Ok(secure(app, &dep, &st.cfg.kit.trusted_proxies, Limits::default()))
+    let unknown = Router::new().fallback(unknown).with_state(st.clone());
+    let ui = owner.merge(asset_router()).merge(assets().1.clone()).merge(unknown);
+    let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, Limits::default());
+    Ok(ui.layer(from_fn_with_state(Boox::new(st, dep.secure), boox::dispatch)))
+}
+
+/// Neither a BOOX route nor an owner page: recorded as `unknown`, then `404`.
+async fn unknown(State(st): State<AppState>, method: Method, uri: Uri) -> StatusCode {
+    sinks::record(&st.store, &method, uri.path(), Category::Unknown).await;
+    StatusCode::NOT_FOUND
 }
 
 async fn health(State(st): State<AppState>) -> Result<&'static str, Error> {
