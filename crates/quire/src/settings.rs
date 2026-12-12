@@ -52,32 +52,84 @@ const K_NEXTCLOUD: &str = "nextcloud";
 struct Inner {
     current: RwLock<Arc<Integrations>>,
     /// Serialises writers so each update starts from the latest snapshot.
-    writer: tokio::sync::Mutex<()>,
+    writer: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// Cheap to clone; all clones share one cache.
 #[derive(Clone)]
 pub struct Settings(Arc<Inner>);
 
-fn corrupt(key: &str, e: &serde_json::Error) -> Error {
-    Error::Config(format!("Stored setting {key:?} is unreadable ({e}); fix or delete that row in the setting table."))
+fn bad(msg: String) -> Error {
+    Error::Config(msg)
 }
 
-fn decode<T: DeserializeOwned>(rows: &[(String, String)], key: &str) -> Result<Option<T>, Error> {
-    rows.iter().find(|(k, _)| k == key).map(|(_, v)| serde_json::from_str(v).map_err(|e| corrupt(key, &e))).transpose()
+/// A stored value that does not parse falls back to the default; only the key is logged, never the value.
+fn decode<T: DeserializeOwned>(rows: &[(String, String)], key: &str) -> Option<T> {
+    let (_, v) = rows.iter().find(|(k, _)| k == key)?;
+    match serde_json::from_str(v) {
+        Ok(t) => Some(t),
+        Err(_) => {
+            tracing::warn!("Stored setting {key:?} is unreadable; using its default until the owner saves it again");
+            None
+        }
+    }
+}
+
+fn is_http(u: &Url) -> bool {
+    matches!(u.scheme(), "http" | "https") && u.has_host()
+}
+
+impl Integrations {
+    /// What the owner may save. Called by [`Settings::update`] before anything is stored.
+    pub fn validate(&self) -> Result<(), Error> {
+        if let Some(h) = &self.ntp_override
+            && (h.is_empty() || h.contains(|c: char| c == '/' || c.is_whitespace()))
+        {
+            return Err(bad(format!("The NTP host must be a bare host name; got {h:?}.")));
+        }
+        if let Some(u) = &self.captive_portal_url
+            && !is_http(u)
+        {
+            return Err(bad(format!("The captive portal address must be http or https; got {u}.")));
+        }
+        if let Some(a) = self.nextcloud.iter().find(|a| !is_http(&a.url)) {
+            return Err(bad(format!("The Nextcloud address of {:?} must be http or https.", a.label)));
+        }
+        match &self.templates {
+            TemplateSource::None => {}
+            TemplateSource::Local(p) if !p.is_absolute() => {
+                return Err(bad(format!("The template folder must be an absolute path; got {}.", p.display())));
+            }
+            TemplateSource::Local(_) => {}
+            TemplateSource::Nextcloud { account, .. } => {
+                if !self.nextcloud.iter().any(|a| a.id == *account) {
+                    return Err(bad("The template source names a Nextcloud account that does not exist.".into()));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Settings {
     pub async fn load(store: &Store) -> Result<Self, Error> {
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT key, value FROM setting").fetch_all(store.pool()).await.map_err(OcError::from)?;
+        let rows: Vec<(String, String)> = sqlx::query!(r#"SELECT key AS "key!", value FROM setting"#)
+            .fetch_all(store.pool())
+            .await
+            .map_err(OcError::from)?
+            .into_iter()
+            .map(|r| (r.key, r.value))
+            .collect();
         let integ = Integrations {
-            templates: decode(&rows, K_TEMPLATES)?.unwrap_or_default(),
-            ntp_override: decode(&rows, K_NTP)?.flatten(),
-            captive_portal_url: decode(&rows, K_CAPTIVE)?.flatten(),
-            nextcloud: decode(&rows, K_NEXTCLOUD)?.unwrap_or_default(),
+            templates: decode(&rows, K_TEMPLATES).unwrap_or_default(),
+            ntp_override: decode(&rows, K_NTP).flatten(),
+            captive_portal_url: decode(&rows, K_CAPTIVE).flatten(),
+            nextcloud: decode(&rows, K_NEXTCLOUD).unwrap_or_default(),
         };
-        Ok(Self(Arc::new(Inner { current: RwLock::new(Arc::new(integ)), writer: tokio::sync::Mutex::new(()) })))
+        Ok(Self(Arc::new(Inner {
+            current: RwLock::new(Arc::new(integ)),
+            writer: Arc::new(tokio::sync::Mutex::new(())),
+        })))
     }
 
     /// The snapshot at this moment; it never changes afterwards.
@@ -88,39 +140,57 @@ impl Settings {
         }
     }
 
-    /// Applies `f` to a copy, stores every key in one transaction, then swaps the snapshot in.
-    /// On failure the stored rows and the snapshot stay as they were.
+    /// Applies `f` to a copy and validates it; then stores the keys that changed in one transaction
+    /// and swaps the snapshot in. On any failure the stored rows and the snapshot stay as they were.
+    /// Keys the update does not change are not rewritten (an unreadable row stays until its key is saved).
+    /// The write and the swap run in their own task, so dropping this future cannot leave the database
+    /// and the snapshot apart.
     pub async fn update(&self, store: &Store, f: impl FnOnce(&mut Integrations)) -> Result<(), Error> {
-        let _w = self.0.writer.lock().await;
-        let mut next = (*self.current()).clone();
+        let guard = self.0.writer.clone().lock_owned().await;
+        let old = self.current();
+        let mut next = (*old).clone();
         f(&mut next);
-        let values = [
-            (K_TEMPLATES, serde_json::to_string(&next.templates)),
-            (K_NTP, serde_json::to_string(&next.ntp_override)),
-            (K_CAPTIVE, serde_json::to_string(&next.captive_portal_url)),
-            (K_NEXTCLOUD, serde_json::to_string(&next.nextcloud)),
-        ];
-        let now = (store.clock)();
-        let mut tx = store.pool().begin().await.map_err(OcError::from)?;
-        for (key, value) in values {
-            let value = value.map_err(|e| corrupt(key, &e))?;
-            sqlx::query(
-                "INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?) \
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-            )
-            .bind(key)
-            .bind(value)
-            .bind(now)
-            .execute(&mut *tx)
-            .await
-            .map_err(OcError::from)?;
-        }
-        tx.commit().await.map_err(OcError::from)?;
-        let mut g = match self.0.current.write() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
+        next.validate()?;
+        let mut changed: Vec<(&'static str, String)> = Vec::new();
+        let mut put = |key: &'static str, differs: bool, v: serde_json::Result<String>| -> Result<(), Error> {
+            if differs {
+                changed.push((key, v.map_err(|e| bad(format!("Setting {key:?} cannot be stored: {e}.")))?));
+            }
+            Ok(())
         };
-        *g = Arc::new(next);
-        Ok(())
+        put(K_TEMPLATES, old.templates != next.templates, serde_json::to_string(&next.templates))?;
+        put(K_NTP, old.ntp_override != next.ntp_override, serde_json::to_string(&next.ntp_override))?;
+        put(
+            K_CAPTIVE,
+            old.captive_portal_url != next.captive_portal_url,
+            serde_json::to_string(&next.captive_portal_url),
+        )?;
+        put(K_NEXTCLOUD, old.nextcloud != next.nextcloud, serde_json::to_string(&next.nextcloud))?;
+        let (this, store, now) = (self.clone(), store.clone(), (store.clock)());
+        tokio::spawn(async move {
+            let _guard = guard;
+            let mut tx = store.pool().begin().await.map_err(OcError::from)?;
+            for (key, value) in changed {
+                sqlx::query!(
+                    "INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    key,
+                    value,
+                    now
+                )
+                .execute(&mut *tx)
+                .await
+                .map_err(OcError::from)?;
+            }
+            tx.commit().await.map_err(OcError::from)?;
+            let mut g = match this.0.current.write() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            *g = Arc::new(next);
+            Ok(())
+        })
+        .await
+        .map_err(|e| Error::Kit(OcError::internal(e)))?
     }
 }

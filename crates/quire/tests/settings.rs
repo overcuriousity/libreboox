@@ -82,7 +82,7 @@ async fn update_is_visible_without_restart() {
     assert_eq!(again.current().ntp_override.as_deref(), Some("ntp.example.org"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn snapshot_is_never_mixed() {
     let d = tempfile::tempdir().unwrap();
     let st = state(d.path()).await;
@@ -112,8 +112,14 @@ async fn snapshot_is_never_mixed() {
         tokio::task::yield_now().await;
     }
     writer.await.unwrap();
-    assert!(st.settings.current().ntp_override.is_some());
-    let _ = seen_new;
+    for _ in 0..1000 {
+        if *st.settings.current() != *old {
+            seen_new = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(seen_new, "the new value was never observed");
 }
 
 #[tokio::test]
@@ -138,4 +144,69 @@ fn old_config_keys_are_refused_with_a_pointer() {
         assert!(err.contains("Integrations"), "{key}: {err}");
         assert!(err.contains(key.split(' ').next().unwrap()), "{key}: {err}");
     }
+}
+
+#[tokio::test]
+async fn invalid_values_are_refused_and_change_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let nc = |id: &str, url: &str| quire::settings::NextcloudAccount {
+        id: id.into(),
+        label: id.into(),
+        url: url.parse().unwrap(),
+        user: "u".into(),
+    };
+    let cases: Vec<Box<dyn Fn(&mut quire::settings::Integrations)>> = vec![
+        Box::new(|i| i.ntp_override = Some(String::new())),
+        Box::new(|i| i.ntp_override = Some("a/b".into())),
+        Box::new(|i| i.ntp_override = Some("a b".into())),
+        Box::new(|i| i.captive_portal_url = Some("ftp://x.example/".parse().unwrap())),
+        Box::new(move |i| i.nextcloud.push(nc("a", "file:///etc"))),
+        Box::new(|i| i.templates = TemplateSource::Local("relative/dir".into())),
+        Box::new(|i| i.templates = TemplateSource::Nextcloud { account: "missing".into(), dir: "/t".into() }),
+    ];
+    for (n, f) in cases.into_iter().enumerate() {
+        assert!(st.settings.update(&st.store, f).await.is_err(), "case {n} was accepted");
+    }
+    assert_eq!(*st.settings.current(), quire::settings::Integrations::default());
+    let rows = sqlx::query_scalar!("SELECT COUNT(*) FROM setting").fetch_one(st.store.pool()).await.unwrap();
+    assert_eq!(rows, 0);
+    // A valid Nextcloud source with its account is accepted.
+    st.settings
+        .update(&st.store, |i| {
+            i.nextcloud.push(nc("a", "https://cloud.example/"));
+            i.templates = TemplateSource::Nextcloud { account: "a".into(), dir: "/t".into() };
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_row_falls_back_and_stays_until_saved() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    st.settings.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+    sqlx::query("INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES ('templates', '{\"Old\":1}', 0)")
+        .execute(st.store.pool())
+        .await
+        .unwrap();
+    let again = Settings::load(&st.store).await.unwrap();
+    let cur = again.current();
+    assert_eq!(cur.templates, TemplateSource::None);
+    assert_eq!(cur.ntp_override.as_deref(), Some("ntp.example.org"));
+    // Saving another key leaves the bad row alone; saving that key replaces it.
+    again.update(&st.store, |i| i.captive_portal_url = Some("https://c.example/".parse().unwrap())).await.unwrap();
+    let raw = |k: &'static str| {
+        let pool = st.store.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT value FROM setting WHERE key = ?")
+                .bind(k)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(raw("templates").await, "{\"Old\":1}");
+    again.update(&st.store, |i| i.templates = TemplateSource::Local("/srv/t".into())).await.unwrap();
+    assert_ne!(raw("templates").await, "{\"Old\":1}");
 }
