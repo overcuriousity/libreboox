@@ -26,7 +26,7 @@ From a release bundle, as root:
 QUIRE_PUBLIC_URL=https://quire.example.org sh install.sh --archive quire-<version>-x86_64-unknown-linux-musl-offline.tar.gz --system
 ```
 
-This installs `/usr/local/bin/quire`, `/etc/quire/config.toml` and the hardened unit `quire.service` (dynamic user, data in `/var/lib/quire`), and starts it. Updates and rollback: see [AIRGAP.md](../AIRGAP.md). The bundle's other files land in `/usr/local/share/quire/`.
+This installs `/usr/local/bin/quire`, `/etc/quire/config.toml` and the hardened unit `quire.service` (dynamic user, data in `/var/lib/quire`), and starts it. Updates and rollback: see `AIRGAP.md` (next to this guide in `/usr/local/share/quire/`, and at the top of the source tree). The bundle's other files land in `/usr/local/share/quire/`.
 
 From source, a static binary:
 
@@ -39,6 +39,10 @@ cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --bin quire
 Settings live in `/etc/quire/config.toml`; see `config.example.toml`. The file is world-readable, so it holds no secrets: put a secret in a root-only file and hand it over with `LoadCredential=` (see the comment in `quire.service`).
 
 What the tablet uses (template source, the NTP host, the captive-portal address) is not in this file: set it in Integrations (web app). The old keys `templates_dir`, `ntp_hosts` and `captive_portal_url` are refused by `check-config`. Without a setting, NTP answers `ptbtime1/2/3.ptb.de` and the captive-portal address is `<public_url>/generate_204`.
+
+**Template folder.** A "Folder on this server" must be readable by the service, which runs as a dynamic user with `ProtectHome=yes`: put it outside `/home`, `/root` and `/run/user`, and make it and its files world-readable, for example `/srv/quire-templates` with mode `0755` and the files `0644`. A folder under `/home`, or one only its owner can read, shows "The folder cannot be read". The Template Hub page and its files need no sign-in: every file in the chosen folder (on this server or in Nextcloud) can be fetched by anyone who knows the host name, so keep only templates there.
+
+A Nextcloud account over plain `http` is accepted only for an address on your own network (loopback, private or link-local addresses, `localhost`, single-label names and names under `.lan`, `.local`, `.home.arpa` or `.internal`), because the app password goes along with every request. Use `https` for anything else. The first time the Template Hub opens with a Nextcloud folder, quire downloads every template before it can list them; with a large folder the notes app may show its retry page. The download continues, and a retry a little later shows the list.
 
 ## 2. Sync Gateway
 
@@ -84,7 +88,7 @@ quire needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) stora
 
    It runs the package's binary with `--disable_persistent_config=true` (rosmar cannot keep a database defined over the REST API; the config file defines it) and with admin and metrics authentication off (rosmar cannot authenticate). Data is in `/var/lib/sync-gateway/rosmar`. It logs to the journal at warning level and writes no log files; the startup line "No log_file_path property specified" is expected.
 
-6. The Status page in quire shows "Gateway admin" and "Database configured" as ✓. quire waits for Sync Gateway on its own; until then replication answers 503 and everything else works.
+6. The Status page in quire shows "Gateway admin" and "Database configured" as "Yes". quire waits for Sync Gateway on its own; until then replication answers 503 and everything else works.
 
 **The admin API has no authentication.** Binding it to `127.0.0.1` is its only protection, plus the unit's IP filter (`IPAddressAllow=localhost`). Anyone with a shell on this server can read and change every note through it. That is accepted because the server has a single owner and no other users. Do not run this setup on a shared server.
 
@@ -122,7 +126,7 @@ The first start creates the account `owner` and logs its password once:
 journalctl -u quire | grep 'shown once'
 ```
 
-Sign in at `https://quire.example.org/`. Under Account you can add a passkey. If the password is lost, set a new one. This runs inside the service's sandbox as the service's own dynamic user (`User=quire`), so it uses the service's data and works while quire runs:
+Sign in at `https://quire.example.org/`. Under Account you can add a passkey. The first password stays in the journal for as long as the journal keeps it, so replace it right after the first sign-in with `owner-password` (below); the copy in the journal is then useless. If the password is lost, set a new one the same way. Sign-ins made before a reset stay signed in. This runs inside the service's sandbox as the service's own dynamic user (`User=quire`), so it uses the service's data and works while quire runs:
 
 ```sh
 systemd-run --pty --wait -p DynamicUser=yes -p User=quire -p StateDirectory=quire \
