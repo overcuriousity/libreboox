@@ -557,4 +557,23 @@ mod tests {
         }
         assert_eq!(fixture, rendered, "regenerate with QUIRE_BLESS=1 cargo test -p quire fixture_config");
     }
+
+    /// The deployment example is what `gateway-configure` writes for `config.example.toml`.
+    /// `QUIRE_BLESS=1` rewrites it.
+    #[test]
+    fn deploy_example_is_the_rendered_config() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/sync-gateway.json.example");
+        let rendered = render_config(
+            "neocloud",
+            Path::new(DEFAULT_ROSMAR_DIR),
+            "127.0.0.1:4984".parse().unwrap(),
+            "127.0.0.1:4985".parse().unwrap(),
+        );
+        if std::env::var_os("QUIRE_BLESS").is_some() {
+            std::fs::write(&path, &rendered).unwrap();
+            return;
+        }
+        let example = std::fs::read_to_string(&path).unwrap_or_default();
+        assert_eq!(example, rendered, "regenerate with QUIRE_BLESS=1 cargo test -p quire deploy_example");
+    }
 }

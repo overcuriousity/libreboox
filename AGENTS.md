@@ -24,7 +24,10 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `crates/quire/src/store.rs`: the SQLite pool; kit then app migrations.
 - `crates/quire/migrations/` app tables, 14-digit timestamps.
 - `scripts/gateway-fixture.sh`, `fixtures/gateway/`: a loopback Sync Gateway in podman for tests; `config.json` is `render_config` output (`QUIRE_BLESS=1 cargo test -p quire fixture_config` rewrites it). Real-Gateway tests: `QUIRE_TEST_GATEWAY=1 cargo test -p quire --test gateway_real --test blip`.
-- `docs/research/`: findings the design rests on.
+- `deploy/`: systemd units (`quire.service`, `sync-gateway.service`), `nginx.conf`, `sync-gateway.json.example` (`render_config` output for `config.example.toml`; `QUIRE_BLESS=1 cargo test -p quire deploy_example` rewrites it).
+- `install.sh`, `scripts/bundle.sh`: the manifest's installer and bundle script; quire's CLI takes `--config` after the subcommand.
+- `scripts/check-deploy.sh`: checks the deploy files (no argument) or a running server (`https://host`).
+- `docs/guide.md`: the deployment guide. `docs/research/`: findings the design rests on.
 
 ## Commands
 
@@ -39,5 +42,4 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 | Rule | Deviation | Why | Status |
 |---|---|---|---|
 | PRI-07 | Sync Gateway is an external Go/BSL process next to quire, reached over loopback. | Owner decision (spec §5, approach A): it speaks the tablet's replication protocol. | accepted |
-| OPS-08 | No `install.sh`, deploy files or bundle script yet. | Written with the deployment guide. | planned |
-| OPS-23 | No README, LICENSE, AIRGAP.md or THIRD-PARTY-LICENSES yet; the licence is the owner's choice. | Written with the deployment guide. | planned |
+| OPS-23 | No LICENSE yet. | The licence is the owner's choice. | planned |

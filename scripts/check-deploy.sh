@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Checks a quire deployment. Needs no credentials.
+#
+#   check-deploy.sh                    check the deploy files in this repository
+#   check-deploy.sh https://HOST       check a running server through its public address
+#
+# Options for the second form:
+#   --plain-http        skip the TLS check, for a local quire without nginx
+#   --connect ADDR:PORT connect there instead of resolving HOST; HOST stays the Host header
+#
+# A run records one "refused" row (GET /api/1/apks) in quire's request record.
+set -euo pipefail
+
+failed=0
+ok() { printf 'ok    %s\n' "$*"; }
+fail() {
+  printf 'FAIL  %s\n' "$*"
+  failed=1
+}
+
+# Lines without comments or surrounding blanks.
+active() { sed -e 's/[[:space:]]*#.*$//' -e 's/^[[:space:]]*//' -e '/^$/d' "$1"; }
+
+check_files() {
+  local root=$1 f user
+  local units=("$root"/deploy/*.service)
+  [ -e "${units[0]}" ] || {
+    fail "no unit files in $root/deploy"
+    return
+  }
+  for f in "${units[@]}"; do
+    user=$(active "$f" | sed -n 's/^User=//p' | tail -n 1)
+    if active "$f" | grep -qx 'DynamicUser=yes' && [ -z "$user" ]; then
+      ok "$(basename "$f") runs as a dynamic user"
+    elif [ -n "$user" ] && [ "$user" != root ] && [ "$user" != 0 ]; then
+      ok "$(basename "$f") runs as $user"
+    else
+      fail "$(basename "$f") runs as root"
+    fi
+    if [ "$(active "$f" | sed -n 's/^ProtectSystem=//p' | tail -n 1)" = strict ]; then
+      ok "$(basename "$f") has ProtectSystem=strict"
+    else
+      fail "$(basename "$f") lacks ProtectSystem=strict"
+    fi
+  done
+
+  f=$root/deploy/nginx.conf
+  if [ ! -f "$f" ]; then
+    fail "no $f"
+  elif active "$f" | grep -Eq '^(listen[[:space:]]+([^;]*:)?|proxy_pass[[:space:]][^;]*:)498[45]\b'; then
+    fail "nginx.conf listens on or forwards to a Sync Gateway port (4984/4985)"
+  else
+    ok "nginx.conf keeps Sync Gateway's ports (4984/4985) off the network"
+  fi
+
+  f=$root/deploy/sync-gateway.json.example
+  if [ ! -f "$f" ]; then
+    fail "no $f"
+  else
+    if grep -Eiq '"[a-z_]*(password|passwd|secret|token)[a-z_]*"[[:space:]]*:' "$f"; then
+      fail "$(basename "$f") holds an inline secret"
+    else
+      ok "$(basename "$f") holds no secret"
+    fi
+    if [ "$(grep -Ec '"(interface|adminInterface)"[[:space:]]*:[[:space:]]*"(127\.0\.0\.1|\[::1\]):' "$f")" = 2 ]; then
+      ok "$(basename "$f") binds both Sync Gateway ports to loopback"
+    else
+      fail "$(basename "$f") binds a Sync Gateway port beyond loopback"
+    fi
+  fi
+
+  f=$root/config.example.toml
+  # A secret is set only as file:///… (a credential); a *_file key names a path.
+  if active "$f" | grep -Ei '^[a-z_]*(password|secret|token)[a-z_]*[[:space:]]*=' | grep -Eiv '^[a-z_]*_file[[:space:]]*=' |
+    grep -Evq '=[[:space:]]*"file://'; then
+    fail "config.example.toml holds an inline secret"
+  else
+    ok "config.example.toml holds no secret"
+  fi
+}
+
+check_server() {
+  local base=${1%/} plain=$2 connect=$3
+  local host scheme code
+  scheme=${base%%://*}
+  host=${base#*://}
+  host=${host%%/*}
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+
+  local opts=(-sS --noproxy '*' --max-time 10 -o "$tmp/body" -D "$tmp/head" -w '%{http_code}')
+  [ -z "$connect" ] || opts+=(--connect-to "::$connect")
+  get() { curl "${opts[@]}" "$@" 2>"$tmp/err" || true; }
+  header() { tr -d '\r' <"$tmp/head" | grep -i "^$1:" | tail -n 1 | cut -d: -f2- | sed 's/^ *//'; }
+
+  if [ "$plain" = 1 ]; then
+    echo "skip  TLS (--plain-http)"
+  elif [ "$scheme" != https ]; then
+    fail "$base is not https"
+  else
+    code=$(get "$base/healthz")
+    if [ "$code" = 200 ]; then
+      ok "TLS certificate for $host verifies; /healthz 200"
+    else
+      fail "TLS or /healthz: ${code:-no answer} $(head -c 200 "$tmp/err")"
+    fi
+  fi
+
+  code=$(get "$base/generate_204")
+  if [ "$code" = 204 ]; then ok "/generate_204 answers 204"; else fail "/generate_204 answers $code, not 204"; fi
+  if header Strict-Transport-Security | grep -q '^max-age=[1-9]'; then
+    ok "HSTS: $(header Strict-Transport-Security)"
+  else
+    fail "no Strict-Transport-Security header"
+  fi
+
+  code=$(get "$base/api/1/apks")
+  if [ "$code" = 404 ] && grep -q '"code":-1' "$tmp/body"; then
+    ok "a refused BOOX route answers 404 in the BOOX envelope"
+  else
+    fail "GET /api/1/apks answers $code $(head -c 120 "$tmp/body")"
+  fi
+
+  # HTTP/1.1, because a WebSocket upgrade does not cross HTTP/2.
+  code=$(get --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+    -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Protocol: BLIP_3+CBMobile_3' \
+    "$base/replicate/_blipsync")
+  case "$code" in
+    401) ok "/replicate without credentials answers 401" ;;
+    502 | 504) fail "/replicate answers $code: nginx does not reach quire" ;;
+    *) fail "/replicate without credentials answers $code, not 401" ;;
+  esac
+
+  # As a browser asks; other clients get 401.
+  code=$(get -H 'Accept: text/html' "$base/devices")
+  case "$code $(header Location)" in
+    "303 /auth/sign-in"*) ok "the owner UI sends a signed-out browser to sign-in" ;;
+    *) fail "GET /devices answers $code $(header Location), not 303 to /auth/sign-in" ;;
+  esac
+
+  if [ -z "$connect" ] && [ "$plain" = 0 ]; then
+    for port in 4984 4985; do
+      if curl -s --noproxy '*' --connect-timeout 3 --max-time 5 -o /dev/null "http://$host:$port/" 2>/dev/null; then
+        fail "Sync Gateway port $port answers on $host"
+      else
+        ok "port $port is closed on $host"
+      fi
+    done
+  fi
+}
+
+main() {
+  local plain=0 connect="" base=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --plain-http) plain=1; shift ;;
+      --connect) [ $# -ge 2 ] || { echo "--connect needs ADDR:PORT" >&2; exit 2; }; connect=$2; shift 2 ;;
+      -h | --help) sed -n '2,11p' "$0"; exit 0 ;;
+      -*) echo "Unknown option: $1" >&2; exit 2 ;;
+      *) base=$1; shift ;;
+    esac
+  done
+  if [ -z "$base" ]; then
+    check_files "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  else
+    command -v curl >/dev/null || { echo "curl is needed" >&2; exit 2; }
+    check_server "$base" "$plain" "$connect"
+  fi
+  if [ "$failed" = 0 ]; then echo "deploy check passed"; else echo "deploy check FAILED" >&2; exit 1; fi
+}
+
+main "$@"

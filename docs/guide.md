@@ -1,0 +1,177 @@
+# Deployment guide
+
+quire and Sync Gateway on one Linux server with systemd, nginx in front. One owner; the server is not shared with other users.
+
+## What runs where
+
+| Process | Listens on | Reachable from |
+|---|---|---|
+| nginx | 443 (and 80, which only redirects) | the internet |
+| quire | `127.0.0.1:8080` | nginx |
+| Sync Gateway, public API | `127.0.0.1:4984` | quire |
+| Sync Gateway, admin API | `127.0.0.1:4985` | quire |
+| Sync Gateway, metrics | `127.0.0.1:4986` | nobody uses it |
+
+Open only 443 in the firewall. Port 80 is needed only if your certificate is issued over http (ACME http-01); otherwise keep it closed too.
+
+No DNS service runs here: no port 53, no port 853, no resolver in quire. Blocking BOOX's own hosts is done on the tablet (RethinkDNS), as the companion's guide describes. The server needs only an ordinary DNS name (an A/AAAA record) for its host name.
+
+The tablet reaches Sync Gateway only through quire's `/replicate`. nginx never proxies 4984 or 4985.
+
+## 1. quire
+
+From a release bundle, as root:
+
+```sh
+QUIRE_PUBLIC_URL=https://quire.example.org sh install.sh --archive quire-<version>-x86_64-unknown-linux-musl-offline.tar.gz --system
+```
+
+This installs `/usr/local/bin/quire`, `/etc/quire/config.toml` and the hardened unit `quire.service` (dynamic user, data in `/var/lib/quire`), and starts it. Updates and rollback: see [AIRGAP.md](../AIRGAP.md). The bundle's other files land in `/usr/local/share/quire/`.
+
+From source, a static binary:
+
+```sh
+cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --bin quire
+```
+
+(`cargo build --release --target x86_64-unknown-linux-musl` also works where a musl C compiler, `x86_64-linux-musl-gcc`, is installed; ring and SQLite need one. CI uses zig.)
+
+Settings live in `/etc/quire/config.toml`; see `config.example.toml`. The file is world-readable, so it holds no secrets: put a secret in a root-only file and hand it over with `LoadCredential=` (see the comment in `quire.service`).
+
+## 2. Sync Gateway
+
+quire needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) storage. Other versions are untested.
+
+1. Download the package from Couchbase and check it:
+
+   ```sh
+   base=https://packages.couchbase.com/releases/couchbase-sync-gateway/3.2.2
+   curl -fsSLO $base/couchbase-sync-gateway-community_3.2.2_x86_64.deb       # or _x86_64.rpm, _aarch64.deb
+   curl -fsSL $base/couchbase-sync-gateway-community_3.2.2_x86_64.deb.sha256 | sha256sum -c
+   ```
+
+2. Install it (`apt install ./couchbase-sync-gateway-community_3.2.2_x86_64.deb`, or `dnf install` the rpm). The binary lands in `/opt/couchbase-sync-gateway/bin/sync_gateway`.
+
+3. Stop the package's own service at once. It starts with an in-memory database and listens on `:4984` on every interface:
+
+   ```sh
+   systemctl disable --now sync_gateway
+   ```
+
+   A package upgrade starts it again; repeat this after every upgrade.
+
+4. Write Sync Gateway's config from quire's (database `neocloud`, quire's sync function, guest off, loopback ports):
+
+   ```sh
+   install -d -m 0700 /etc/sync-gateway
+   quire gateway-configure --config /etc/quire/config.toml --out /etc/sync-gateway/quire.json
+   ```
+
+   The file is root-only (0600). `deploy/sync-gateway.json.example` shows what it looks like. Run this again after changing `[app.gateway]` in quire's config, then restart Sync Gateway.
+
+5. Install quire's unit for it and start it:
+
+   ```sh
+   install -m 0644 /usr/local/share/quire/sync-gateway.service /etc/systemd/system/
+   systemctl daemon-reload
+   systemctl enable --now sync-gateway
+   ```
+
+   It runs the package's binary with `--disable_persistent_config=true` (rosmar cannot keep a database defined over the REST API; the config file defines it) and with admin and metrics authentication off (rosmar cannot authenticate). Data is in `/var/lib/sync-gateway/rosmar`. It logs to the journal at warning level and writes no log files; the startup line "No log_file_path property specified" is expected.
+
+6. The Status page in quire shows "Gateway admin" and "Database configured" as ✓. quire waits for Sync Gateway on its own; until then replication answers 503 and everything else works.
+
+**The admin API has no authentication.** Binding it to `127.0.0.1` is its only protection, plus the unit's IP filter (`IPAddressAllow=localhost`). Anyone with a shell on this server can read and change every note through it. That is accepted because the server has a single owner and no other users. Do not run this setup on a shared server.
+
+## 3. nginx
+
+```sh
+cp /usr/local/share/quire/nginx.conf /etc/nginx/conf.d/quire.conf
+```
+
+Replace `quire.example.org` with the host name of `public_url`, set the certificate paths, then `nginx -t && systemctl reload nginx`.
+
+What the template does:
+- one TLS server for that host name; 80 redirects to 443;
+- no body size limit and no request buffering, because note blobs (OSS PUT) are tens of MB and may go to any path; quire limits every other body itself;
+- `/replicate` as a WebSocket upgrade with 1 h read and send timeouts and no buffering;
+- `X-Forwarded-For` set to the connecting address, never passed through from the client; quire trusts it only from loopback (`trusted_proxies`).
+
+quire sets HSTS and the other security headers itself; nginx adds none.
+
+## 4. Check
+
+From any machine:
+
+```sh
+bash /usr/local/share/quire/check-deploy.sh https://quire.example.org
+```
+
+It needs no credentials and checks: the TLS certificate, `/generate_204` → 204, HSTS, a refused BOOX route answering in the BOOX JSON envelope, `/replicate` without credentials → 401 (a 502 means nginx does not reach quire), the owner UI sending a signed-out browser to sign-in, and 4984/4985 closed on the public host name. Each run adds one "refused" row (`GET /api/1/apks`) to the request record.
+
+## 5. First sign-in
+
+The first start creates the account `owner` and logs its password once:
+
+```sh
+journalctl -u quire | grep 'shown once'
+```
+
+Sign in at `https://quire.example.org/`. Under Account you can add a passkey. If the password is lost, set a new one; this runs inside the service's sandbox so it uses the service's data:
+
+```sh
+systemd-run --pty --wait -p DynamicUser=yes -p StateDirectory=quire \
+  /usr/local/bin/quire owner-password --config /etc/quire/config.toml
+```
+
+## 6. Before connecting the tablet
+
+Some BOOX features need BOOX's servers once and never again. On the tablet, **still on stock BOOX**:
+
+1. Use handwriting recognition once, so its licence is activated and its model downloaded.
+2. Download every dictionary you want.
+3. Download every font you want.
+
+After the switch these paths answer 404 and show up under Requests as refused or unknown.
+
+## 7. Connecting the tablet
+
+On the Devices page, **New enrollment code** shows a single-use code, valid for 10 minutes. On the server, `quire enroll-code` prints one too (run it like `owner-password` above).
+
+The code goes into Quire Companion on the tablet. The companion, its adb setup script and the RethinkDNS checklist live in the `quire-companion` repository, whose guide covers connecting, firmware updates and disconnecting. It is not published yet.
+
+Re-enrolling after a wipe adds a new device row; revoke the old one on the Devices page.
+
+## 8. Firmware updates
+
+quire answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Return** (the stock BOOX settings come back), update the firmware, then reconnect with a new enrollment code. The companion's guide has the steps.
+
+## 9. Backup and restore
+
+quire's data (`/var/lib/quire`: SQLite database and note blobs) and Sync Gateway's data (`/var/lib/sync-gateway/rosmar`) belong together: copy both, with both services stopped. Both units use a dynamic user, so the real directories are under `/var/lib/private/`.
+
+```sh
+systemctl stop quire sync-gateway
+tar -C /var/lib/private -czf /root/quire-$(date -u +%Y%m%dT%H%M%SZ).tar.gz quire sync-gateway
+tar -C /etc -czf /root/quire-etc-$(date -u +%Y%m%dT%H%M%SZ).tar.gz quire sync-gateway
+systemctl start sync-gateway quire
+```
+
+To restore, stop both, replace both directories under `/var/lib/private/` from the same archive, and start both. The archive holds every note and the device credentials; keep it as private as the server.
+
+`install.sh` backs up only quire's directory on an update, because an update does not touch Sync Gateway.
+
+## Logs and privacy
+
+- Keep the default log level in production. With `RUST_LOG=debug`, oc-kit's trace layer logs the URIs of requests the owner UI answers, unknown paths included, and those paths can carry account ids or keys.
+- quire stores no request body, query, header value, device identifier or client address. The request record keeps only the method and a path template with ids collapsed.
+- Sync Gateway logs to the journal at warning level only, and writes no log files.
+
+## Troubleshooting
+
+| Symptom | Cause |
+|---|---|
+| `/replicate` answers 502 | nginx does not reach quire: is `quire.service` running on `127.0.0.1:8080`? |
+| `/replicate` answers 503, sync fails | Sync Gateway is down or its database is not quire's; see the Status page and `journalctl -u sync-gateway`. |
+| Everything answers 421 | the `Host` nginx forwards is not `public_url`'s host name. |
+| `sync-gateway` fails with "address already in use" | the package's `sync_gateway` service is running again: `systemctl disable --now sync_gateway`. |
