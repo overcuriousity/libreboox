@@ -40,6 +40,45 @@
     <button type="submit" class="oc-btn oc-btn--primary">{{ start }}</button>
   </form>
   <div id="setup-session"></div>
-  <section id="setup-runner" data-mode="{{ mode }}" aria-label="Setup in this browser"></section>
-  {#- Task U5: the browser runner's <script type="module" src="…"> goes here. #}
+  <section id="setup-runner" class="oc-stack" data-mode="{{ mode }}" aria-label="Setup in this browser">
+    <h2 class="oc-text-section">In this browser, over USB</h2>
+    <div id="runner-nousb" class="oc-stack" hidden>
+      <p>This browser cannot talk to USB devices (WebUSB is missing: Chrome, Edge and other Chromium browsers have it, over https). Use the command line instead:</p>
+      <ol>
+        <li>Install Google's Android platform tools, which bring <span class="oc-mono">adb</span>.</li>
+        <li>Press <strong>{{ start }}</strong> above. It shows a setup code, the script to download and the command.</li>
+        <li>Plug the tablet in and run the command in a terminal.</li>
+      </ol>
+    </div>
+    <div id="runner-start" class="oc-stack" hidden>
+      <p>Plug the tablet in, press the button and choose the tablet in the list the browser shows. Nothing is typed on the tablet.</p>
+      <p class="oc-secondary">This browser keeps its own adb key. The tablet asks &quot;Allow USB debugging?&quot; once for this browser: tap Allow (and tick &quot;Always allow from this computer&quot;).</p>
+      <div class="oc-row"><button type="button" id="runner-go" class="oc-btn oc-btn--primary">{% if mode == "setup" %}Set up{% else if mode == "update" %}Update{% else %}Undo{% endif %}</button><span id="runner-status" class="oc-secondary" role="status">Not connected.</span></div>
+      <details>
+        <summary>If the tablet does not connect</summary>
+        <ul>
+          <li>The tablet is not in the browser's list: USB debugging is off (Developer options), or the cable only charges.</li>
+          <li>&quot;Close other programs using the tablet&quot;: an adb server on this computer holds it. Run <span class="oc-mono">adb kill-server</span>, then press the button again.</li>
+          <li>Linux: the browser needs permission for the tablet's USB device. Add the udev rule from the libreboox guide (or your distribution's android-udev-rules), then unplug and plug the tablet in again.</li>
+          <li>Nothing happens after choosing the tablet: it waits for Allow on its screen.</li>
+        </ul>
+      </details>
+    </div>
+    <div id="runner-asking" class="oc-notice oc-notice--info" role="status" hidden><span class="oc-notice__text">Asking the tablet: tap Allow on &quot;Allow USB debugging?&quot; on its screen.</span></div>
+    <div id="runner-running" class="oc-stack" hidden>
+      <p id="runner-step" role="status"></p>
+      <progress id="runner-progress" max="1" value="0"></progress>
+      <ol id="runner-log" class="oc-secondary"></ol>
+    </div>
+    <div id="runner-done" class="oc-notice oc-notice--success" role="status" hidden><span id="runner-done-text" class="oc-notice__text"></span></div>
+    <div id="runner-failed" class="oc-notice oc-notice--danger" role="alert" hidden>
+      <div class="oc-notice__text oc-stack">
+        <p id="runner-fail-title"></p>
+        <p id="runner-fail-say"></p>
+        <pre id="runner-fail-lines" class="oc-mono" hidden></pre>
+        <p id="runner-fail-usb">USB debugging is still on. Switch it off in Developer options if you stop here.</p>
+      </div>
+    </div>
+  </section>
+  <script type="module" src="{{ crate::app::assets().0.url("setup.js") }}"></script>
 </div>

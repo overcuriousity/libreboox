@@ -1,0 +1,148 @@
+{
+  "version": 1,
+  "mode": "undo",
+  "steps": [
+    {
+      "id": "whoami",
+      "title": "Ask the companion for its installation id",
+      "action": {
+        "kind": "provider",
+        "method": "whoami",
+        "extras": []
+      },
+      "doneIf": "",
+      "check": {
+        "cmd": "",
+        "expect": "contains",
+        "value": "ok=true"
+      },
+      "wait": null,
+      "capture": "installationId",
+      "record": [],
+      "hints": [
+        {
+          "contains": "Could not find provider",
+          "say": "libreboox Companion is not installed, or BOOX froze it. Run setup again."
+        },
+        {
+          "contains": "SecurityException",
+          "say": "The companion refused the call: it answers the USB shell only."
+        },
+        {
+          "contains": "[ERROR]",
+          "say": "The tablet did not understand the content call command."
+        }
+      ]
+    },
+    {
+      "id": "restore",
+      "title": "Restore what setup changed",
+      "action": {
+        "kind": "restore"
+      },
+      "doneIf": "",
+      "check": {
+        "cmd": "",
+        "expect": "none",
+        "value": ""
+      },
+      "wait": null,
+      "capture": "",
+      "record": [],
+      "hints": []
+    },
+    {
+      "id": "save-record",
+      "title": "Keep a copy of the setup record on the tablet",
+      "action": {
+        "kind": "provider",
+        "method": "record-put",
+        "extras": [
+          {
+            "key": "record",
+            "type": "s",
+            "value": "{record}"
+          }
+        ]
+      },
+      "doneIf": "",
+      "check": {
+        "cmd": "",
+        "expect": "contains",
+        "value": "ok=true"
+      },
+      "wait": null,
+      "capture": "",
+      "record": [],
+      "hints": [
+        {
+          "contains": "reason=record-too-large",
+          "say": "The setup record is too large for the tablet's copy."
+        },
+        {
+          "contains": "Could not find provider",
+          "say": "libreboox Companion is not installed, or BOOX froze it. Run setup again."
+        },
+        {
+          "contains": "SecurityException",
+          "say": "The companion refused the call: it answers the USB shell only."
+        },
+        {
+          "contains": "[ERROR]",
+          "say": "The tablet did not understand the content call command."
+        }
+      ]
+    },
+    {
+      "id": "finish",
+      "title": "Have the companion switch USB debugging off after the restart",
+      "action": {
+        "kind": "provider",
+        "method": "finish",
+        "extras": []
+      },
+      "doneIf": "",
+      "check": {
+        "cmd": "",
+        "expect": "contains",
+        "value": "ok=true"
+      },
+      "wait": null,
+      "capture": "",
+      "record": [],
+      "hints": [
+        {
+          "contains": "Could not find provider",
+          "say": "libreboox Companion is not installed, or BOOX froze it. Run setup again."
+        },
+        {
+          "contains": "SecurityException",
+          "say": "The companion refused the call: it answers the USB shell only."
+        },
+        {
+          "contains": "[ERROR]",
+          "say": "The tablet did not understand the content call command."
+        }
+      ]
+    },
+    {
+      "id": "reboot",
+      "title": "Restart the tablet",
+      "action": {
+        "kind": "reboot",
+        "wait": false,
+        "cmd": "svc power reboot"
+      },
+      "doneIf": "",
+      "check": {
+        "cmd": "",
+        "expect": "none",
+        "value": ""
+      },
+      "wait": null,
+      "capture": "",
+      "record": [],
+      "hints": []
+    }
+  ]
+}

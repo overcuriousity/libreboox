@@ -25,6 +25,8 @@ mkdir -p "$dist/src/.cargo"
 git archive --format=tar HEAD | tar -C "$dist/src" -xf -
 # The printed source replacement points at the build path; inside the archive it is ./vendor.
 cargo vendor --locked --versioned-dirs "$dist/src/vendor" | sed 's|^directory = .*|directory = "vendor"|' > "$dist/src/.cargo/config.toml"
+# The browser runner's adb bundle is built from these npm tarballs (crates/libreboox/assets/vendor/adb/VENDORED.md).
+sh scripts/vendor-adb.sh fetch "$dist/src/npm"
 tar -C "$dist" -czf "$out/$app-$version-src-vendored.tar.gz" --transform "s|^src|$app-$version|" src
 
 # oc-kit embeds fonts, icons and htmx; their licences come from its source.

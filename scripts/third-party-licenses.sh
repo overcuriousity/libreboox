@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prints THIRD-PARTY-LICENSES: the crates (cargo about), then the font, icon and htmx licences
+# Prints THIRD-PARTY-LICENSES: the crates (cargo about), then the font, icon, htmx and adb-bundle licences
 # from this repository and from oc-kit, whose assets are embedded in the binary.
 # Regenerate the committed copy with: sh scripts/third-party-licenses.sh > THIRD-PARTY-LICENSES
 set -eu
@@ -12,7 +12,8 @@ cargo about generate --locked about.hbs
 # Headers name each file relative to its crate, so no build path ends up in the file.
 {
   find . -path ./target -prune -o -path ./dist -prune -o -type f \
-    \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' \) -print | sed 's|^\./|libreboox/|'
+    \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' -o -name 'LICENSE-yume-chan-*.txt' \) -print |
+    sed 's|^\./|libreboox/|'
   (cd "$kit" && find assets -type f \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' \)) |
     sed 's|^|oc-kit/|'
 } | sort | while read -r name; do
