@@ -31,6 +31,8 @@ struct DevicesPage {
 #[template(path = "device-list.html")]
 struct DeviceList {
     devices: Vec<DeviceSummary>,
+    /// USB setup records by device id.
+    setups: std::collections::HashMap<String, crate::setup::record::Summary>,
 }
 
 impl DeviceList {
@@ -44,6 +46,24 @@ impl DeviceList {
 
     fn copy(d: &DeviceSummary) -> CopyButton {
         CopyButton::new(&d.account, "account")
+    }
+
+    /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3), 2 apps disabled, 3 settings changed".
+    fn setup(&self, d: &DeviceSummary) -> Option<String> {
+        let s = self.setups.get(&d.id)?;
+        let mut parts = vec![format!("Set up over USB {} UTC", when(Some(s.updated_at)))];
+        if let Some(c) = &s.companion {
+            parts.push(format!("companion {c}"));
+        }
+        parts.push(match s.disabled {
+            1 => "1 app disabled".to_owned(),
+            n => format!("{n} apps disabled"),
+        });
+        parts.push(match s.settings {
+            1 => "1 setting changed".to_owned(),
+            n => format!("{n} settings changed"),
+        });
+        Some(parts.join(", "))
     }
 
     fn icon(d: &DeviceSummary) -> Html {
@@ -64,7 +84,7 @@ impl EnrollCode {
 }
 
 async fn list(st: &AppState) -> Result<DeviceList, Error> {
-    Ok(DeviceList { devices: st.store.list_devices().await? })
+    Ok(DeviceList { devices: st.store.list_devices().await?, setups: st.store.setup_summaries().await? })
 }
 
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {

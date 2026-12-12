@@ -5,6 +5,7 @@ mod account;
 mod devices;
 mod integrations;
 mod requests;
+mod setup;
 mod status;
 mod tablet_apps;
 
@@ -103,6 +104,7 @@ pub fn routes() -> Router<AppState> {
         .merge(devices::routes())
         .merge(integrations::routes())
         .merge(tablet_apps::routes())
+        .merge(setup::routes())
         .merge(requests::routes())
         .merge(status::routes())
         .merge(account::routes())

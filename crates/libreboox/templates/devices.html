@@ -2,6 +2,7 @@
   <div class="oc-page-head"><h1 class="oc-text-page">Devices</h1></div>
   <div class="oc-row">
     <button type="button" class="oc-btn oc-btn--primary" hx-post="/devices/code" hx-target="#enroll-code" hx-swap="innerHTML">{{ oc_kit::ui::Icon::New }}<span>New enrollment code</span></button>
+    <a class="oc-btn" href="/setup">Set up tablet</a>
   </div>
   <div id="enroll-code"></div>
   {{ list }}

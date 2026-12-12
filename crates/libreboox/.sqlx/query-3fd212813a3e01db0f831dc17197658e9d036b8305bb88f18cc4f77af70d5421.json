@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT s.code_hash AS \"code_hash!\", s.owner_id, s.created_at FROM setup_session s\n               JOIN oc_users u ON u.id = s.owner_id AND u.disabled_at IS NULL\n               WHERE s.code_hash = ? AND s.expires_at > ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "code_hash!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "setup_session",
+            "name": "code_hash"
+          }
+        }
+      },
+      {
+        "name": "owner_id",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_session",
+            "name": "owner_id"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_session",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3fd212813a3e01db0f831dc17197658e9d036b8305bb88f18cc4f77af70d5421"
+}

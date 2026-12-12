@@ -7,6 +7,7 @@ pub mod devices;
 pub mod error;
 pub mod gateway;
 pub mod settings;
+pub mod setup;
 pub mod store;
 pub mod tablet_apps;
 pub mod web;

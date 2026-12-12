@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE setup_session SET enroll_codes = enroll_codes + 1 WHERE code_hash = ? AND enroll_codes < ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "844414aedfb8982db834bf0d172f5fb0c9411b82476501223b49c394af68166b"
+}
