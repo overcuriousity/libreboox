@@ -215,20 +215,6 @@ main() {
     fi
   }
 
-  # A public URL must be https://host[:port][/path] with a real host name, not a placeholder.
-  valid_url() {
-    case "$1" in
-      https://*) ;;
-      *) return 1 ;;
-    esac
-    host=${1#https://}; host=${host%%/*}; host=${host%%:*}
-    case "$host" in
-      ''|*[!A-Za-z0-9.-]*|your-address*|your.server.name|*example.org|*example.com|*example.net) return 1 ;;
-      *.*) return 0 ;;
-      *) return 1 ;;
-    esac
-  }
-
   first_install() {
     staged="$work/config.toml"
     if [ -f "/etc/$app/config.toml" ]; then
@@ -238,13 +224,10 @@ main() {
       bind="" url="" # set by ask, through eval
       ask bind BIND "Listen address" 127.0.0.1:8080
       # libreboox needs an https public_url even on loopback: the tablet reaches it through nginx.
-      ask url PUBLIC_URL "Public URL the tablet and browser use (https://your.server.name)" ""
-      while ! valid_url "$url"; do
-        [ -n "$url" ] && say "Not a usable public URL: $url (https:// and the server's real host name)."
-        if [ -n "$(env_of PUBLIC_URL)" ] || ! interactive; then
-          die "public_url is required; set ${envp}_PUBLIC_URL=https://your.server.name. Nothing was written."
-        fi
-        printf '%s: ' "Public URL the tablet and browser use (https://your.server.name)" >/dev/tty
+      ask url PUBLIC_URL "Public URL the tablet and browser use" ""
+      while [ -z "$url" ]; do
+        interactive || die "public_url is required; set ${envp}_PUBLIC_URL. Nothing was written."
+        printf '%s: ' "Public URL the tablet and browser use" >/dev/tty
         read -r url </dev/tty || die "No public URL given. Nothing was written."
       done
       case "$bind$url$prefix" in *[\"\\]*) die "Quotes and backslashes are not allowed in bind, public_url or the prefix." ;; esac
@@ -255,7 +238,6 @@ main() {
       cat "$work/check.out" >&2
       die "check-config refused the config. Nothing was written."
     }
-    case "$cc_url" in *.example.org*) die "public_url is still the example ($cc_url); set ${envp}_PUBLIC_URL. Nothing was written." ;; esac
 
     install_bin "$bundle/$app"
     mkdir -p "/etc/$app"

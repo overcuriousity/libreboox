@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.2] - 2026-12-13
+
+### Fixed
+
+- `install.sh` takes whatever public URL you give it; it only asks again while the answer is empty. The 2026.12.1 checks on the URL's form are gone, so is the refusal of example hosts.
+
 ## [2026.12.1] - 2026-12-13
 
 ### Fixed

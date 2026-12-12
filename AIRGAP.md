@@ -76,7 +76,7 @@ Set these in the environment of `sh install.sh`. Every question the installer as
 |---|---|
 | `LIBREBOOX_FORCE=1` | reinstall the same version, or install an older one |
 | `LIBREBOOX_VERIFY` | unset: verify build provenance if `gh` is installed and signed in; `1`: require it; `0`: skip it. Only an online install verifies |
-| `LIBREBOOX_PUBLIC_URL` | the https address the tablet and browser use; required on a first install, and the example host is refused |
+| `LIBREBOOX_PUBLIC_URL` | the https address the tablet and browser use; required on a first install (asked for when not set) |
 | `LIBREBOOX_BIND` | the listen address, default `127.0.0.1:8080`; first install |
 | `LIBREBOOX_ASSUME_DEFAULTS=1` | take the defaults without asking, even with a terminal |
 
