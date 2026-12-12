@@ -36,7 +36,8 @@
 //!
 //! | entry | command |
 //! |---|---|
-//! | `pkg:<P>` = `0` or `1` | `pm enable --user 0 <P> >/dev/null; v=$(dumpsys package <P> \| grep 'User 0:.*installed=true'); v=${v##*enabled=}; v=${v%% *}; case $v in 0\|1) echo LBX_OK;; esac` |
+//! | `pkg:<P>` = `0` | `pm default-state --user 0 <P> >/dev/null; v=$(dumpsys package <P> \| grep 'User 0:.*installed=true'); v=${v##*enabled=}; v=${v%% *}; case $v in 0) echo LBX_OK;; esac` |
+//! | `pkg:<P>` = `1` | `pm enable --user 0 <P> >/dev/null; v=$(dumpsys package <P> \| grep 'User 0:.*installed=true'); v=${v##*enabled=}; v=${v%% *}; case $v in 1) echo LBX_OK;; esac` |
 //! | `pkg:<P>` = `2` `3` `4` `absent` | nothing to restore: `echo LBX_OK` |
 //! | `setting:<T>:<N>` = `absent` | `settings delete <T> <N> >/dev/null; case $(settings get <T> <N>) in null) echo LBX_OK;; esac` |
 //! | `setting:<T>:<N>` = `null` | `settings put <T> <N> null >/dev/null; case $(settings get <T> <N>) in null) echo LBX_OK;; esac` |
@@ -45,7 +46,9 @@
 //! | `appop:<P>:<OP>` = `<M>`, M not `default` | `appops set <P> <OP> <M>; o=$(appops get <P> <OP>); case $o in *'<OP>: <M>'*) echo LBX_OK;; esac` |
 //! | `appop:<P>:<OP>` = `default` | `appops set <P> <OP> default; o=$(appops get <P> <OP>); case $o in *'<OP>: default'*\|*'No operations'*) echo LBX_OK;; esac` |
 //!
-//! (`\|` in this table is a plain `|`.) Package restore uses `pm enable --user 0` (ledger ruling).
+//! (`\|` in this table is a plain `|`.) Packages are restored to exactly the recorded state (main design §9):
+//! `0` (default) with `pm default-state --user 0`, `1` with `pm enable --user 0` (`pm enable` would
+//! leave a `0` at `1`; checked on the Go 10.3).
 //!
 //! # Which copy Restore uses
 //!
@@ -154,9 +157,12 @@ pub fn undo_for(key: &str, before: &str) -> Option<String> {
     let parts: Vec<&str> = key.split(':').collect();
     match parts.as_slice() {
         ["pkg", p] if is_name(p) => match before {
-            "0" | "1" => Some(format!(
-                "pm enable --user 0 {p} >/dev/null; v=$(dumpsys package {p} | grep 'User 0:.*installed=true'); v=${{v##*enabled=}}; v=${{v%% *}}; case $v in 0|1) echo {OK};; esac"
-            )),
+            "0" | "1" => {
+                let pm = if before == "0" { "default-state" } else { "enable" };
+                Some(format!(
+                    "pm {pm} --user 0 {p} >/dev/null; v=$(dumpsys package {p} | grep 'User 0:.*installed=true'); v=${{v##*enabled=}}; v=${{v%% *}}; case $v in {before}) echo {OK};; esac"
+                ))
+            }
             "2" | "3" | "4" | "absent" => Some(format!("echo {OK}")),
             _ => None,
         },
@@ -336,7 +342,13 @@ mod tests {
 
     #[test]
     fn undo_commands_restore_exactly() {
-        assert!(undo_for("pkg:com.onyx.igetshop", "0").unwrap().starts_with("pm enable --user 0 com.onyx.igetshop"));
+        // Exact restore (main design §9): 0 (default) via default-state, 1 via enable; each read back exactly.
+        let zero = undo_for("pkg:com.onyx.igetshop", "0").unwrap();
+        assert!(zero.starts_with("pm default-state --user 0 com.onyx.igetshop >/dev/null;"), "{zero}");
+        assert!(zero.ends_with("case $v in 0) echo LBX_OK;; esac"), "{zero}");
+        let one = undo_for("pkg:com.onyx.igetshop", "1").unwrap();
+        assert!(one.starts_with("pm enable --user 0 com.onyx.igetshop >/dev/null;"), "{one}");
+        assert!(one.ends_with("case $v in 1) echo LBX_OK;; esac"), "{one}");
         assert_eq!(undo_for("pkg:com.onyx.igetshop", "3").unwrap(), "echo LBX_OK");
         assert!(undo_for("pkg:com.onyx.igetshop", "9").is_none());
         assert!(undo_for("pkg:a b", "0").is_none());
