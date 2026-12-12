@@ -74,6 +74,9 @@ export class Tablet {
       async call(method, extras) {
         return t.run(providerCommand(method, extras));
       },
+      isGone() {
+        return !t.connected;
+      },
     };
   }
 
@@ -249,6 +252,8 @@ export class Server {
     this.signInAfter = o.signInAfter ?? 2; // signed-in polls until true (Infinity: never)
     this.signedInPolls = 0;
     this.companion = "0.1.0 (1)";
+    this.calls = 0; // every request, to see that offline Undo stops asking
+    this.answer = null; // (body, text) => text: rewrite a 200 answer
   }
 
   canonical(r) {
@@ -263,11 +268,20 @@ export class Server {
     });
   }
 
+  /** The route's answer: `{status, text}`; status 0 = libreboox unreachable. */
   async report(body) {
+    this.calls += 1;
     this.reports.push(structuredClone(body));
-    if (this.down) return { status: 0, record: null };
+    if (this.down) return { status: 0, text: "" };
     const status = this.refuse?.(body);
-    if (status) return { status, record: null };
+    if (status) return { status, text: '{"error":"refused"}' };
+    const r = this.apply(body);
+    if (r.status !== 200) return { status: r.status, text: '{"error":"bad report"}' };
+    const text = `{"record":${r.record ?? "null"}}`;
+    return { status: 200, text: this.answer ? this.answer(body, text) : text };
+  }
+
+  apply(body) {
     const step = this.steps.find((s) => s.id === body.step);
     if (!step) return { status: 400, record: null };
     for (const [k, v] of Object.entries(body.before ?? {})) {
@@ -295,23 +309,27 @@ export class Server {
   }
 
   async record(id) {
-    if (this.down) return null;
+    this.calls += 1;
+    if (this.down) throw new Error("unreachable");
     const r = this.records.get(id);
     return r ? this.canonical(r) : null;
   }
 
   async enrollCode() {
+    this.calls += 1;
     if (this.down) throw new Error("unreachable");
     this.codes += 1;
     return `CODE${String(this.codes).padStart(4, "0")}`;
   }
 
   async apk(app) {
+    this.calls += 1;
     if (this.down) throw new Error("unreachable");
     return new Uint8Array(app === "companion" ? 1000 : 2000);
   }
 
   async signedIn() {
+    this.calls += 1;
     if (this.down) throw new Error("unreachable");
     this.signedInPolls += 1;
     return this.signedInPolls > this.signInAfter;

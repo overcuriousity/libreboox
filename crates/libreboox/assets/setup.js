@@ -14,6 +14,19 @@ import {
 } from "./vendor/adb/adb.mjs";
 
 const API = "/api/v1/setup/";
+const ALLOW_MS = 60_000;
+const CLOSE_MS = 2_000;
+const FETCH_MS = 60_000;
+const APK_MS = 900_000;
+
+/** `p`, or a rejection after `ms`. */
+function within(p, ms) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), ms);
+  });
+  return Promise.race([Promise.resolve(p), late]).finally(() => clearTimeout(timer));
+}
 const PANELS = ["runner-nousb", "runner-start", "runner-asking", "runner-running", "runner-done", "runner-failed"];
 
 const root = document.getElementById("setup-runner");
@@ -86,12 +99,16 @@ async function start(manager, mode, label) {
   let adb;
   try {
     const credentialStore = new AdbWebCredentialStore("libreboox");
-    const transport = await AdbDaemonTransport.authenticate({ serial: device.serial, connection, credentialStore });
+    const transport = await within(
+      AdbDaemonTransport.authenticate({ serial: device.serial, connection, credentialStore }),
+      ALLOW_MS,
+    );
     adb = new Adb(transport);
-  } catch (e) {
+  } catch {
+    await within(device.raw.close(), CLOSE_MS).catch(() => {});
     return failed({
-      title: "The tablet did not let this browser in.",
-      say: `Unplug it, plug it in again, press ${label} and tap Allow on the tablet. (${message(e)})`,
+      title: "The tablet did not answer 'Allow USB debugging?'.",
+      say: `Unlock it, tap Allow (tick 'Always allow'), then press ${label} again.`,
     });
   }
   try {
@@ -102,11 +119,8 @@ async function start(manager, mode, label) {
     const result = await runSteps(list, tablet(adb), server(), progress, { again: label });
     finished(result, mode);
   } finally {
-    try {
-      await adb.close();
-    } catch {
-      // already gone (the restart)
-    }
+    // After the restart the device is gone; do not wait for it.
+    await within(adb.close(), CLOSE_MS).catch(() => {});
   }
 }
 
@@ -213,9 +227,16 @@ function tablet(adb) {
     throw new Error("The tablet disconnected.");
   });
   lost.catch(() => {});
-  const live = (p) => {
-    if (gone) return Promise.reject(new Error("The tablet disconnected."));
-    return Promise.race([p, lost]);
+  // A call that fails as the cable goes may reject a moment before `disconnected` settles: give it
+  // up to 2 s, so isGone() tells a pulled cable from an adb error.
+  const live = async (p) => {
+    if (gone) throw new Error("The tablet disconnected.");
+    try {
+      return await Promise.race([p, lost]);
+    } catch (e) {
+      if (!gone) await within(lost, CLOSE_MS).catch(() => {});
+      throw e;
+    }
   };
   async function shell(cmd) {
     // One argument: the service string is exactly the command, as with `adb shell "$cmd"`.
@@ -238,11 +259,11 @@ function tablet(adb) {
       });
       await live(sync.write({ filename: path, file }));
     } finally {
-      await sync.dispose().catch(() => {});
+      await live(sync.dispose()).catch(() => {});
     }
     return shell(cmd);
   }
-  return { shell, install, call: (method, extras) => shell(providerCommand(method, extras)) };
+  return { shell, install, call: (method, extras) => shell(providerCommand(method, extras)), isGone: () => gone };
 }
 
 // ---- libreboox: the owner's session, same origin -------------------------------------------------------
@@ -260,7 +281,10 @@ async function errorOf(res) {
 async function steps(mode) {
   let res;
   try {
-    res = await fetch(`${API}steps?mode=${encodeURIComponent(mode)}&format=json`, { cache: "no-store" });
+    res = await fetch(`${API}steps?mode=${encodeURIComponent(mode)}&format=json`, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(FETCH_MS),
+    });
   } catch {
     return { error: "libreboox did not answer." };
   }
@@ -272,47 +296,46 @@ function hex(buf) {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The runner's `server`. A rejected fetch is "unreachable" (status 0); any answer has its status. */
+/**
+ * The runner's `server`. A rejected or timed-out fetch is a transport failure ("unreachable",
+ * status 0); any answer has its status. The runner reads the report answer itself.
+ */
 function server() {
-  const get = (path) => fetch(API + path, { cache: "no-store" });
+  const get = (path, ms = FETCH_MS) => fetch(API + path, { cache: "no-store", signal: AbortSignal.timeout(ms) });
   return {
     async report(body) {
-      let res;
-      let text;
       try {
-        res = await fetch(`${API}report`, {
+        const res = await fetch(`${API}report`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
           cache: "no-store",
+          signal: AbortSignal.timeout(FETCH_MS),
         });
-        text = await res.text();
+        return { status: res.status, text: await res.text() };
       } catch {
-        return { status: 0, record: null };
+        return { status: 0, text: "" };
       }
-      if (res.status !== 200) return { status: res.status, record: null };
-      const head = '{"record":';
-      if (!text.startsWith(head) || !text.endsWith("}")) return { status: 200, record: null };
-      const record = text.slice(head.length, -1);
-      return { status: 200, record: record === "null" ? null : record };
     },
     async record(id) {
-      try {
-        const res = await get(`record/${encodeURIComponent(id)}`);
-        return res.status === 200 ? await res.text() : null;
-      } catch {
-        return null;
-      }
+      // Rejects when libreboox cannot be reached; null for 404 and any other answer.
+      const res = await get(`record/${encodeURIComponent(id)}`);
+      const text = await res.text();
+      return res.status === 200 ? text : null;
     },
     async enrollCode() {
-      const res = await fetch(`${API}enroll-code`, { method: "POST", cache: "no-store" });
+      const res = await fetch(`${API}enroll-code`, {
+        method: "POST",
+        cache: "no-store",
+        signal: AbortSignal.timeout(FETCH_MS),
+      });
       if (!res.ok) throw new Error(await errorOf(res));
       const j = await res.json();
       if (typeof j?.code !== "string") throw new Error("libreboox sent no code.");
       return j.code;
     },
     async apk(app) {
-      const res = await get(`apk/${encodeURIComponent(app)}`);
+      const res = await get(`apk/${encodeURIComponent(app)}`, APK_MS);
       if (!res.ok) throw new Error(await errorOf(res));
       const bytes = new Uint8Array(await res.arrayBuffer());
       const want = (res.headers.get("x-libreboox-sha256") ?? "").toLowerCase();

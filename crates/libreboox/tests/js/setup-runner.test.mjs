@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 
 import {
   TABLET_PATTERN,
+  recordOf,
   capture,
   decodeBase64Url,
   parseTabletCopy,
@@ -318,12 +319,12 @@ test("update never creates a record and runs no record step", async () => {
 test("libreboox unreachable for a before report: setup stops before changing anything", async () => {
   const w = world();
   const origReport = w.server.report.bind(w.server);
-  w.server.report = async (b) => (b.before ? { status: 0, record: null } : origReport(b));
+  w.server.report = async (b) => (b.before ? { status: 0, text: "" } : origReport(b));
   const { result } = await run(w, SETUP);
   assert.equal(result.ok, false);
   assert.equal(result.step, "disable-com.onyx.igetshop");
   assert.equal(result.usbDebuggingOn, true);
-  assert.match(result.message, /libreboox did not answer/);
+  assert.match(result.message, /libreboox cannot be reached/);
   assert.equal(w.tablet.pkg("com.onyx.igetshop"), "0", "nothing changed");
   assert.ok(!w.tablet.log.some((c) => c.includes("pm disable-user")));
 });
@@ -586,4 +587,142 @@ test("a failed reboot report is only a warning: the tablet has restarted already
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(result.signedIn, true);
   assert.ok(events.some((e) => e.type === "warn" && /restart/.test(e.text)));
+});
+
+// ---- fix round 1 ------------------------------------------------------------------------------------
+
+test("a report answer is a record only as {\"record\":…}", () => {
+  assert.equal(recordOf('{"record":null}'), null);
+  assert.equal(recordOf('{"record":{"version":1}}'), '{"version":1}');
+  assert.equal(recordOf('{"error":"x"}'), undefined);
+  assert.equal(recordOf(""), undefined);
+  assert.equal(recordOf('{"record":{"version":1}} '), undefined);
+});
+
+test("an adb error while the tablet is still there fails the step with its text, not as a disconnect", async () => {
+  const w = world();
+  const adb = w.tablet.adb();
+  const install = adb.install;
+  adb.install = async () => {
+    throw new Error("adb could not copy the APK");
+  };
+  const events = [];
+  const result = await runSteps(SETUP, adb, w.server, (e) => events.push(e), { sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, false);
+  assert.equal(result.disconnected, false);
+  assert.equal(result.step, "install-companion");
+  assert.match(result.message, /adb could not copy the APK/);
+  assert.doesNotMatch(result.message, /Plug the tablet in again/);
+  assert.deepEqual(reportsOf(w.server).slice(-1), ["install-companion:false"]);
+  assert.ok(install);
+});
+
+test("a programming error in the adapter is not swallowed", async () => {
+  const w = world();
+  const adb = w.tablet.adb();
+  adb.shell = async () => {
+    throw new TypeError("x is not a function");
+  };
+  await assert.rejects(runSteps(SETUP, adb, w.server, () => {}, { sleep: async () => {}, now: () => 0 }), TypeError);
+});
+
+test("after finish only a real disconnect is success", async () => {
+  const w = world();
+  const adb = w.tablet.adb();
+  const shell = adb.shell;
+  adb.shell = async (cmd) => {
+    if (cmd === "svc power reboot") throw new Error("shell stream broke");
+    return shell(cmd);
+  };
+  const result = await runSteps(UPDATE, adb, w.server, () => {}, { sleep: async () => {}, now: () => 0 });
+  assert.equal(result.ok, false);
+  assert.equal(result.step, "reboot");
+  assert.match(result.message, /shell stream broke/);
+});
+
+test("an installation id that is not a UUID fails whoami", async () => {
+  const w = world({ installationId: "6F1C-not-a-uuid" });
+  const { result } = await run(w, SETUP);
+  assert.equal(result.ok, false);
+  assert.equal(result.step, "whoami");
+  assert.ok(w.server.reports.every((r) => !r.installationId));
+});
+
+test("a 200 answer that is not a record is a failed report", async () => {
+  const w = world();
+  w.server.answer = (b, text) => (b.step === "grant" ? "<html>proxy</html>" : text);
+  const { result } = await run(w, SETUP);
+  assert.equal(result.ok, false);
+  assert.equal(result.step, "grant");
+  assert.ok(!w.tablet.log.some((c) => c.includes("--method provision")));
+});
+
+test("record-put after a before report puts that answer's record; a null record fails the step", async () => {
+  const w = world();
+  const seen = [];
+  w.server.answer = (b, text) => {
+    if (b.before) seen.push(text.slice('{"record":'.length, -1));
+    return text;
+  };
+  const { result } = await run(w, PLAIN);
+  assert.equal(result.ok, true);
+  const puts = w.tablet.log.filter((c) => c.includes("--method record-put"));
+  assert.equal(puts.length, 3, "two before reports and save-record");
+  assert.equal(puts[0], providerCommand("record-put", [{ key: "record", type: "s", value: seen[0] }]));
+  assert.equal(puts[1], providerCommand("record-put", [{ key: "record", type: "s", value: seen[1] }]));
+
+  const w2 = world();
+  w2.server.answer = (b, text) => (b.before ? '{"record":null}' : text);
+  const r2 = await run(w2, SETUP);
+  assert.equal(r2.result.ok, false);
+  assert.equal(r2.result.step, "disable-com.onyx.igetshop");
+  assert.ok(!w2.tablet.log.some((c) => c.includes("--method record-put") || c.includes("pm disable-user")));
+});
+
+test("offline Undo: after the first transport failure nothing more is sent to libreboox", async () => {
+  const w = world();
+  await setUp(w);
+  w.server.down = true;
+  w.server.calls = 0;
+  const { result } = await run(w, UNDO, { again: "Undo" });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.serverUpdated, false);
+  assert.equal(w.server.calls, 1, "only the whoami report was tried");
+  assert.deepEqual(stockState(w.tablet), STOCK_STATE);
+});
+
+test("Undo: libreboox refusing reports (401, 5xx, not a record) only warns", async () => {
+  for (const refuse of [() => 401, () => 503]) {
+    const w = world();
+    await setUp(w);
+    w.server.refuse = refuse;
+    const { result, events } = await run(w, UNDO, { again: "Undo" });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.serverUpdated, false);
+    assert.ok(events.some((e) => e.type === "warn"));
+    assert.deepEqual(stockState(w.tablet), STOCK_STATE);
+  }
+});
+
+test("a failed Restore keeps its own reason when its report fails too", async () => {
+  const w = world();
+  await setUp(w);
+  w.tablet.undoFails.add("pkg:com.onyx.igetshop");
+  w.server.refuse = (b) => (b.step === "restore" ? 500 : undefined);
+  const { result } = await run(w, UNDO, { again: "Undo" });
+  assert.equal(result.ok, false);
+  assert.equal(result.step, "restore");
+  assert.match(result.message, /pkg:com\.onyx\.igetshop/);
+});
+
+test("a provider method or app outside the known sets stops the run before the tablet sees it", async () => {
+  for (const change of [
+    (s) => (s.id === "whoami" ? { ...s, action: { ...s.action, method: "whoami;reboot" } } : s),
+    (s) => (s.id === "install-companion" ? { ...s, action: { ...s.action, app: "../evil" } } : s),
+  ]) {
+    const w = world();
+    const { result } = await run(w, { ...SETUP, steps: SETUP.steps.map(change) });
+    assert.equal(result.ok, false);
+    assert.ok(!w.tablet.log.some((c) => c.includes(";reboot") || c.includes("evil")));
+  }
 });

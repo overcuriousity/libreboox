@@ -5,6 +5,10 @@ shell and sync). It is a bundle of these npm packages, all **MIT** (their licenc
 `LICENSE-yume-chan-<name>.txt` next to it). It uses no WebAssembly and no `eval`, so the page's CSP
 stays oc-kit's (manifest SEC-01, SEC-06).
 
+The adb key: `adb-credential-web` generates an RSA key with WebCrypto and keeps it as **exportable
+PKCS#8** in the browser's IndexedDB (database "Tango", store "Authentication"), readable by any
+script of this origin. The tablet trusts that key once the owner taps Allow.
+
 | package | version | SHA-256 of the registry tarball |
 |---|---|---|
 | `@yume-chan/adb` | 2.6.4 | `1976f09eff460f3166d7eb15b73f0cc7438bcd5422fe2134618651992a063666` |
@@ -21,9 +25,11 @@ The tarballs' sha512 matches the registry's `dist.integrity`. `@types/w3c-web-us
 
 ## Building it
 
-`sh scripts/vendor-adb.sh bundle` (from the repository root; needs curl, node and npm) downloads the
-tarballs above, checks each SHA-256, extracts them, installs esbuild **0.28.2** in a separate
-temporary directory and runs, in the extracted tree:
+`sh scripts/vendor-adb.sh bundle` (from the repository root; needs only curl) downloads the
+tarballs above, checks each SHA-256, extracts them, downloads esbuild **0.28.2**'s native binary
+for the build machine (npm `@esbuild/<platform>`, tarball SHA-256 pinned in the script for
+linux-x64, linux-arm64, darwin-arm64 and darwin-x64; each matches the registry's sha512 integrity)
+and runs, in the extracted tree:
 
 ```
 esbuild entry.mjs --bundle --format=esm --platform=browser --target=es2022 \

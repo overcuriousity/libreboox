@@ -3,12 +3,13 @@
 // `crates/libreboox/src/setup/steps.rs` and `record.rs` says, like the command-line runner
 // (assets/libreboox-setup.sh). setup.js gives it the tablet and libreboox:
 //
-//   adb.shell(cmd)                 -> {stdout, stderr, exitCode}   device shell; rejects when the tablet is gone
+//   adb.shell(cmd)                 -> {stdout, stderr, exitCode}   device shell
 //   adb.install(bytes, path, cmd)  -> {stdout, stderr, exitCode}   pushes bytes to path, then runs cmd
 //   adb.call(method, extras)       -> {stdout, stderr, exitCode}   = adb.shell(providerCommand(method, extras))
-//   server.report(body)            -> {status, record}             status 0: libreboox unreachable;
-//                                                                  record: the canonical text or null
-//   server.record(id)              -> text or null                 null: 404, another status or unreachable
+//   adb.isGone()                   -> bool                         after a rejection: was it the tablet going away?
+//                                                                  (else the step fails with the error's text)
+//   server.report(body)            -> {status, text}               status 0: libreboox unreachable (transport)
+//   server.record(id)              -> text or null                 null: 404 or another status; rejects when unreachable
 //   server.enrollCode()            -> code                         rejects on failure
 //   server.apk(app)                -> Uint8Array                   rejects on failure (incl. a SHA-256 mismatch)
 //   server.signedIn(id)            -> bool                         rejects when unreachable
@@ -153,9 +154,25 @@ export function restorePlan(server, tablet) {
 
 // ---- running a list ------------------------------------------------------------------------------
 
-/** The tablet went away (any rejection of an adb call). */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const APPS = ["companion", "rethinkdns"];
+const METHOD = /^[a-z-]+$/;
+/** Errors that are bugs, never a tablet's or a cable's doing: they are not turned into a step failure. */
+const BUGS = [TypeError, ReferenceError, SyntaxError, RangeError];
+
+/** The record of a report answer: the text of `{"record":<text>}`, `null`, or `undefined` (not an answer). */
+export function recordOf(text) {
+  const head = '{"record":';
+  if (typeof text !== "string" || !text.startsWith(head) || !text.endsWith("}")) return undefined;
+  const rec = text.slice(head.length, -1);
+  return rec === "null" ? null : rec;
+}
+
+/** The tablet went away (an adb call rejected and the adapter's `isGone()` says so). */
 class Gone extends Error {}
-/** The run stops here without another report (libreboox refused or did not answer). */
+/** An adb call failed with the tablet still there: the step fails with this text. */
+class AdbError extends Error {}
+/** The run stops here without another report. */
 class Stop extends Error {}
 
 /**
@@ -163,7 +180,7 @@ class Stop extends Error {}
  * {ok, mode, step, title, message, say, lines, disconnected, usbDebuggingOn, serverUpdated, signedIn}.
  * `onProgress` gets {type: "step", index, total, id, title} | {type: "passed"|"skipped", id} |
  * {type: "info"|"warn", text} | {type: "signin-wait"}. `opts`: sleep(ms), now(), again (the button
- * the owner presses to start over, for the disconnect message).
+ * the owner presses to start over, for the disconnect message). Programming errors reject.
  */
 export async function runSteps(list, adb, server, onProgress = () => {}, opts = {}) {
   const sleep = opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
@@ -177,7 +194,8 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
       // the page's problem, not the run's
     }
   };
-  const st = { id: null, record: null, tabletCopy: null, finished: false, missed: false };
+  // unreachable: Undo met a transport failure, so nothing more is sent to libreboox (offline Undo).
+  const st = { id: null, record: null, tabletCopy: null, finished: false, missed: false, unreachable: false };
   const total = list.steps.length;
 
   const done = (o) => ({
@@ -195,27 +213,46 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     ...o,
   });
 
-  /** POST a report; keeps the latest record. In Undo an unreachable libreboox is only a warning. */
+  /** Undo carries on without libreboox; the first miss is said once. */
+  function missed(why) {
+    if (!st.missed) emit({ type: "warn", text: `libreboox could not be told (${why}). Undo goes on; libreboox is not updated.` });
+    st.missed = true;
+  }
+
+  /**
+   * POST a report. `{status, record, accepted, why}`: record is this answer's (null or text),
+   * accepted means a 200 with a record answer. In Undo every failure only warns.
+   */
   async function post(body) {
+    if (st.unreachable) return { status: 0, record: null, accepted: true, why: "it cannot be reached" };
     let res;
     try {
       res = await server.report(body);
     } catch {
-      res = { status: 0, record: null };
+      res = { status: 0, text: "" };
     }
-    if (res.status === 200 && res.record) st.record = res.record;
-    if (res.status === 0 && undo) {
-      if (!st.missed) emit({ type: "warn", text: "libreboox did not answer. Undo carries on with the tablet's copy of the setup record." });
-      st.missed = true;
-      return { ...res, accepted: true };
+    const record = res.status === 200 ? recordOf(res.text) : undefined;
+    const why =
+      res.status === 0
+        ? "it cannot be reached"
+        : res.status !== 200
+          ? `HTTP ${res.status}`
+          : record === undefined
+            ? "its answer is not a setup record"
+            : "";
+    if (!why) {
+      if (record) st.record = record;
+      return { status: 200, record, accepted: true, why };
     }
-    return { ...res, accepted: res.status === 200 };
+    if (undo) {
+      if (res.status === 0) st.unreachable = true;
+      missed(why);
+      return { status: res.status, record: null, accepted: true, why };
+    }
+    return { status: res.status, record: null, accepted: false, why };
   }
 
-  const refused = (res) =>
-    res.status === 0
-      ? "libreboox did not answer, so the run stopped before changing anything more."
-      : `libreboox refused the report (HTTP ${res.status}), so the run stopped before changing anything more.`;
+  const refused = (why) => `libreboox did not take the report (${why}), so the run stopped before changing anything more.`;
 
   for (let i = 0; i < total; i += 1) {
     const step = list.steps[i];
@@ -226,29 +263,34 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
       r = await runStep(step, outputs);
     } catch (e) {
       if (e instanceof Stop) return done({ step: step.id, title: step.title, message: e.message, lines: tail(outputs) });
-      if (!st.finished) {
-        return done({
-          step: step.id,
-          title: step.title,
-          disconnected: true,
-          message: `The tablet disconnected. Plug the tablet in again and press ${again}.`,
-          lines: tail(outputs),
-        });
+      if (e instanceof AdbError) {
+        r = { ok: false, message: `${step.title}: ${e.message}` };
+      } else if (e instanceof Gone) {
+        if (!st.finished) {
+          return done({
+            step: step.id,
+            title: step.title,
+            disconnected: true,
+            message: `The tablet disconnected. Plug the tablet in again and press ${again}.`,
+            lines: tail(outputs),
+          });
+        }
+        r = { ok: true }; // after finish, the tablet going away is the restart
+      } else {
+        throw e;
       }
-      r = { ok: true }; // after finish, the connection dropping is the restart
     }
     if (r.skipped) {
       emit({ type: "skipped", id: step.id });
       continue;
     }
     if (!r.reported) {
-      const body = { ...(st.id ? { installationId: st.id } : {}), step: step.id, ok: r.ok };
-      const res = await post(body);
-      // A failed step stops below anyway; a passed one stops when libreboox did not take its report,
-      // except the restart, which has happened by then.
-      if (!res.accepted && r.ok && step.action.kind === "reboot") {
-        emit({ type: "warn", text: "libreboox did not take the report of the restart; the tablet restarts anyway." });
-      } else if (!res.accepted && r.ok) return done({ step: step.id, title: step.title, message: refused(res), lines: tail(outputs) });
+      const res = await post({ ...(st.id ? { installationId: st.id } : {}), step: step.id, ok: r.ok });
+      if (!res.accepted && r.ok) {
+        // The restart has happened by then: a lost report only leaves libreboox's list short.
+        if (step.action.kind === "reboot") emit({ type: "warn", text: "libreboox did not take the report of the restart; the tablet restarts anyway." });
+        else return done({ step: step.id, title: step.title, message: refused(res.why), lines: tail(outputs) });
+      }
     }
     if (!r.ok) {
       return done({
@@ -269,6 +311,7 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
   return done({ ok: true });
 
   async function waitForSignIn() {
+    if (st.unreachable) return false;
     const end = now() + SIGN_IN_FOR_MS;
     for (;;) {
       try {
@@ -287,7 +330,10 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     try {
       res = await promise;
     } catch (e) {
-      throw new Gone(String(e?.message ?? e));
+      if (BUGS.some((b) => e instanceof b)) throw e;
+      const text = String(e?.message ?? e);
+      if (adb.isGone?.()) throw new Gone(text);
+      throw new AdbError(text);
     }
     const stdout = stripCr(res?.stdout);
     const stderr = stripCr(res?.stderr);
@@ -298,17 +344,23 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     return stdout;
   }
 
-  async function currentRecord() {
-    if (st.record) return st.record;
-    if (st.id) {
-      try {
-        const text = await server.record(st.id);
-        if (text) return text;
-      } catch {
-        // none
+  /** libreboox's copy: text, or null (none, another status); a transport failure in Undo is remembered. */
+  async function serverRecord() {
+    if (!st.id || st.unreachable) return null;
+    try {
+      const text = await server.record(st.id);
+      return typeof text === "string" && text.startsWith('{"version":1,"installationId":"') ? text : null;
+    } catch {
+      if (undo) {
+        st.unreachable = true;
+        missed("it cannot be reached");
       }
+      return null;
     }
-    return undo ? st.tabletCopy : null;
+  }
+
+  async function currentRecord() {
+    return st.record ?? (await serverRecord()) ?? (undo ? st.tabletCopy : null);
   }
 
   async function runStep(step, outputs) {
@@ -316,21 +368,26 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     const call = (method, extras) => io(adb.call(method, extras), outputs);
     const a = step.action;
 
-    // 1. Record before acting: probes, report, then the record onto the tablet.
+    // The step list is data from libreboox; anything outside the known shapes stops the run.
+    if (!["shell", "install", "provider", "reboot", "restore"].includes(a.kind)) throw new Stop(`The step list has an unknown kind of step: ${a.kind}.`);
+    if (a.kind === "install" && !APPS.includes(a.app)) throw new Stop("The step list names an unknown app.");
+    if (a.kind === "provider" && !METHOD.test(a.method ?? "")) throw new Stop("The step list names a strange provider method.");
+    if (!["none", "line", "contains"].includes(step.check.expect)) throw new Stop(`The step list has an unknown check: ${step.check.expect}.`);
+
+    // 1. Record before acting: probes, report, then this answer's record onto the tablet.
     if (step.record.length) {
+      if (!st.id) throw new Stop(`Step "${step.id}" records before values, but the companion's installation id is unknown.`);
       const before = {};
       for (const rec of step.record) before[rec.key] = (await sh(rec.probe)).replace(/\n+$/, "");
-      const res = await post({ ...(st.id ? { installationId: st.id } : {}), step: step.id, before });
-      if (res.status === 0 && !undo) throw new Stop(refused(res));
-      if (!res.accepted) {
-        return {
-          ok: false,
-          message: `libreboox refused the values the tablet reported (HTTP ${res.status}). Nothing was changed.`,
-          say: null,
-        };
+      const res = await post({ installationId: st.id, step: step.id, before });
+      if (res.status === 0 && !undo) {
+        throw new Stop("libreboox cannot be reached, so the step's before values could not be recorded. Nothing was changed.");
       }
-      if (!st.record) return { ok: false, message: "libreboox returned no setup record. Nothing was changed." };
-      const put = await call("record-put", [{ key: "record", type: "s", value: st.record }]);
+      if (res.status !== 200) {
+        return { ok: false, message: `libreboox refused the values the tablet reported (${res.why}). Nothing was changed.` };
+      }
+      if (!res.record) return { ok: false, message: "libreboox kept no record of the before values. Nothing was changed." };
+      const put = await call("record-put", [{ key: "record", type: "s", value: res.record }]);
       if (!put.includes("ok=true")) return { ok: false, message: "The tablet did not keep the setup record. Nothing was changed." };
     }
 
@@ -343,6 +400,7 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
       case "install": {
         let bytes;
         try {
+          if (st.unreachable) throw new Error("libreboox cannot be reached");
           bytes = await server.apk(a.app);
         } catch (e) {
           return { ok: false, message: `libreboox did not hand out the ${a.app} APK: ${e?.message ?? e}` };
@@ -356,6 +414,7 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
           let value = e.value;
           if (value === ENROLL_CODE) {
             try {
+              if (st.unreachable) throw new Error("unreachable");
               value = await server.enrollCode();
             } catch {
               return { ok: false, message: "libreboox did not hand out an enrollment code." };
@@ -376,13 +435,11 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
         try {
           out = await sh(a.cmd);
         } catch (e) {
-          if (!(e instanceof Gone)) throw e;
+          if (!(e instanceof Gone)) throw e; // only a real disconnect is the restart
         }
         break;
-      case "restore":
-        return restore(step, outputs, sh, call);
       default:
-        return { ok: false, message: `Unknown action ${a.kind}.` };
+        return restore(step, outputs, sh, call);
     }
 
     // 3.–5. Done early, check, wait.
@@ -411,36 +468,36 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     if (step.capture !== "") {
       const v = capture(out, step.capture);
       if (!v) return { ok: false, message: `The tablet did not say its ${step.capture}.` };
-      if (step.capture === "installationId") st.id = v;
+      if (step.capture === "installationId") {
+        if (!UUID.test(v)) return { ok: false, message: "The companion's installation id is not a UUID." };
+        st.id = v;
+      }
     }
     return { ok: true };
   }
 
   async function restore(step, outputs, sh, call) {
+    if (!st.id) return { ok: false, message: "The companion's installation id is unknown." };
     // 1. Both copies.
-    let server_ = null;
-    let text = null;
-    try {
-      text = await server.record(st.id);
-    } catch {
-      text = null;
-    }
+    let fromServer = null;
+    const text = await serverRecord();
     if (text) {
       try {
-        server_ = JSON.parse(text);
+        fromServer = JSON.parse(text);
       } catch {
-        server_ = null;
+        fromServer = null;
       }
     }
-    if (!server_) emit({ type: "warn", text: "libreboox has no copy of this tablet's setup record (or did not answer)." });
+    if (!fromServer) emit({ type: "warn", text: "libreboox has no copy of this tablet's setup record (or did not answer)." });
     let tablet = null;
     const got = await call("record-get", []);
     if (got.includes("ok=true")) {
       const m = /record=([^,}]*)/.exec(got);
-      const parsed = parseTabletCopy(decodeBase64Url(m ? m[1] : ""), st.id);
+      const decoded = decodeBase64Url(m ? m[1] : "");
+      const parsed = parseTabletCopy(decoded, st.id);
       if (parsed.record) {
         tablet = parsed.record;
-        st.tabletCopy = decodeBase64Url(m[1]);
+        st.tabletCopy = decoded;
       } else {
         emit({ type: "warn", text: `The tablet's copy of the setup record is ignored: ${parsed.error}. Using libreboox's.` });
       }
@@ -449,7 +506,7 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     }
 
     // 2.–4. The plan, all checked first.
-    const plan = restorePlan(server_, tablet);
+    const plan = restorePlan(fromServer, tablet);
     if (plan.refused === "nothing") {
       return { ok: false, message: "Nothing to undo: neither libreboox nor the tablet has a setup record for this tablet." };
     }
@@ -464,10 +521,9 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
       if (!linesOf(o).includes(OK)) failed.push(e.key);
     }
 
-    // 6. The report.
+    // 6. The report (Undo: a failed one only warns), then the step's own result and reason.
     const ok = failed.length === 0;
-    const res = await post({ installationId: st.id, step: step.id, ok, failed });
-    if (!res.accepted) throw new Stop(refused(res));
+    await post({ installationId: st.id, step: step.id, ok, failed });
     if (!ok) return { ok: false, reported: true, message: `Undo could not restore: ${failed.join(", ")}.` };
     return { ok: true, reported: true };
   }
