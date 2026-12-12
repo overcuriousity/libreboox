@@ -175,7 +175,10 @@
       "wait": {
         "cmd": "content call --uri content://dev.overcuriousity.libreboox.companion.provision --method status",
         "until": "state=connected",
-        "fail": "state=failed",
+        "fail": [
+          "state=failed",
+          "state=idle"
+        ],
         "timeoutSecs": 60
       },
       "capture": "",
@@ -196,6 +199,10 @@
         {
           "contains": "reason=busy",
           "say": "The companion is busy with another operation. Wait a minute, then start again."
+        },
+        {
+          "contains": "state=idle",
+          "say": "The companion stopped before it connected; run the command again for a fresh code."
         },
         {
           "contains": "failed:error_uninstall_powersync",

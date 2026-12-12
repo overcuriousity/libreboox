@@ -473,7 +473,7 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
   }
 }
 
-/** `wait.fail`: one text, or (a later list format) several; any of them fails the wait. */
+/** `wait.fail`: a list of texts (a single string is taken too); any of them fails the wait. */
 function failValues(w) {
   return (Array.isArray(w.fail) ? w.fail : [w.fail]).filter((f) => typeof f === "string" && f !== "");
 }

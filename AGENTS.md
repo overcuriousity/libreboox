@@ -33,6 +33,7 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `scripts/third-party-licenses.sh`: writes THIRD-PARTY-LICENSES (crates plus oc-kit's embedded font, icon and htmx licences); `sh scripts/third-party-licenses.sh > THIRD-PARTY-LICENSES` regenerates it.
 - `scripts/check-deploy.sh`: checks the deploy files (no argument) or a running server (`https://host`).
 - `crates/libreboox/assets/libreboox-setup.sh`: the command-line USB runner (POSIX sh, curl, Google's adb), served at `/setup/libreboox-setup.sh`; it follows the runner contract in `src/setup/steps.rs` and `src/setup/record.rs` and carries copies of `TABLET_PATTERN`, the undo templates, `quote_extra` and the Undo step list (a test keeps them equal). `tests/setup_script.rs` runs it against the real server with `tests/fixtures/fake-adb.sh` (a tablet emulated in a directory); `scripts/test-setup-sh.sh` adds shellcheck. `LIBREBOOX_TEST_SH=<sh>` runs the script with another shell (checked: bash + gawk, busybox sh + awk). **Open release check:** run the script's tests on macOS (BSD `grep -E` with `{n,m}` intervals over the long `TABLET_PATTERN`, BSD awk, `base64 -D`, `shasum`); not done yet.
+- `crates/libreboox/assets/setup-runner.mjs`, `setup.js`, `vendor/adb/`: the browser USB runner on `/setup`. `setup-runner.mjs` is the pure runner (same contract as the script; carries `TABLET_PATTERN` and the undo templates, tests keep them equal); `setup.js` is the WebUSB adapter and page states (without WebUSB the page shows the command-line route). `vendor/adb/adb.mjs` is Tango ADB (MIT) bundled by `scripts/vendor-adb.sh bundle` from pinned npm tarballs (`VENDORED.md`); `bundle.sh` keeps the tarballs in the source archive. Tests: `node --test` (`crates/libreboox/tests/js/`, a fake tablet and libreboox) on fixtures that `tests/setup_runner.rs` keeps equal to the server's step lists (`LIBREBOOX_BLESS=1 cargo test -p libreboox --test setup_runner` rewrites them).
 - `docs/guide.md`: the deployment guide. `docs/research/`: findings the design rests on.
 
 ## Commands
@@ -42,6 +43,7 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `cargo deny check`
 - `oc-check .`
 - `sh scripts/test-setup-sh.sh` (shellcheck and the setup script's tests; needs `shellcheck`, `curl`)
+- `node --test` (the browser runner's tests, in the repository root)
 - `cargo run -- serve --config config.example.toml`
 
 ## Deviations

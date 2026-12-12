@@ -362,25 +362,19 @@ test("provision: a failure shows its hint; idle after started is a failure; a ti
   assert.equal(result.usbDebuggingOn, true);
   assert.deepEqual(reportsOf(w.server).slice(-1), ["provision:false"]);
 
-  // `idle` after `ok=started` is one of the wait's fail values (the server's list carries it).
-  const say = "The companion stopped before it connected; run the command again for a fresh code.";
-  const idleList = {
-    ...SETUP,
-    steps: SETUP.steps.map((s) =>
-      s.id === "provision"
-        ? { ...s, wait: { ...s.wait, fail: ["state=failed", "state=idle"] }, hints: [...s.hints, { contains: "state=idle", say }] }
-        : s,
-    ),
-  };
+  // `idle` after `ok=started` is one of the served wait's fail values, with its own hint.
+  const prov = SETUP.steps.find((s) => s.id === "provision");
+  assert.deepEqual(prov.wait.fail, ["state=failed", "state=idle"]);
+  const say = prov.hints.find((h) => h.contains === "state=idle").say;
   const w2 = world({ provisionOutcome: "idle" });
-  const r2 = await run(w2, idleList);
+  const r2 = await run(w2, SETUP);
   assert.equal(r2.result.ok, false);
   assert.equal(r2.result.step, "provision");
   assert.ok(w2.clock.t - 1_800_000_000_000 < 10_000, "fails at once, not after the timeout");
   assert.equal(r2.result.say, say);
   const r2b = await run(world({ provisionOutcome: "idle" }), {
-    ...idleList,
-    steps: idleList.steps.map((s) => (s.id === "provision" ? { ...s, wait: { ...s.wait, fail: "state=idle" } } : s)),
+    ...SETUP,
+    steps: SETUP.steps.map((s) => (s.id === "provision" ? { ...s, wait: { ...s.wait, fail: "state=idle" } } : s)),
   });
   assert.equal(r2b.result.say, say, "a single fail text works too");
 
