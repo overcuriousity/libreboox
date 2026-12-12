@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT package AS \"package!\", version_code AS \"version_code!\", version_name AS \"version_name!\",\n                      cert_sha256 AS \"cert_sha256!\", sha256 AS \"sha256!\", file AS \"file!\", uploaded_at AS \"uploaded_at!\"\n               FROM tablet_app WHERE kind = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "package!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_app",
+            "name": "package"
+          }
+        }
+      },
+      {
+        "name": "version_code!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_app",
+            "name": "version_code"
+          }
+        }
+      },
+      {
+        "name": "version_name!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_app",
+            "name": "version_name"
+          }
+        }
+      },
+      {
+        "name": "cert_sha256!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_app",
+            "name": "cert_sha256"
+          }
+        }
+      },
+      {
+        "name": "sha256!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_app",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "file!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_app",
+            "name": "file"
+          }
+        }
+      },
+      {
+        "name": "uploaded_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_app",
+            "name": "uploaded_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0c16a41a516598f474e6a1bc1c446662aefa561ee82116ccfe08eca351c2d5e5"
+}

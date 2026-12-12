@@ -1,3 +1,4 @@
+pub mod apk;
 pub mod app;
 pub mod boox;
 pub mod companion;
@@ -7,5 +8,6 @@ pub mod error;
 pub mod gateway;
 pub mod settings;
 pub mod store;
+pub mod tablet_apps;
 pub mod web;
 pub mod webdav;

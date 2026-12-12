@@ -1,4 +1,5 @@
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use axum::Router;
 use axum::extract::{FromRef, State};
@@ -32,6 +33,11 @@ pub const FOOTER: &str = concat!(
     "</small></footer>"
 );
 
+/// The body limit of the APK upload route (manifest SEC-12); every other route keeps the kit's 1 MiB.
+pub const APK_UPLOAD_LIMIT: usize = 256 * 1024 * 1024;
+/// How long an APK upload may take.
+const APK_UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: Arc<Config>,
@@ -43,6 +49,8 @@ pub struct AppState {
     pub accounts: crate::web::Accounts,
     /// The Template Hub's index: local MD5s and the Nextcloud cache (memory plus `templates-cache/`).
     pub template_cache: crate::boox::template_source::TemplateCache,
+    /// The APKs the USB setup installs (Integrations → Tablet apps).
+    pub tablet_apps: crate::tablet_apps::TabletApps,
 }
 
 impl AppState {
@@ -73,7 +81,8 @@ impl AppState {
         }
         let accounts = crate::web::Accounts::default();
         let template_cache = crate::boox::template_source::TemplateCache::default();
-        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache })
+        let tablet_apps = crate::tablet_apps::TabletApps::open(store.pool().clone(), &cfg.data_dir).await?;
+        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache, tablet_apps })
     }
 }
 
@@ -110,7 +119,10 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
         .layer(sessions);
     let unknown = Router::new().fallback(unknown).with_state(st.clone());
     let ui = owner.merge(asset_router()).merge(assets().1.clone()).merge(unknown);
-    let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, Limits::default());
+    // The one place that sets per-route limits.
+    let upload = Limits { body_bytes: APK_UPLOAD_LIMIT, timeout: APK_UPLOAD_TIMEOUT, ..Limits::default() };
+    let limits = Limits { overrides: vec![(crate::web::APK_UPLOAD_PREFIX, upload)], ..Limits::default() };
+    let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, limits);
     // Every owner route is merged above: a route merged after this layer would bypass the dispatch.
     Ok(ui.layer(from_fn_with_state(Boox::new(st, dep), boox::dispatch)))
 }

@@ -1,0 +1,25 @@
+<div id="tablet-apps" class="oc-columns oc-stack">
+  <div class="oc-page-head"><h1 class="oc-text-page">Tablet apps</h1></div>
+  <p class="oc-secondary">The USB setup installs these on the tablet.</p>
+  {%- if let Some(n) = notice %}{{ n }}{% endif %}
+  <div class="oc-table-wrap">
+  <table class="oc-table">
+  <thead><tr><th scope="col">App</th><th scope="col">Version</th><th scope="col">SHA-256</th><th scope="col">Certificate SHA-256</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
+  <tbody>
+  {%- for r in rows %}
+  <tr>
+  <td>{{ r.label }}</td>
+  {%- if let Some(s) = r.stored %}
+  <td>{{ s.version }} <span class="oc-secondary">{{ s.uploaded }}</span></td>
+  <td class="oc-mono">{{ s.sha256 }}</td>
+  <td class="oc-mono">{{ s.cert }}</td>
+  {%- else %}
+  <td colspan="3" class="oc-secondary">Not uploaded</td>
+  {%- endif %}
+  <td class="oc-col-actions"><form class="oc-row" method="post" action="/integrations/apps/upload/{{ r.kind }}" enctype="multipart/form-data"><input class="oc-input" type="file" name="apk" accept=".apk,application/vnd.android.package-archive" required aria-label="{{ r.label }} APK"><button type="submit" class="oc-btn">{% if r.stored.is_some() %}Replace{% else %}Upload{% endif %}</button>{% if r.stored.is_some() %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/apps/{{ r.kind }}/remove" hx-target="#tablet-apps" hx-swap="outerHTML">Remove</button>{% endif %}</form></td>
+  </tr>
+  {%- endfor %}
+  </tbody>
+  </table>
+  </div>
+</div>

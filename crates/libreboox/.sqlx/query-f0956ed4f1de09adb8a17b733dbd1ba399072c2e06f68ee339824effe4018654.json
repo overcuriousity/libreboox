@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tablet_app (kind, file, package, version_code, version_name, cert_sha256, sha256, uploaded_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "f0956ed4f1de09adb8a17b733dbd1ba399072c2e06f68ee339824effe4018654"
+}

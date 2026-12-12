@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tablet_app (kind, file, package, version_code, version_name, cert_sha256, sha256, uploaded_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?)\n             ON CONFLICT (kind) DO UPDATE SET file = excluded.file, package = excluded.package,\n               version_code = excluded.version_code, version_name = excluded.version_name,\n               cert_sha256 = excluded.cert_sha256, sha256 = excluded.sha256, uploaded_at = excluded.uploaded_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "0daf4112ca80428e4384d197cb7fd9409a62dbdae4d7a35f93039cc1884d04c2"
+}
