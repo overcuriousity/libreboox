@@ -788,6 +788,10 @@ async fn setup_page_shows_code_command_and_runner_slot() {
     assert!(frag.contains("href=\"/setup/libreboox-setup.sh\""), "{frag}");
     assert!(frag.contains("30 minutes"));
     assert!(frag.contains("LIBREBOOX_SETUP_CODE="), "the env-var alternative: {frag}");
+    // The env form (code out of the process list) comes first, the argv form second.
+    let env_at = frag.find("LIBREBOOX_SETUP_CODE=").unwrap();
+    let argv_at = frag.find(&format!(">sh libreboox-setup.sh {ORIGIN} ")).expect("the argv form");
+    assert!(env_at < argv_at, "{frag}");
     assert!(!frag.contains(&code), "each press makes a new code");
     // The code is not in the page itself (only in the answer to the press).
     assert!(!h.page("/setup").await.contains(&code));
