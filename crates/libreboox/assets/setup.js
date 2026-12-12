@@ -318,10 +318,13 @@ function server() {
       }
     },
     async record(id) {
-      // Rejects when libreboox cannot be reached; null for 404 and any other answer.
+      // Rejects when libreboox cannot be reached, and with `status` for an answer other than 200
+      // or 404; null for 404 (no record).
       const res = await get(`record/${encodeURIComponent(id)}`);
       const text = await res.text();
-      return res.status === 200 ? text : null;
+      if (res.status === 404) return null;
+      if (res.status !== 200) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+      return text;
     },
     async enrollCode() {
       const res = await fetch(`${API}enroll-code`, {

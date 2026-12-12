@@ -513,6 +513,40 @@ test("a tablet copy in the pattern but outside a key's grammar fails Restore nam
   assert.deepEqual(reportsOf(w.server).slice(-1), ["restore:false"]);
 });
 
+test("setup and update stop before any change when the tablet holds a record libreboox lacks", async () => {
+  for (const list of [SETUP, UPDATE]) {
+    const w = world();
+    await setUp(w);
+    const copy = w.tablet.record;
+    w.server.records.clear(); // libreboox lost its record; the tablet keeps its copy
+    w.tablet.pkgs.set("com.onyx.igetshop", "0");
+    const { result } = await run(w, list);
+    assert.equal(result.ok, false, list.mode);
+    assert.equal(result.step, "record-guard");
+    assert.equal(result.message, "This tablet holds a setup record libreboox doesn't have. Run Undo first, then set up again.");
+    assert.equal(result.usbDebuggingOn, true);
+    assert.ok(!w.tablet.log.some((c) => c.includes("pm grant") || c.includes("record-put") || c.includes("disable-user")), list.mode);
+    assert.equal(w.tablet.record, copy, "the tablet's copy is untouched");
+    assert.equal(w.tablet.pkg("com.onyx.igetshop"), "0");
+    assert.deepEqual(reportsOf(w.server).slice(-1), ["record-guard:false"]);
+  }
+  // Another answer than 200 or 404 stops too, saying so; a cleared copy or none never asks.
+  const w = world();
+  await setUp(w);
+  w.server.recordStatus = 500;
+  const { result } = await run(w, SETUP);
+  assert.equal(result.step, "record-guard");
+  assert.match(result.message, /HTTP 500/);
+  const w2 = world();
+  await setUp(w2);
+  const cleared = JSON.parse(w2.tablet.record);
+  cleared.entries = [];
+  w2.tablet.record = w2.server.canonical(cleared);
+  w2.server.records.clear();
+  w2.server.recordStatus = 500;
+  assert.equal((await run(w2, SETUP)).result.ok, true, "a copy without entries passes without asking");
+});
+
 test("nothing to undo: no record anywhere fails before anything changes", async () => {
   const w = world();
   w.tablet.pkgs.set(COMPANION, "1");

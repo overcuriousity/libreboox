@@ -586,6 +586,44 @@ async fn undo_without_a_setup_code_uses_only_the_tablets_copy_and_asks_libreboox
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn setup_stops_before_any_change_when_libreboox_lacks_the_tablets_record() {
+    let e = env(false).await;
+    assert!(e.setup().await.status.success());
+    let copy = e.tablet_copy();
+    assert!(copy.contains(r#""entries":[{"#), "{copy}");
+    // libreboox lost its record (a restored backup, a new server); the tablet still has its copy.
+    sqlx::query("DELETE FROM setup_record").execute(e.store.pool()).await.unwrap();
+    for mode in ["setup", "update"] {
+        e.replug();
+        write(&e.tablet.join("pkg/com.onyx.igetshop"), "0\n");
+        let o = e.run(&[&e.url, &e.code, mode], &[]).await;
+        let text = out(&o);
+        assert!(!o.status.success(), "{mode}: {text}");
+        assert!(
+            text.contains(
+                "This tablet holds a setup record libreboox doesn't have. Run Undo first, then set up again."
+            ),
+            "{mode}: {text}"
+        );
+        assert!(text.contains("USB debugging is still on"), "{mode}: {text}");
+        // Nothing after the guard ran: no grant, no record-put, no disable; the copy is untouched.
+        let log = e.log();
+        assert!(!log.contains("pm grant") && !log.contains("record-put") && !log.contains("disable-user"), "{log}");
+        assert_eq!(e.tablet_copy(), copy, "{mode}");
+        assert_eq!(e.state("pkg/com.onyx.igetshop"), "0");
+        assert!(e.record().await.is_none(), "{mode}: the failed guard's report starts no record");
+    }
+
+    // A copy without entries (after an Undo) or no copy at all does not stop setup.
+    let mut cleared = record::parse_tablet_copy(&copy, INSTALL).unwrap();
+    cleared.entries.clear();
+    write(&e.tablet.join("record"), &record::canonical(&cleared));
+    e.replug();
+    let o = e.setup().await;
+    assert!(o.status.success(), "{}", out(&o));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_with_no_record_anywhere_changes_nothing() {
     let e = env(false).await;
     write(&e.tablet.join(format!("pkg/{COMPANION}")), "1\n");

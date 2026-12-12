@@ -52,6 +52,14 @@
 //!         from the record) in that order, continuing past a failed one (no `LBX_OK` line).
 //!      6. Report `{installationId, step: "restore", ok, failed: [keys whose undo failed]}`; ok only
 //!         when every undo printed `LBX_OK` (libreboox then clears the entries).
+//!    - `guard` (Setup and Update, right after `whoami`): read the tablet's copy (provider
+//!      `record-get`, accepted exactly as in `restore` 1.). If it is accepted and has at least one
+//!      entry, `GET /api/v1/setup/record/<installationId>`: 200 passes; 404 fails with "This tablet
+//!      holds a setup record libreboox doesn't have. Run Undo first, then set up again."; no answer
+//!      or another status fails too. No accepted copy, or one without entries: the step passes
+//!      without asking libreboox. Nothing changes on the tablet either way, and a failed guard stops
+//!      the run before any change (Setup would otherwise overwrite the only record of the before
+//!      values with a new one).
 //!    - `provider` with [`RECORD`] when there is no record at all (no report answer carried one and
 //!      `GET record` is 404/unreachable, and in Undo no valid tablet copy): skip the step
 //!      (`save-record`), say so, continue.
@@ -86,8 +94,8 @@
 //! |---|---|
 //! | 1 | `id` |
 //! | 2 | `title` |
-//! | 3 | action kind: `shell` `install` `provider` `reboot` `restore` |
-//! | 4 | action arg: shell → cmd; install → app (`companion`/`rethinkdns`); provider → method; reboot → `wait`/`nowait`; restore → empty |
+//! | 3 | action kind: `shell` `install` `provider` `reboot` `restore` `guard` |
+//! | 4 | action arg: shell → cmd; install → app (`companion`/`rethinkdns`); provider → method; reboot → `wait`/`nowait`; restore, guard → empty |
 //! | 5 | action arg2: install → cmd; reboot → cmd; else empty |
 //! | 6 | `doneIf` |
 //! | 7 | check cmd |
@@ -189,6 +197,9 @@ pub enum Action {
         cmd: String,
     },
     Restore,
+    /// Stops Setup and Update when the tablet holds a record libreboox does not (see the module
+    /// documentation).
+    Guard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -604,9 +615,14 @@ fn restore() -> Step {
     step("restore", "Restore what setup changed", Action::Restore, no_check())
 }
 
-/// The steps of `mode` (spec §6.3). Setup: 1 check, 2 install and unfreeze, whoami, 3 grant,
-/// 4 provision, 5 disable, 6 RethinkDNS (only with its APK), the tablet's record copy, 7 finish and
-/// restart. Update: 1, 2, whoami, 3, 7. Undo: whoami, restore from the record, its copy, 7.
+fn record_guard() -> Step {
+    step("record-guard", "Make sure libreboox has the tablet's setup record", Action::Guard, no_check())
+}
+
+/// The steps of `mode` (spec §6.3). Setup: 1 check, 2 install and unfreeze, whoami, the record
+/// guard, 3 grant, 4 provision, 5 disable, 6 RethinkDNS (only with its APK), the tablet's record
+/// copy, 7 finish and restart. Update: 1, 2, whoami, guard, 3, 7. Undo: whoami, restore from the
+/// record, its copy, 7.
 /// `finish` is always the last provider call: any other provider call cancels it (U3).
 pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
     let mut steps = Vec::new();
@@ -617,6 +633,7 @@ pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
                 install(AppKind::Companion),
                 enable(AppKind::Companion),
                 whoami(),
+                record_guard(),
                 grant(),
                 provision(&ctx.public_url),
             ]);
@@ -637,6 +654,7 @@ pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
             install(AppKind::Companion),
             enable(AppKind::Companion),
             whoami(),
+            record_guard(),
             grant(),
             finish(),
             reboot(false),
@@ -665,7 +683,7 @@ pub fn commands(s: &Step) -> Vec<&str> {
     let mut v: Vec<&str> = Vec::new();
     match &s.action {
         Action::Shell { cmd } | Action::Install { cmd, .. } | Action::Reboot { cmd, .. } => v.push(cmd),
-        Action::Provider { .. } | Action::Restore => {}
+        Action::Provider { .. } | Action::Restore | Action::Guard => {}
     }
     v.push(&s.check.cmd);
     if let Some(w) = &s.wait {
@@ -722,6 +740,7 @@ fn fields(s: &Step) -> Vec<String> {
         Action::Provider { method, .. } => ("provider", method.clone(), String::new()),
         Action::Reboot { wait, cmd } => ("reboot", if *wait { "wait" } else { "nowait" }.to_owned(), cmd.clone()),
         Action::Restore => ("restore", String::new(), String::new()),
+        Action::Guard => ("guard", String::new(), String::new()),
     };
     let w =
         s.wait.clone().unwrap_or(Wait { cmd: String::new(), until: String::new(), fail: Vec::new(), timeout_secs: 0 });
@@ -844,6 +863,11 @@ fn decode_step(line: &str) -> Result<Step, String> {
             empty(&arg)?;
             empty(&arg2)?;
             Action::Restore
+        }
+        "guard" => {
+            empty(&arg)?;
+            empty(&arg2)?;
+            Action::Guard
         }
         _ => return Err(format!("unknown action {kind}")),
     };

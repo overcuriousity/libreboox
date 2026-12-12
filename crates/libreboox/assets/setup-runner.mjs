@@ -9,7 +9,8 @@
 //   adb.isGone()                   -> bool                         after a rejection: was it the tablet going away?
 //                                                                  (else the step fails with the error's text)
 //   server.report(body)            -> {status, text}               status 0: libreboox unreachable (transport)
-//   server.record(id)              -> text or null                 null: 404 or another status; rejects when unreachable
+//   server.record(id)              -> text or null                 null: 404; rejects when unreachable, or with an
+//                                                                  Error carrying `status` for any other answer
 //   server.enrollCode()            -> code                         rejects on failure
 //   server.apk(app)                -> Uint8Array                   rejects on failure (incl. a SHA-256 mismatch)
 //   server.signedIn(id)            -> bool                         rejects when unreachable
@@ -25,6 +26,8 @@ const ENROLL_CODE = "{enroll-code}";
 const RECORD = "{record}";
 const SIGN_IN_EVERY_MS = 5_000;
 const SIGN_IN_FOR_MS = 300_000;
+/** The record guard's refusal (steps.rs, action `guard`). */
+export const ORPHAN_RECORD = "This tablet holds a setup record libreboox doesn't have. Run Undo first, then set up again.";
 
 /** `record::TABLET_PATTERN`, verbatim (a server test keeps the two equal). */
 export const TABLET_PATTERN = String.raw`\{"version":1,"installationId":"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}","companion":(null|"[A-Za-z0-9._+() -]{0,100}"),"createdAt":[0-9]{1,15},"updatedAt":[0-9]{1,15},"entries":\[(\{"key":"(pkg:[A-Za-z0-9._]{1,200}|setting:(system|secure|global):[A-Za-z0-9._]{1,200}|appop:[A-Za-z0-9._]{1,200}:[A-Za-z0-9._]{1,200})","before":"[A-Za-z0-9._@+/:=-]{0,201}"\}(,\{"key":"(pkg:[A-Za-z0-9._]{1,200}|setting:(system|secure|global):[A-Za-z0-9._]{1,200}|appop:[A-Za-z0-9._]{1,200}:[A-Za-z0-9._]{1,200})","before":"[A-Za-z0-9._@+/:=-]{0,201}"\})*)?\],"steps":\[(\{"id":"[a-z0-9.-]{1,100}","ok":(true|false),"at":[0-9]{1,15}\}(,\{"id":"[a-z0-9.-]{1,100}","ok":(true|false),"at":[0-9]{1,15}\})*)?\]\}`;
@@ -350,8 +353,8 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     try {
       const text = await server.record(st.id);
       return typeof text === "string" && text.startsWith('{"version":1,"installationId":"') ? text : null;
-    } catch {
-      if (undo) {
+    } catch (e) {
+      if (undo && !e?.status) {
         st.unreachable = true;
         missed("it cannot be reached");
       }
@@ -369,7 +372,7 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     const a = step.action;
 
     // The step list is data from libreboox; anything outside the known shapes stops the run.
-    if (!["shell", "install", "provider", "reboot", "restore"].includes(a.kind)) throw new Stop(`The step list has an unknown kind of step: ${a.kind}.`);
+    if (!["shell", "install", "provider", "reboot", "restore", "guard"].includes(a.kind)) throw new Stop(`The step list has an unknown kind of step: ${a.kind}.`);
     if (a.kind === "install" && !APPS.includes(a.app)) throw new Stop("The step list names an unknown app.");
     if (a.kind === "provider" && !METHOD.test(a.method ?? "")) throw new Stop("The step list names a strange provider method.");
     if (!["none", "line", "contains"].includes(step.check.expect)) throw new Stop(`The step list has an unknown check: ${step.check.expect}.`);
@@ -438,6 +441,8 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
           if (!(e instanceof Gone)) throw e; // only a real disconnect is the restart
         }
         break;
+      case "guard":
+        return guard(call);
       default:
         return restore(step, outputs, sh, call);
     }
@@ -476,6 +481,33 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
     return { ok: true };
   }
 
+  /** The tablet's accepted copy (as in Restore 1.), or null; says why a copy is ignored when `warn`. */
+  async function tabletCopy(call, warn) {
+    const got = await call("record-get", []);
+    if (!got.includes("ok=true")) return { record: null, none: true };
+    const m = /record=([^,}]*)/.exec(got);
+    const decoded = decodeBase64Url(m ? m[1] : "");
+    const parsed = parseTabletCopy(decoded, st.id);
+    if (parsed.record) return { record: parsed.record, text: decoded };
+    if (warn) emit({ type: "warn", text: `The tablet's copy of the setup record is ignored: ${parsed.error}. Using libreboox's.` });
+    return { record: null };
+  }
+
+  /** Setup and Update: a tablet copy with entries that libreboox does not have stops the run. */
+  async function guard(call) {
+    if (!st.id) return { ok: false, message: "The companion's installation id is unknown." };
+    const copy = await tabletCopy(call, false);
+    if (!copy.record || copy.record.entries.length === 0) return { ok: true };
+    let text;
+    try {
+      text = await server.record(st.id);
+    } catch (e) {
+      const why = e?.status ? `HTTP ${e.status}` : "it cannot be reached";
+      return { ok: false, message: `libreboox did not hand out its setup record (${why}), so the tablet's copy could not be compared. Nothing was changed.` };
+    }
+    return text === null ? { ok: false, message: ORPHAN_RECORD } : { ok: true };
+  }
+
   async function restore(step, outputs, sh, call) {
     if (!st.id) return { ok: false, message: "The companion's installation id is unknown." };
     // 1. Both copies.
@@ -489,21 +521,10 @@ export async function runSteps(list, adb, server, onProgress = () => {}, opts = 
       }
     }
     if (!fromServer) emit({ type: "warn", text: "libreboox has no copy of this tablet's setup record (or did not answer)." });
-    let tablet = null;
-    const got = await call("record-get", []);
-    if (got.includes("ok=true")) {
-      const m = /record=([^,}]*)/.exec(got);
-      const decoded = decodeBase64Url(m ? m[1] : "");
-      const parsed = parseTabletCopy(decoded, st.id);
-      if (parsed.record) {
-        tablet = parsed.record;
-        st.tabletCopy = decoded;
-      } else {
-        emit({ type: "warn", text: `The tablet's copy of the setup record is ignored: ${parsed.error}. Using libreboox's.` });
-      }
-    } else {
-      emit({ type: "warn", text: "The tablet has no copy of the setup record." });
-    }
+    const copy = await tabletCopy(call, true);
+    const tablet = copy.record;
+    if (tablet) st.tabletCopy = copy.text;
+    else if (copy.none) emit({ type: "warn", text: "The tablet has no copy of the setup record." });
 
     // 2.–4. The plan, all checked first.
     const plan = restorePlan(fromServer, tablet);

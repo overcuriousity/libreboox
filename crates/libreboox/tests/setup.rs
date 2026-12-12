@@ -196,21 +196,30 @@ async fn steps_per_mode_match_the_spec() {
     let setup = h.steps("setup", Auth::Code(&code)).await;
     assert_eq!(setup.version, 1);
     assert_eq!(setup.mode, Mode::Setup);
-    let mut want: Vec<&str> = vec!["check", "install-companion", "enable-companion", "whoami", "grant", "provision"];
+    let mut want: Vec<&str> =
+        vec!["check", "install-companion", "enable-companion", "whoami", "record-guard", "grant", "provision"];
     want.extend(DISABLE);
     want.extend(["save-record", "finish", "reboot"]);
     assert_eq!(ids(&setup), want);
     // Without the RethinkDNS APK, no RethinkDNS step; with it, the five before the record is saved.
     h.store_rethinkdns().await;
     let setup = h.steps("setup", Auth::Code(&code)).await;
-    let mut want: Vec<&str> = vec!["check", "install-companion", "enable-companion", "whoami", "grant", "provision"];
+    let mut want: Vec<&str> =
+        vec!["check", "install-companion", "enable-companion", "whoami", "record-guard", "grant", "provision"];
     want.extend(DISABLE);
     want.extend(RETHINK);
     want.extend(["save-record", "finish", "reboot"]);
     assert_eq!(ids(&setup), want);
 
     let update = h.steps("update", Auth::Cookie).await;
-    assert_eq!(ids(&update), ["check", "install-companion", "enable-companion", "whoami", "grant", "finish", "reboot"]);
+    assert_eq!(
+        ids(&update),
+        ["check", "install-companion", "enable-companion", "whoami", "record-guard", "grant", "finish", "reboot"]
+    );
+    // The guard: no command of its own (the runner reads the tablet's copy and libreboox's).
+    let guard = setup.steps.iter().find(|s| s.id == "record-guard").unwrap();
+    assert!(matches!(guard.action, Action::Guard));
+    assert!(steps::commands(guard).is_empty());
     let undo = h.steps("undo", Auth::Cookie).await;
     assert_eq!(ids(&undo), ["whoami", "restore", "save-record", "finish", "reboot"]);
 
@@ -230,10 +239,10 @@ async fn steps_per_mode_match_the_spec() {
     assert!(matches!(update.steps.last().unwrap().action, Action::Reboot { wait: false, .. }));
     assert!(matches!(undo.steps.last().unwrap().action, Action::Reboot { wait: false, .. }));
 
-    // Every step checks something, except the reboot (the dropped connection is its result) and
-    // restore (each record entry checks itself).
+    // Every step checks something, except the reboot (the dropped connection is its result),
+    // restore (each record entry checks itself) and the record guard (the runner decides).
     for s in setup.steps.iter().chain(&update.steps).chain(&undo.steps) {
-        let free = matches!(s.action, Action::Reboot { .. } | Action::Restore);
+        let free = matches!(s.action, Action::Reboot { .. } | Action::Restore | Action::Guard);
         assert_eq!(s.check.expect == Expect::None, free, "{}", s.id);
     }
     // `pm` always names user 0; provision carries libreboox's URL and a placeholder for the code.

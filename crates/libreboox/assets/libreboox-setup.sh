@@ -540,6 +540,32 @@ restore() {
     fi
 }
 
+# Action `guard` (Setup, Update): stop before any change when the tablet holds a record with
+# entries that libreboox does not have. Sets GUARD_WHY when the step fails.
+guard() {
+    GUARD_WHY=
+    [ -n "$INSTALL_ID" ] || {
+        GUARD_WHY="The companion's installation id is unknown."
+        return 0
+    }
+    dev "content call --uri content://$AUTHORITY --method record-get" "$T/rg"
+    rm -f "$T/tablet.json"
+    if ! tablet_copy "$T/rg" || [ -z "$(entries_of "$T/tablet.json")" ]; then
+        rm -f "$T/tablet.json"
+        return 0
+    fi
+    rm -f "$T/tablet.json"
+    if ! http GET "/api/v1/setup/record/$INSTALL_ID" "$T/srv.json"; then
+        GUARD_WHY="libreboox did not hand out its setup record (it cannot be reached), so the tablet's copy could not be compared. Nothing was changed."
+        return 0
+    fi
+    case $HTTP_CODE in
+    200) ;;
+    404) GUARD_WHY="This tablet holds a setup record libreboox doesn't have. Run Undo first, then set up again." ;;
+    *) GUARD_WHY="libreboox did not hand out its setup record (HTTP $HTTP_CODE), so the tablet's copy could not be compared. Nothing was changed." ;;
+    esac
+}
+
 # Action `reboot`: the connection dropping is success.
 reboot_tablet() {
     adb shell "$1" </dev/null >"$T/raw" 2>&1 || true
@@ -612,6 +638,10 @@ run_step() {
         restore
         why=$RESTORE_WHY
         ;;
+    guard)
+        guard
+        why=$GUARD_WHY
+        ;;
     *) fail_run "The step list has an unknown kind of step: $kind." ;;
     esac
 
@@ -620,6 +650,8 @@ run_step() {
     done_if=$(fld 6)
     if [ "$kind" = restore ]; then
         [ -n "$RESTORE_OK" ] || ok=
+    elif [ "$kind" = guard ]; then
+        [ -z "$GUARD_WHY" ] || ok=
     elif [ -n "$done_if" ] && grep -Fq -e "$done_if" "$T/act"; then
         say "  Already done."
     else

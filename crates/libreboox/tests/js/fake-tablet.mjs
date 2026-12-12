@@ -254,6 +254,7 @@ export class Server {
     this.companion = "0.1.0 (1)";
     this.calls = 0; // every request, to see that offline Undo stops asking
     this.answer = null; // (body, text) => text: rewrite a 200 answer
+    this.recordStatus = null; // a status other than 200/404 for GET record
   }
 
   canonical(r) {
@@ -308,9 +309,11 @@ export class Server {
     return { status: 200, record: this.canonical(r) };
   }
 
+  /** text (200), null (404); rejects when unreachable, or with `status` for another answer. */
   async record(id) {
     this.calls += 1;
     if (this.down) throw new Error("unreachable");
+    if (this.recordStatus) throw Object.assign(new Error(`HTTP ${this.recordStatus}`), { status: this.recordStatus });
     const r = this.records.get(id);
     return r ? this.canonical(r) : null;
   }

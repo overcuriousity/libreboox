@@ -125,6 +125,23 @@
       ]
     },
     {
+      "id": "record-guard",
+      "title": "Make sure libreboox has the tablet's setup record",
+      "action": {
+        "kind": "guard"
+      },
+      "doneIf": "",
+      "check": {
+        "cmd": "",
+        "expect": "none",
+        "value": ""
+      },
+      "wait": null,
+      "capture": "",
+      "record": [],
+      "hints": []
+    },
+    {
       "id": "grant",
       "title": "Grant the companion its permissions",
       "action": {
