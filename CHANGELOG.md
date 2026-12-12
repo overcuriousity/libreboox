@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Changed
 
+- Scope: notebook PDF export dropped; cloud library from WebDAV directories planned
 - Renamed from quire to libreboox: crate, binary, `/etc/libreboox/`, `/var/lib/libreboox`, unit and user, `LIBREBOOX__` environment prefix, `__Host-libreboox-session` cookie, `libreboox_` cluster ids. Nothing deployed, so the old names are accepted nowhere.
 - Apache-2.0 licence (`LICENSE`); the trademark disclaimer is in the README and in the web app's footer.
 
