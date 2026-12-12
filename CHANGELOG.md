@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.1] - 2026-12-13
+
+### Fixed
+
+- `install.sh` asks again until the public URL is a real https host name (placeholders and example hosts are refused, also when preset) and prints the owner's sign-in (user and first password) on the terminal at the end of a first install, with the command that replaces it.
+
 ## [2026.12.0] - 2026-12-12
 
 ### Changed

@@ -192,8 +192,41 @@ main() {
     say "  Config:   /etc/$app/config.toml"
     say "  Status:   systemctl status $app"
     say "  Logs:     journalctl -u $app -f"
-    say "  Owner:    the first start writes the owner's password to /var/lib/$app/initial-owner-password (sudo cat it; owner-password deletes it)"
+    show_owner
     say "Next: Sync Gateway and nginx, as $prefix/share/$app/guide.md describes."
+  }
+
+  # The first start writes the owner's password to a root-only file; show it once, here on the
+  # terminal (never in the journal). Changing it with `owner-password` deletes the file.
+  show_owner() {
+    pwfile="/var/lib/$app/initial-owner-password"
+    n=0
+    while [ ! -s "$pwfile" ] && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
+    if [ -s "$pwfile" ]; then
+      say ""
+      say "Sign in at $cc_url"
+      say "  User:     owner"
+      say "  Password: $(cat "$pwfile")"
+      say "  After signing in, add a passkey under Account, then replace this password (that deletes $pwfile):"
+      say "    sudo systemd-run --pty --wait -p DynamicUser=yes -p User=$app -p StateDirectory=$app $bin owner-password --config /etc/$app/config.toml"
+    else
+      say "  Owner:    the password set earlier stays; for a new one:"
+      say "    sudo systemd-run --pty --wait -p DynamicUser=yes -p User=$app -p StateDirectory=$app $bin owner-password --config /etc/$app/config.toml"
+    fi
+  }
+
+  # A public URL must be https://host[:port][/path] with a real host name, not a placeholder.
+  valid_url() {
+    case "$1" in
+      https://*) ;;
+      *) return 1 ;;
+    esac
+    host=${1#https://}; host=${host%%/*}; host=${host%%:*}
+    case "$host" in
+      ''|*[!A-Za-z0-9.-]*|your-address*|your.server.name|*example.org|*example.com|*example.net) return 1 ;;
+      *.*) return 0 ;;
+      *) return 1 ;;
+    esac
   }
 
   first_install() {
@@ -205,10 +238,15 @@ main() {
       bind="" url="" # set by ask, through eval
       ask bind BIND "Listen address" 127.0.0.1:8080
       # libreboox needs an https public_url even on loopback: the tablet reaches it through nginx.
-      ask url PUBLIC_URL "Public URL the tablet and browser use, e.g. https://$app.example.org" ""
-      if [ -z "$url" ]; then
-        die "public_url is required; set ${envp}_PUBLIC_URL. Nothing was written."
-      fi
+      ask url PUBLIC_URL "Public URL the tablet and browser use (https://your.server.name)" ""
+      while ! valid_url "$url"; do
+        [ -n "$url" ] && say "Not a usable public URL: $url (https:// and the server's real host name)."
+        if [ -n "$(env_of PUBLIC_URL)" ] || ! interactive; then
+          die "public_url is required; set ${envp}_PUBLIC_URL=https://your.server.name. Nothing was written."
+        fi
+        printf '%s: ' "Public URL the tablet and browser use (https://your.server.name)" >/dev/tty
+        read -r url </dev/tty || die "No public URL given. Nothing was written."
+      done
       case "$bind$url$prefix" in *[\"\\]*) die "Quotes and backslashes are not allowed in bind, public_url or the prefix." ;; esac
       stage_config "$bind" "$url"
       ask_app
