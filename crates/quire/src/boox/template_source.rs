@@ -1,8 +1,11 @@
 //! Resolves the owner's template source into the Template Hub's index: name, size, MD5, version and
 //! the local file whose bytes that MD5 was computed over.
 //!
-//! - Local folder: regular `.pdf`/`.png` files read in place; MD5s are kept in memory by
-//!   (path, size, mtime).
+//! - Local folder: regular `.pdf`/`.png` files. When a file is new or its size or mtime changed (on a
+//!   hub open), it is copied once into `templates-cache/local/` while the copied bytes are hashed
+//!   (`tmp-<random>`, renamed to `<sha256 hex of the path>-<md5 hex>`). The hub advertises and the file
+//!   route serves that snapshot, so an in-place rewrite or a torn read can never make the served bytes
+//!   differ from the advertised MD5 and size. The file route uses the listing of the last hub open.
 //! - Nextcloud folder: listed and downloaded into `<data_dir>/templates-cache/`. A cache file is named
 //!   `<sha256 hex of "<account id>\n<remote path>">-<md5 hex>`, never by the remote name, so a
 //!   replaced file gets a new cache file and old bytes are never served under a new MD5.
@@ -26,6 +29,7 @@ use crate::app::AppState;
 use crate::error::Error;
 use crate::settings::TemplateSource;
 use crate::webdav::{RemoteFile, Webdav, WebdavError, secret_id};
+use oc_kit::OcError;
 
 /// A Nextcloud index younger than this is used as it is.
 pub const REFRESH_SECS: i64 = 60;
@@ -34,6 +38,8 @@ pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 const CACHE_DIR: &str = "templates-cache";
 const INDEX: &str = "index.json";
 const TMP_PREFIX: &str = "tmp-";
+/// Subdirectory of the cache holding local-folder snapshots; the Nextcloud prune leaves it alone.
+const LOCAL_DIR: &str = "local";
 
 /// One template the hub offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,10 +127,27 @@ struct RefreshState {
     last: Option<(String, String, i64)>,
 }
 
+/// A local file's snapshot and the source state it was taken from.
+#[derive(Clone)]
+struct Snapshot {
+    len: u64,
+    mtime: SystemTime,
+    md5: String,
+    /// Bytes in the snapshot.
+    size: u64,
+    file: PathBuf,
+}
+
 #[derive(Default)]
 struct Inner {
-    /// Local files: path -> (size, mtime, md5).
-    md5s: Mutex<HashMap<PathBuf, (u64, SystemTime, String)>>,
+    /// Local files: source path -> snapshot.
+    snapshots: Mutex<HashMap<PathBuf, Snapshot>>,
+    /// The local listing of the last hub open, by folder; the file route serves from it.
+    local_last: RwLock<Option<(PathBuf, Vec<Template>)>>,
+    /// Serialises local listings (snapshots and their prune).
+    local_lock: tokio::sync::Mutex<()>,
+    /// name -> (md5, version), so known templates cost no database write.
+    versions: Mutex<HashMap<String, (String, i64)>>,
     /// The Nextcloud index in use.
     remote: RwLock<Option<Arc<RemoteIndex>>>,
     /// Held for a load or a refresh, so there is only ever one.
@@ -142,7 +165,12 @@ impl TemplateCache {
         let source = st.settings.current().templates.clone();
         match source {
             TemplateSource::None => Ok(Listing::default()),
-            TemplateSource::Local(dir) => self.local(st, &dir).await,
+            TemplateSource::Local(dir) => {
+                if !refresh && let Some(templates) = self.local_last(&dir) {
+                    return Ok(Listing { templates, stale: false });
+                }
+                self.local(st, &dir).await
+            }
             TemplateSource::Nextcloud { account, dir } => {
                 let Some(idx) = self.remote(st, account, dir, refresh).await else {
                     return Ok(Listing { templates: Vec::new(), stale: refresh });
@@ -154,7 +182,7 @@ impl TemplateCache {
                         name: c.name.clone(),
                         size: c.size,
                         md5: c.md5.clone(),
-                        version: st.store.template_version(&c.name, &c.md5).await?,
+                        version: self.version(st, &c.name, &c.md5).await?,
                         file: cache.join(&c.file),
                     });
                 }
@@ -163,43 +191,68 @@ impl TemplateCache {
         }
     }
 
+    /// The version of `name` with `md5`; the database is written only when the pair is new to this process.
+    async fn version(&self, st: &AppState, name: &str, md5: &str) -> Result<i64, Error> {
+        if let Some((m, v)) = self.0.versions.lock().unwrap_or_else(PoisonError::into_inner).get(name)
+            && m == md5
+        {
+            return Ok(*v);
+        }
+        let v = st.store.template_version(name, md5).await?;
+        self.0.versions.lock().unwrap_or_else(PoisonError::into_inner).insert(name.to_owned(), (md5.to_owned(), v));
+        Ok(v)
+    }
+
+    fn local_last(&self, dir: &Path) -> Option<Vec<Template>> {
+        let last = self.0.local_last.read().unwrap_or_else(PoisonError::into_inner);
+        last.as_ref().filter(|(d, _)| d == dir).map(|(_, t)| t.clone())
+    }
+
     async fn local(&self, st: &AppState, dir: &Path) -> Result<Listing, Error> {
+        let _one = self.0.local_lock.lock().await;
+        let snaps = cache_dir(st).join(LOCAL_DIR);
+        tokio::fs::create_dir_all(&snaps).await.map_err(OcError::internal)?;
         let names = list_local(dir).await;
         let mut templates = Vec::with_capacity(names.len());
         for name in names {
-            let file = dir.join(&name);
-            let Some((size, md5)) = self.local_md5(&file).await else { continue };
-            let version = st.store.template_version(&name, &md5).await?;
-            templates.push(Template { name, size, md5, version, file });
+            let Some(snap) = self.snapshot_local(&dir.join(&name), &snaps).await else { continue };
+            let version = self.version(st, &name, &snap.md5).await?;
+            templates.push(Template { name, size: snap.size, md5: snap.md5, version, file: snap.file });
         }
-        // Forget files that are no longer listed.
-        let keep: HashSet<&PathBuf> = templates.iter().map(|t| &t.file).collect();
-        self.0.md5s.lock().unwrap_or_else(PoisonError::into_inner).retain(|p, _| keep.contains(p));
+        // Forget files that are no longer listed, and their snapshots.
+        let listed: HashSet<PathBuf> = templates.iter().map(|t| dir.join(&t.name)).collect();
+        self.0.snapshots.lock().unwrap_or_else(PoisonError::into_inner).retain(|p, _| listed.contains(p));
+        let keep: HashSet<String> =
+            templates.iter().filter_map(|t| t.file.file_name()?.to_str().map(str::to_owned)).collect();
+        prune_dir(&snaps, |n| keep.contains(n)).await;
+        *self.0.local_last.write().unwrap_or_else(PoisonError::into_inner) =
+            Some((dir.to_path_buf(), templates.clone()));
         Ok(Listing { templates, stale: false })
     }
 
-    /// (bytes, MD5) of a local file, recomputed when its size or mtime changed.
-    async fn local_md5(&self, path: &Path) -> Option<(u64, String)> {
+    /// The snapshot of a local file, taken again when its size or mtime changed.
+    async fn snapshot_local(&self, path: &Path, snaps: &Path) -> Option<Snapshot> {
         let meta = tokio::fs::symlink_metadata(path).await.ok()?;
         if !meta.is_file() {
             return None;
         }
         let (len, mtime) = (meta.len(), meta.modified().ok()?);
-        if let Some((l, m, h)) = self.0.md5s.lock().unwrap_or_else(PoisonError::into_inner).get(path)
-            && (*l, *m) == (len, mtime)
+        let known = self.0.snapshots.lock().unwrap_or_else(PoisonError::into_inner).get(path).cloned();
+        if let Some(s) = known
+            && (s.len, s.mtime) == (len, mtime)
+            && tokio::fs::metadata(&s.file).await.is_ok_and(|m| m.is_file())
         {
-            return Some((len, h.clone()));
+            return Some(s);
         }
-        let (n, md5) = md5_file(path).await.ok()?;
-        if n != len {
-            return None; // changed while read; the next open tries again
+        let key = hex::encode(Sha256::digest(path.as_os_str().as_encoded_bytes()));
+        let (size, md5, file) = copy_hashed(path, snaps, &key).await.ok()?;
+        let snap = Snapshot { len, mtime, md5, size, file };
+        // Changed while copied: the snapshot is still self-consistent, but is taken again next time.
+        let after = tokio::fs::symlink_metadata(path).await.ok();
+        if after.is_some_and(|m| m.len() == len && m.modified().ok() == Some(mtime)) {
+            self.0.snapshots.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_path_buf(), snap.clone());
         }
-        self.0
-            .md5s
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(path.to_path_buf(), (len, mtime, md5.clone()));
-        Some((len, md5))
+        Some(snap)
     }
 
     fn snapshot(&self) -> Option<Arc<RemoteIndex>> {
@@ -215,6 +268,10 @@ impl TemplateCache {
     async fn remote(&self, st: &AppState, account: String, dir: String, refresh: bool) -> Option<Arc<RemoteIndex>> {
         let current = self.snapshot().filter(|i| i.is_for(&account, &dir));
         if !refresh && current.is_some() {
+            return current;
+        }
+        // A refresh is already running: render from the last index instead of waiting for it.
+        if current.is_some() && self.0.refresh.try_lock().is_err() {
             return current;
         }
         let (this, st) = (self.clone(), st.clone());
@@ -245,11 +302,14 @@ impl TemplateCache {
             Ok((files, failed)) => {
                 st.accounts.record(&account, now, failed.clone().map_or(Ok(()), Err));
                 let idx = RemoteIndex { account, dir, files, stale: failed.is_some() };
-                if let Err(e) = save(cache, &idx).await {
-                    tracing::warn!("Could not write the template cache index: {e}");
-                }
-                prune(cache, &idx).await;
+                let saved = save(cache, &idx).await;
+                let keep: HashSet<String> = idx.files.iter().map(|c| c.file.clone()).collect();
                 self.set(Some(Arc::new(idx)));
+                match saved {
+                    // Only once the index on disk no longer names them may old files go.
+                    Ok(()) => prune_dir(cache, |n| n == INDEX || n == LOCAL_DIR || keep.contains(n)).await,
+                    Err(e) => tracing::warn!("Could not write the template cache index: {e}"),
+                }
             }
             Err(why) => {
                 tracing::warn!("Templates from Nextcloud could not be refreshed: {why}");
@@ -267,20 +327,37 @@ fn cache_dir(st: &AppState) -> PathBuf {
     st.cfg.data_dir.join(CACHE_DIR)
 }
 
-async fn md5_file(path: &Path) -> std::io::Result<(u64, String)> {
-    let mut f = tokio::fs::File::open(path).await?;
-    let mut h = Md5::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut n = 0u64;
-    loop {
-        let r = f.read(&mut buf).await?;
-        if r == 0 {
-            break;
+/// Copies `src` into `dir` while hashing the copied bytes: `tmp-<random>`, then renamed to
+/// `<key>-<md5>`. Returns (bytes, md5, snapshot path).
+async fn copy_hashed(src: &Path, dir: &Path, key: &str) -> std::io::Result<(u64, String, PathBuf)> {
+    let tmp = dir.join(format!("{TMP_PREFIX}{}", crate::store::token()));
+    let res = async {
+        let mut from = tokio::fs::File::open(src).await?;
+        let mut out = tokio::fs::File::create(&tmp).await?;
+        let mut h = Md5::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut n = 0u64;
+        loop {
+            let r = from.read(&mut buf).await?;
+            if r == 0 {
+                break;
+            }
+            n += r as u64;
+            h.update(&buf[..r]);
+            out.write_all(&buf[..r]).await?;
         }
-        n += r as u64;
-        h.update(&buf[..r]);
+        out.sync_all().await?;
+        drop(out);
+        let md5 = hex::encode(h.finalize());
+        let file = dir.join(format!("{key}-{md5}"));
+        tokio::fs::rename(&tmp, &file).await?;
+        Ok((n, md5, file))
     }
-    Ok((n, hex::encode(h.finalize())))
+    .await;
+    if res.is_err() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+    res
 }
 
 async fn load(cache: &Path) -> Option<RemoteIndex> {
@@ -305,15 +382,13 @@ async fn save(cache: &Path, idx: &RemoteIndex) -> std::io::Result<()> {
     res
 }
 
-/// Deletes cache files the index does not name (old versions, leftovers of interrupted downloads).
-/// Runs under the refresh lock, so no download is in progress.
-async fn prune(cache: &Path, idx: &RemoteIndex) {
-    let keep: HashSet<&str> = idx.files.iter().map(|c| c.file.as_str()).collect();
-    let Ok(mut rd) = tokio::fs::read_dir(cache).await else { return };
+/// Deletes the files in `dir` that `keep` does not accept (old versions, leftovers of interrupted
+/// copies). Callers hold the lock of whatever writes there, so nothing is in progress.
+async fn prune_dir(dir: &Path, keep: impl Fn(&str) -> bool) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return };
     while let Ok(Some(e)) = rd.next_entry().await {
         let name = e.file_name();
-        let name = name.to_string_lossy();
-        if name != INDEX && !keep.contains(name.as_ref()) {
+        if !keep(&name.to_string_lossy()) && e.file_type().await.is_ok_and(|t| t.is_file()) {
             let _ = tokio::fs::remove_file(e.path()).await;
         }
     }

@@ -9,8 +9,10 @@
   var copy = document.body.dataset;
   var buttons = Array.prototype.slice.call(document.querySelectorAll("button[data-library]"));
 
-  // Status values from the app: 0 not started, 1 downloading, 2 downloaded, 3 added, -1 failed.
-  function show(report) {
+  // Status values from the app: 0 not started, 1 downloading, 2 downloaded but not imported,
+  // 3 added, -1 failed. Only a live report (live is true) makes a button busy; a state read on load
+  // leaves every button tappable, and "downloaded but not imported" always offers Add again.
+  function show(report, live) {
     var r = report;
     if (typeof r === "string") {
       try {
@@ -32,10 +34,9 @@
     var busy = false;
     if (status === 1) {
       label = percent + " %";
-      busy = true;
+      busy = live;
     } else if (status === 2) {
-      label = "100 %";
-      busy = true;
+      label = live ? "100 %" : copy.add;
     } else if (status === 3) {
       label = copy.added;
     } else if (status === -1) {
@@ -45,7 +46,9 @@
     b.disabled = busy;
   }
 
-  window.refreshProgress = show;
+  window.refreshProgress = function (report) {
+    show(report, true);
+  };
 
   if (!bridge || typeof bridge.downloadLibrary !== "function") {
     document.getElementById("no-bridge").hidden = false;
@@ -72,7 +75,7 @@
       if (Array.isArray(states)) {
         states.forEach(function (s) {
           if (s && Number(s.status) !== 0) {
-            show(s);
+            show(s, false);
           }
         });
       }

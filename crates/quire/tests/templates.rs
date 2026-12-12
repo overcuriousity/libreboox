@@ -689,3 +689,57 @@ async fn head_over_a_real_socket_keeps_content_length() {
     assert_eq!(r.headers()[header::CONTENT_LENGTH], "5000");
     assert_eq!(r.bytes().await.unwrap().len(), 5000);
 }
+
+#[tokio::test]
+async fn local_rewrite_in_place_keeps_serving_the_advertised_bytes() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let t = local(d.path(), &[("Week.pdf", b"aaaaaaaa")]);
+    let app = app(d.path(), Some(&t)).await;
+    let libs = libraries(&hub(&app).await);
+    let w = library(&libs, "Week.pdf");
+    assert_eq!(w["attachments"][0]["md5"], md5_hex(b"aaaaaaaa"));
+    // Rewritten in place (same size, no rename) after the hub opened.
+    let mut f = std::fs::OpenOptions::new().write(true).open(t.join("Week.pdf")).unwrap();
+    f.write_all(b"bbbbbbbb").unwrap();
+    drop(f);
+    let (s, h, body) = fetch(&app, &path_of(w), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(body, b"aaaaaaaa", "the snapshot the MD5 was computed over");
+    assert_eq!(h[header::CONTENT_LENGTH], "8");
+    // The next hub open takes a new snapshot; the old one is pruned.
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(t.join("Week.pdf"), b"cccccccc").unwrap();
+    let libs = libraries(&hub(&app).await);
+    let w = library(&libs, "Week.pdf");
+    assert_eq!(w["attachments"][0]["md5"], md5_hex(b"cccccccc"));
+    assert_eq!(fetch(&app, &path_of(w), None).await.2, b"cccccccc");
+    let snaps: Vec<_> = std::fs::read_dir(d.path().join("data/templates-cache/local")).unwrap().collect();
+    assert_eq!(snaps.len(), 1, "{snaps:?}");
+}
+
+#[tokio::test]
+async fn hub_does_not_wait_for_a_running_refresh() {
+    let d = tempfile::tempdir().unwrap();
+    let (fake, url) = nextcloud(&[("a.pdf", b"a")]).await;
+    let a = nc_app(d.path(), &url).await;
+    let first = libraries(&hub(&a.router).await);
+    // A slow refresh: a new etag and a GET that takes 2 s.
+    {
+        let mut f = fake.lock().unwrap();
+        f.files.insert("a.pdf".into(), (b"A".to_vec(), "new".into(), None));
+        f.get_delay = Duration::from_secs(2);
+    }
+    a.now.fetch_add(61, Ordering::SeqCst);
+    let slow = tokio::spawn({
+        let r = a.router.clone();
+        async move { hub(&r).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = std::time::Instant::now();
+    let html = hub(&a.router).await;
+    assert!(started.elapsed() < Duration::from_millis(1000), "waited {:?}", started.elapsed());
+    assert_eq!(libraries(&html), first, "the last index while the refresh runs");
+    let after = libraries(&slow.await.unwrap());
+    assert_eq!(library(&after, "a.pdf")["attachments"][0]["md5"], md5_hex(b"A"));
+}
