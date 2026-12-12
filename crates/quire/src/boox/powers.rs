@@ -32,11 +32,12 @@ pub fn owns(method: &Method, path: &str) -> bool {
 
 pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    if let Err(status) = super::account::authenticate(st, &parts.headers).await {
-        return envelope::fail(status);
-    }
+    // The notes app sends no token here, and `{version:1}` reveals nothing.
     if path == "/boox/resource/layout" {
         return result(json!({"version": 1}));
+    }
+    if let Err(status) = super::account::authenticate(st, &parts.headers).await {
+        return envelope::fail(status);
     }
     // The body is dropped unread unless a form field is needed.
     let bytes = match path {
@@ -56,16 +57,19 @@ pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
             let tag = first("tag");
             let mut list: Vec<(String, String)> =
                 DEFAULTS.iter().map(|(t, n)| ((*t).to_owned(), (*n).to_owned())).collect();
-            for target in names(field("target").into_iter().chain(field("targets"))) {
-                if !list.iter().any(|(_, t)| *t == target) {
-                    list.push((tag.clone(), target));
-                }
+            // The app looks permissions up by tag: a tag beyond the defaults gets its own bean.
+            if !tag.is_empty() && tag.len() <= NAME_MAX && !list.iter().any(|(t, _)| *t == tag) {
+                list.push((tag.clone(), tag));
             }
             Value::Array(list.iter().map(|(tag, target)| bean(tag, target, now_ms)).collect())
         }
-        "/userPowers/updateUseinfo" => bean(&first("tag"), &first("target"), now_ms),
+        "/userPowers/updateUseinfo" => {
+            let (tag, target) = (first("tag"), first("target"));
+            let tag = if tag.is_empty() { default_tag(&target) } else { tag };
+            bean(&tag, &target, now_ms)
+        }
         _ => {
-            let list: Vec<Value> = names(field("targets").into_iter().chain(field("target")))
+            let list: Vec<Value> = names(field("targets").into_iter())
                 .iter()
                 .map(|target| bean(&default_tag(target), target, now_ms))
                 .collect();

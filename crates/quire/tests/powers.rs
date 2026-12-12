@@ -130,11 +130,11 @@ async fn useinfo_enables_default_and_requested_targets() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     let t = token_of(&h).await;
-    let f = form(&[("model", "Go103"), ("tag", "OCR"), ("target", "cloudOcr")]);
+    let f = form(&[("model", "Go103"), ("tag", "OCR")]);
     let (s, b) = send(&h, get("/api/1/userPowers/useinfo").post().bearer(&t).form(f)).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!((b["code"].clone(), b["result_code"].clone(), b["message"].clone()), (json!(0), json!(0), json!("")));
-    assert_eq!(targets(&b), ["chatgptGPT", "normalReaderAiAssistant", "cloudOcr"]);
+    assert_eq!(targets(&b), ["chatgptGPT", "normalReaderAiAssistant", "OCR"]);
     let now_ms = 1_800_000_000_i64 * 1000;
     for bean in b["data"].as_array().unwrap() {
         assert_eq!(bean["enable"], true);
@@ -165,6 +165,7 @@ async fn update_and_uselimit_echo_beans() {
     assert_eq!(b["result_code"], 0);
     assert_eq!(b["data"]["target"], "chatgptGPT");
     assert_eq!(b["data"]["enable"], true);
+    assert_eq!(b["data"]["tag"], "GPT");
     assert_eq!(b["data"]["usedDayTimes"], 0);
     let f = form(&[("targets", "chatgptGPT,speechToText")]);
     let (s, b) = send(&h, get("/api/1/userPowers/uselimit").post().raw_auth(&t).form(f)).await;
@@ -183,7 +184,6 @@ async fn powers_need_a_device_token() {
         assert_eq!(send(&h, get(&uri).post().bearer("nope")).await.0, StatusCode::UNAUTHORIZED, "{p}");
     }
     assert_eq!(send(&h, get("/api/v2/boox/resource/batchUpdate").post()).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(send(&h, get("/api/v2/boox/resource/layout")).await.0, StatusCode::UNAUTHORIZED);
     // Oversized forms are refused, and nothing is recorded as unknown.
     let big = format!("model={}", "a".repeat(70_000));
     assert_eq!(send(&h, get("/api/1/userPowers/useinfo").post().bearer(&t).form(big)).await.0, StatusCode::BAD_REQUEST);
@@ -208,8 +208,10 @@ async fn layout_has_version() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     let t = token_of(&h).await;
-    let (s, b) = send(&h, get("/api/v2/boox/resource/layout").bearer(&t)).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(b["result_code"], 0);
-    assert_eq!(b["data"], json!({"version": 1}));
+    for call in [get("/api/v2/boox/resource/layout"), get("/api/v2/boox/resource/layout").bearer(&t)] {
+        let (s, b) = send(&h, call).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["result_code"], 0);
+        assert_eq!(b["data"], json!({"version": 1}));
+    }
 }
