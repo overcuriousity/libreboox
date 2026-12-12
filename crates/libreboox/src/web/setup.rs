@@ -14,6 +14,9 @@
 //! | `POST report` | `{"record": <record JSON or null>}` |
 //! | `GET record/{installationId}?format=json\|lines` | the record; `404` when none |
 //! | `GET signed-in/{installationId}` | `{"signedIn": bool}` |
+//!
+//! `GET /setup/libreboox-setup.sh` serves the command-line runner (`assets/libreboox-setup.sh`) to
+//! anyone as a download; it holds no secret.
 
 use askama::Template;
 use axum::Router;
@@ -41,12 +44,15 @@ use crate::tablet_apps::AppKind;
 
 /// Where the command-line route's script is served (Task U4 registers it).
 pub const SCRIPT: &str = "/setup/libreboox-setup.sh";
+/// The command-line runner itself (Task U4), served as a download to anyone: it holds no secret.
+const SCRIPT_BODY: &str = include_str!("../../assets/libreboox-setup.sh");
 const BODY_MAX: usize = 64 * 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/setup", get(page))
         .route("/setup/session", post(new_session))
+        .route(SCRIPT, get(script))
         .route("/api/v1/setup/steps", get(step_list))
         .route("/api/v1/setup/apk/{kind}", get(apk))
         .route("/api/v1/setup/enroll-code", post(enroll_code))
@@ -322,6 +328,18 @@ async fn signed_in(State(st): State<AppState>, _a: SetupAuth<SIGNED_IN_GRACE>, P
         Ok(b) => Json(json!({ "signedIn": b })).into_response(),
         Err(e) => internal(&e),
     }
+}
+
+/// `GET /setup/libreboox-setup.sh`: the script, unauthenticated, as a download.
+async fn script() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"libreboox-setup.sh\""),
+        ],
+        SCRIPT_BODY,
+    )
+        .into_response()
 }
 
 // ---- the owner page ---------------------------------------------------------------------------

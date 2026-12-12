@@ -32,6 +32,7 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `install.sh`, `scripts/bundle.sh`: the manifest's installer and bundle script; libreboox's CLI takes `--config` after the subcommand.
 - `scripts/third-party-licenses.sh`: writes THIRD-PARTY-LICENSES (crates plus oc-kit's embedded font, icon and htmx licences); `sh scripts/third-party-licenses.sh > THIRD-PARTY-LICENSES` regenerates it.
 - `scripts/check-deploy.sh`: checks the deploy files (no argument) or a running server (`https://host`).
+- `crates/libreboox/assets/libreboox-setup.sh`: the command-line USB runner (POSIX sh, curl, Google's adb), served at `/setup/libreboox-setup.sh`; it follows the runner contract in `src/setup/steps.rs` and `src/setup/record.rs` and carries copies of `TABLET_PATTERN`, the undo templates, `quote_extra` and the Undo step list (a test keeps them equal). `tests/setup_script.rs` runs it against the real server with `tests/fixtures/fake-adb.sh` (a tablet emulated in a directory); `scripts/test-setup-sh.sh` adds shellcheck. `LIBREBOOX_TEST_SH=<sh>` runs the script with another shell.
 - `docs/guide.md`: the deployment guide. `docs/research/`: findings the design rests on.
 
 ## Commands
@@ -40,6 +41,7 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo deny check`
 - `oc-check .`
+- `sh scripts/test-setup-sh.sh` (shellcheck and the setup script's tests; needs `shellcheck`, `curl`)
 - `cargo run -- serve --config config.example.toml`
 
 ## Deviations
