@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installer for an oc app: first install, update and rollback under systemd, or the binary alone
-# for one user. Never calls sudo; with --archive it never uses the network.
-# bundle.sh fills in the app, version and repository below.
+# for one user. Never calls sudo. It downloads the release bundle it belongs to and checks it against
+# the release's SHA256SUMS; bundle.sh fills in the app, version and repository below.
 
 # Everything sits in main, called on the last line, so a cut-off download runs nothing.
 main() {
@@ -12,7 +12,7 @@ main() {
   repo=@REPO@
 
   usage() {
-    echo "Usage: install.sh [--archive FILE] [--system] [--prefix DIR] [--gateway-package FILE]" >&2
+    echo "Usage: install.sh [--system] [--prefix DIR]" >&2
     exit 2
   }
   die() { echo "$*" >&2; exit 1; }
@@ -58,15 +58,15 @@ main() {
 
   fetch() {
     if ! baked "$app" || ! baked "$version" || ! baked "$repo"; then
-      die "This copy of install.sh has no release baked in; pass --archive FILE."
+      die "This copy of install.sh has no release baked in; use the install.sh of a release."
     fi
-    command -v curl >/dev/null 2>&1 || die "curl is needed to download the release; or pass --archive FILE."
+    command -v curl >/dev/null 2>&1 || die "curl is needed to download the release."
     case "$(uname -m)" in
       x86_64|amd64) target=x86_64-unknown-linux-musl ;;
       aarch64|arm64) target=aarch64-unknown-linux-musl ;;
       *) die "No release build for $(uname -m)." ;;
     esac
-    name="$app-$version-$target-offline.tar.gz"
+    name="$app-$version-$target.tar.gz"
     base="https://github.com/$repo/releases/download/v$version"
     say "Downloading $name"
     curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$name" "$base/$name" || die "Download failed: $base/$name"
@@ -174,13 +174,8 @@ main() {
       return 0
     fi
     rm -f "$ic_to.new" 2>/dev/null || true
-    ic_dir=$(basename "$bundle")
     echo "Warning: could not install the companion to $ic_to; the USB setup cannot install it until it is there." >&2
-    if [ -n "$given_archive" ]; then
-      echo "  Fix the cause, then run: tar -xzOf '$given_archive' '$ic_dir/companion.apk' >'$ic_to.new' && chmod 0644 '$ic_to.new' && mv -f '$ic_to.new' '$ic_to'" >&2
-    else
-      echo "  Fix the cause, then run this installer again (with ${envp}_FORCE=1 for --system)." >&2
-    fi
+    echo "  Fix the cause, then run this installer again (with ${envp}_FORCE=1 for --system)." >&2
     return 0
   }
 
@@ -347,7 +342,7 @@ main() {
     if [ "$rb_ok" != 1 ]; then
       # Disabled so a reboot does not start a half-restored install.
       systemctl disable "$app" 2>/dev/null || true
-      die "update to $version failed and rollback failed; the old version is in $bdir; restore it by hand (see AIRGAP.md). $app is stopped and disabled."
+      die "update to $version failed and rollback failed; the old version is in $bdir; restore it by hand (see guide.md, "Update and rollback"). $app is stopped and disabled."
     fi
     systemctl reset-failed "$app" 2>/dev/null || true
     systemctl start "$app" || die "update to $version failed, rolled back to $old, but $old did not start. See: journalctl -u $app -n 50"
@@ -388,16 +383,12 @@ main() {
     say "Updated $app from $old to $version."
   }
 
-  archive=""
   system=0
   prefix=""
-  gw_pkg=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
       --system) system=1; shift ;;
       --prefix) [ $# -ge 2 ] || usage; prefix=$2; shift 2 ;;
-      --gateway-package) [ $# -ge 2 ] || usage; gw_pkg=$2; shift 2 ;;
       -h|--help) usage ;;
       *) echo "Unknown option: $1" >&2; usage ;;
     esac
@@ -405,13 +396,6 @@ main() {
   if [ -z "$prefix" ]; then
     if [ "$system" -eq 1 ]; then prefix=/usr/local; else prefix="${HOME:-}/.local"; fi
   fi
-  if [ -n "$archive" ] && [ ! -f "$archive" ]; then die "Archive not found: $archive"; fi
-  # The archive the deployer passed (a downloaded one is gone when this script ends).
-  given_archive=""
-  if [ -n "$archive" ]; then
-    case "$archive" in /*) given_archive=$archive ;; *) given_archive="$(pwd)/$archive" ;; esac
-  fi
-  if [ -n "$gw_pkg" ] && [ ! -f "$gw_pkg" ]; then die "Sync Gateway package not found: $gw_pkg"; fi
   if [ "$system" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
     die "Run as root for --system; this script never calls sudo."
   fi
@@ -419,7 +403,7 @@ main() {
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   envp=$(printf '%s' "$app" | tr 'a-z-' 'A-Z_')
-  [ -n "$archive" ] || fetch
+  fetch
 
   mkdir "$work/x"
   tar -C "$work/x" -xzf "$archive"
@@ -434,15 +418,8 @@ main() {
 
   name=$(head -n 1 "$bundle/name")
   case "$name" in ''|*[!a-z0-9_-]*) die "The bundle names an invalid app: $name" ;; esac
-  if baked "$app"; then
-    [ "$name" = "$app" ] || die "The bundle is for $name, this installer for $app."
-  else
-    app=$name
-    envp=$(printf '%s' "$app" | tr 'a-z-' 'A-Z_')
-  fi
+  [ "$name" = "$app" ] || die "The bundle is for $name, this installer for $app."
   bin="$prefix/bin/$app"
-  [ -n "$gw_pkg" ] || gw_pkg=$(env_of GATEWAY_PACKAGE)
-  if [ -n "$gw_pkg" ] && [ ! -f "$gw_pkg" ]; then die "Sync Gateway package not found: $gw_pkg"; fi
 
   # The couchbase-sync-gateway package enables its own sync_gateway service on every install and
   # upgrade, on every interface; this drop-in keeps it from ever starting. Ours is sync-gateway.
@@ -458,9 +435,9 @@ main() {
   }
 
   # Sync Gateway Community, the version libreboox is tested with. Couchbase's Community Edition
-  # licence allows no redistribution, so no bundle carries it: an online install downloads it from
-  # Couchbase, --archive takes it from --gateway-package or from next to the archive. Either way it
-  # must match the SHA-256 pinned here (a .sha256 file next to the download proves nothing).
+  # licence allows no redistribution, so no bundle carries it: the installer downloads it from
+  # Couchbase, and it must match the SHA-256 pinned here (a .sha256 file next to the download proves
+  # nothing).
   gw_version=3.2.2
   gw_base=https://packages.couchbase.com/releases/couchbase-sync-gateway/$gw_version
   gw_sha256() {
@@ -519,80 +496,64 @@ main() {
     fi
     gw_name=couchbase-sync-gateway-community_${gw_version}_$gw_arch.$gw_fmt
     gw_want=$(gw_sha256 "$gw_name")
-    gw_file=$gw_pkg
-    if [ -z "$gw_file" ] && [ -n "$given_archive" ] && [ -f "$(dirname "$given_archive")/$gw_name" ]; then
-      gw_file="$(dirname "$given_archive")/$gw_name"
-    fi
-    if [ -z "$gw_file" ] && [ -n "$given_archive" ]; then
-      gw_skip "--archive never downloads, and no $gw_name was given (--gateway-package) or found next to the archive." \
-        "On a machine with network:" \
-        "  curl -fsSLO --proto '=https' $gw_base/$gw_name" \
-        "  echo '$gw_want  $gw_name' | sha256sum -c" \
-        "Put it next to the archive (or pass it with --gateway-package FILE) and run this installer again:" \
-        "  sh install.sh --archive '$given_archive' --system"
+    command -v curl >/dev/null 2>&1 || { gw_skip "curl is needed to download $gw_name."; return 1; }
+    say "Downloading $gw_name from Couchbase"
+    if ! curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$gw_name" "$gw_base/$gw_name"; then
+      gw_skip "download failed: $gw_base/$gw_name" "Run this installer again later."
       return 1
     fi
-    if [ -z "$gw_file" ]; then
-      command -v curl >/dev/null 2>&1 || { gw_skip "curl is needed to download $gw_name."; return 1; }
-      say "Downloading $gw_name from Couchbase"
-      if ! curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$gw_name" "$gw_base/$gw_name"; then
-        gw_skip "download failed: $gw_base/$gw_name" "Run this installer again later, or pass --gateway-package FILE."
-        return 1
-      fi
-      gw_file="$work/$gw_name"
-    fi
-    if [ "$(sum_of "$gw_file")" != "$gw_want" ]; then
-      gw_skip "$gw_file does not match the pinned SHA-256 of $gw_name ($gw_want); nothing installed." \
-        "It is damaged, altered, or another file; libreboox needs $gw_name exactly."
+    if [ "$(sum_of "$work/$gw_name")" != "$gw_want" ]; then
+      gw_skip "the download does not match the pinned SHA-256 of $gw_name ($gw_want); nothing installed." \
+        "It is damaged or was altered on the way. Run this installer again later."
       return 1
-    fi
-    # A copy under the work directory, with the name the package manager expects of a local file.
-    if [ "$gw_file" != "$work/$gw_name" ]; then
-      cp "$gw_file" "$work/$gw_name" || { gw_skip "cannot copy $gw_file to $work."; return 1; }
     fi
     say "Installing $gw_name"
-    # --archive never touches the network: the package manager sees no repository, so it can only
-    # take dependencies that are installed already.
+    # Set -e may be on or off here (the caller decides), so the outcome is taken with if/else.
     if [ "$gw_fmt" = deb ]; then
-      set --
-      if [ -n "$given_archive" ]; then
-        mkdir -p "$work/apt-lists/partial"
-        set -- -o "Dir::State::Lists=$work/apt-lists"
+      # --no-remove: a dependency conflict fails instead of removing installed packages.
+      if DEBIAN_FRONTEND=noninteractive apt-get install -y --no-remove "$work/$gw_name" >"$work/gw.log" 2>&1; then
+        gw_rc=0
+      else
+        gw_rc=1
       fi
-      DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" "$work/$gw_name" >"$work/gw.log" 2>&1
     else
       # Couchbase's rpm carries no digests, which dnf and rpm refuse by default (Fedora 43: "no
-      # digest"). The whole file matched the SHA-256 pinned above, a stronger check; rpm alone needs
-      # no repository either. Its few dependencies (glibc, zlib, sh) are part of every install.
-      rpm -i --nodigest --nosignature "$work/$gw_name" >"$work/gw.log" 2>&1
+      # digest"). The whole file matched the SHA-256 pinned above, a stronger check. Its few
+      # dependencies (glibc, zlib, sh, shadow-utils) are part of every install.
+      if rpm -i --nodigest --nosignature "$work/$gw_name" >"$work/gw.log" 2>&1; then gw_rc=0; else gw_rc=1; fi
     fi
-    gw_rc=$?
     gateway_installed
     case "$gw_rc:$gw_have" in
       0:"$gw_version"*) say "Installed Sync Gateway $gw_have." ;;
       *)
         tail -n 15 "$work/gw.log" >&2
-        if [ "$gw_fmt" = deb ]; then gw_cmd="apt-get install ./$gw_name"; else gw_cmd="rpm -i --nodigest --nosignature $gw_name"; fi
-        gw_skip "installing $gw_name failed (above)." "Fix the cause (a missing dependency?), then run $gw_cmd, and this installer again."
+        gw_skip "installing $gw_name failed (above)." "Fix the cause, then run this installer again."
         return 1
         ;;
     esac
   }
 
-  # Sync Gateway's config from libreboox's, written once; ${envp}_GATEWAY_RECONFIGURE=1 rewrites it.
+  # Sync Gateway's config from libreboox's, written once; ${envp}_GATEWAY_RECONFIGURE=1 rewrites it,
+  # keeping the old file as .bak and the rosmar directory it names.
   gateway_config() {
-    if [ -f "$gw_conf" ] && [ "$(env_of GATEWAY_RECONFIGURE)" != 1 ]; then
-      say "Keeping the existing $gw_conf."
-      return 0
+    gw_rosmar=""
+    if [ -f "$gw_conf" ]; then
+      if [ "$(env_of GATEWAY_RECONFIGURE)" != 1 ]; then
+        say "Keeping the existing $gw_conf."
+        return 0
+      fi
+      gw_rosmar=$(sed -n 's/^ *"server": *"rosmar:\([^"]*\)".*/\1/p' "$gw_conf" | head -n 1)
+      cp -p "$gw_conf" "$gw_conf.bak" || { gw_skip "cannot keep a copy of $gw_conf as $gw_conf.bak; it stays as it is."; return 1; }
+      say "Kept the old config as $gw_conf.bak."
     fi
+    set -- gateway-configure --config "/etc/$app/config.toml" --out "$gw_conf.new"
+    [ -z "$gw_rosmar" ] || set -- "$@" --rosmar-dir "$gw_rosmar"
     rm -f "$gw_conf.new"
     if ! { install -d -m 0700 /etc/sync-gateway && chmod 0700 /etc/sync-gateway &&
-      with_unit_env "$bin" gateway-configure --config "/etc/$app/config.toml" --out "$gw_conf.new" >"$work/gw.log" 2>&1 &&
-      mv -f "$gw_conf.new" "$gw_conf"; }; then
+      with_unit_env "$bin" "$@" >"$work/gw.log" 2>&1 && mv -f "$gw_conf.new" "$gw_conf"; }; then
       cat "$work/gw.log" >&2
       rm -f "$gw_conf.new"
-      gw_skip "could not write $gw_conf." \
-        "Fix the cause, then: $bin gateway-configure --config /etc/$app/config.toml --out $gw_conf"
+      gw_skip "could not write $gw_conf." "Fix the cause, then run this installer again."
       return 1
     fi
     say "Wrote $gw_conf"
@@ -677,7 +638,7 @@ main() {
       [ -n "$old" ] || die "Cannot run $bin to read the installed version."
       force=$(env_of FORCE)
       if [ "$old" = "$version" ] && [ "$force" != 1 ]; then
-        # Sync Gateway may be missing from an earlier run (an --archive without the package).
+        # Sync Gateway may be missing from an earlier run (a failed download, say).
         gateway || true
         say "Sync Gateway: $gw_note"
         say "$app is already at $version; set ${envp}_FORCE=1 to reinstall."
@@ -698,7 +659,7 @@ main() {
 
   doc="$prefix/share/$app"
   mkdir -p "$doc"
-  for f in nginx.conf AIRGAP.md THIRD-PARTY-LICENSES config.example.toml guide.md sync-gateway.service \
+  for f in nginx.conf THIRD-PARTY-LICENSES config.example.toml guide.md sync-gateway.service \
     sync-gateway.json.example check-deploy.sh; do
     if [ -f "$bundle/$f" ]; then install -m 0644 "$bundle/$f" "$doc/$f"; fi
   done

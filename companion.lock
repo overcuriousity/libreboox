@@ -1,5 +1,5 @@
 # The libreboox Companion release every libreboox release bundles (release.yml downloads it, checks
-# it against these values and puts it into each offline bundle as companion.apk). Written by the
+# it against these values and puts it into each release bundle as companion.apk). Written by the
 # companion repository's scripts/release.sh; see docs/guide.md, section 8.
 version=0.1.0
 url=https://github.com/overcuriousity/libreboox-companion/releases/download/v0.1.0/libreboox-companion-0.1.0.apk

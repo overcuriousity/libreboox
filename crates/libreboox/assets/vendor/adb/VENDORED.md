@@ -48,8 +48,8 @@ export { ReadableStream } from "@yume-chan/stream-extra";
 The build is reproducible: two runs give the same bytes, SHA-256
 `a5282ac4fa50108ad71c319555c4d83c46d962be749d3ba5aba612405ce392d6` for `adb.mjs`.
 
-## Sources (OPS-07)
+## Sources
 
-`scripts/bundle.sh` puts the eight tarballs, checked against the hashes above, into the release's
-source archive under `npm/` (`sh scripts/vendor-adb.sh fetch DIR`). The tarballs hold the packages'
-TypeScript sources (`src/`) next to the compiled `esm/` the bundle is made from.
+`sh scripts/vendor-adb.sh fetch DIR` downloads the eight tarballs and checks them against the hashes
+above. The tarballs hold the packages' TypeScript sources (`src/`) next to the compiled `esm/` the
+bundle is made from. Releases carry no vendored source archive (AGENTS.md, Deviations: OPS-07).

@@ -22,19 +22,51 @@ The tablet reaches Sync Gateway only through libreboox's `/replicate`. nginx nev
 
 ## 1. libreboox
 
-Online, as a system service (the installer downloads the release and checks it against `SHA256SUMS`):
+As a system service (the installer downloads the release bundle for this machine, `libreboox-<version>-<x86_64|aarch64>-unknown-linux-musl.tar.gz`, and checks it against the release's `SHA256SUMS` and every file in it against the bundle's own):
 
 ```sh
 curl -fsSL https://github.com/overcuriousity/libreboox/releases/latest/download/install.sh | sudo sh -s -- --system
 ```
 
-For your user only, leave out `sudo` and `--system`. Offline, from a release bundle, as root:
+For your user only, leave out `sudo` and `--system`. The server needs network access to install: libreboox is a cloud for tablets, so installs without network (airgapped) are not supported. The installer never calls `sudo` itself.
 
-```sh
-LIBREBOOX_PUBLIC_URL=https://libreboox.example.org sh install.sh --archive libreboox-<version>-x86_64-unknown-linux-musl-offline.tar.gz --system
-```
+This installs `/usr/local/bin/libreboox`, `/etc/libreboox/config.toml` and the hardened unit `libreboox.service` (dynamic user, data in `/var/lib/libreboox`), and starts it; with `--system` it then sets up Sync Gateway (section 2). The bundle's other files land in `/usr/local/share/libreboox/`, among them `companion.apk`, the companion the USB setup installs (section 7). The release also carries build-provenance attestations; with `gh` installed and signed in, the installer checks them.
 
-This installs `/usr/local/bin/libreboox`, `/etc/libreboox/config.toml` and the hardened unit `libreboox.service` (dynamic user, data in `/var/lib/libreboox`), and starts it; with `--system` it then sets up Sync Gateway (section 2). Updates and rollback: see `AIRGAP.md` (next to this guide in `/usr/local/share/libreboox/`, and at the top of the source tree). The bundle's other files land in `/usr/local/share/libreboox/`, among them `companion.apk`, the companion the USB setup installs (section 7).
+### Update and rollback
+
+Run the new release's `install.sh` the same way as the first install (`--system`, as root; the `latest` URL moves to each new release). It finds the installed service and updates it:
+
+1. It runs the new binary's `check-config` against `/etc/libreboox/config.toml`. If that fails, nothing changes and the old version keeps running.
+2. It stops the service and copies the binary, the unit and the state directory to `/var/backups/libreboox/<UTC timestamp>/`. The newest two backups are kept; older ones are deleted.
+3. It replaces the binary. If you have not edited the unit, it replaces that too; otherwise your unit stays and the new one is written as `libreboox.service.new`. Drop-ins are never touched.
+4. It restarts the service and waits for it to report ready and answer `/healthz`. If either fails, it restores the backup, starts the old version and exits non-zero with "update to X failed, rolled back to Y".
+5. It sets up Sync Gateway if it is not installed yet (section 2); an installed Sync Gateway 3.2.2, its config and an edited unit stay as they are.
+
+The installer refuses to install an older version over a newer one ("downgrade from Y to X"), because an older binary would start on a newer database schema. It also stops with "already at X" for the same version (after checking Sync Gateway). `LIBREBOOX_FORCE=1` overrides both.
+
+The check runs as root, outside the service. It uses the unit's `Environment=` lines, so drop-in overrides count. It does not read `EnvironmentFile=`, and a secret file it cannot read (such as one under `/run/credentials/`) is skipped. A setting that comes only from there is first tested when the service starts, and a failure then triggers the rollback. A `_FILE` variable for a setting that is not a secret, such as `LIBREBOOX__BIND_FILE`, must point at a file root can read, or the check fails.
+
+The files in `/usr/local/share/libreboox/`, `companion.apk` among them, are replaced only after the new version runs healthy, so a rollback leaves the old companion next to the old binary. A running libreboox picks up a replaced `companion.apk` without a restart.
+
+After a rollback, the data the new version left is kept as `/var/lib/private/libreboox.failed.<backup name>`; delete it by hand once you no longer need it.
+
+If the rollback itself fails, the installer leaves the service stopped and disabled and names the backup directory. To go back by hand, stop the service, then copy from a backup directory: `libreboox` to the installed binary (`/usr/local/bin/libreboox` by default, `<prefix>/bin/libreboox` with `--prefix`), `libreboox.service` to `/etc/systemd/system/`, and `state` to `/var/lib/private/libreboox` (`cp -a`, after moving the current one aside). Then run `systemctl daemon-reload` and `systemctl enable --now libreboox`.
+
+### Installer variables
+
+Set these in the environment of `install.sh` (with `sudo`, put them after it: `sudo LIBREBOOX_PUBLIC_URL=… sh -s -- --system`). Every question the installer asks has one, so it runs without a terminal.
+
+| Variable | Effect |
+|---|---|
+| `LIBREBOOX_PUBLIC_URL` | the https address the tablet and browser use; required on a first install (asked for when not set) |
+| `LIBREBOOX_BIND` | the listen address, default `127.0.0.1:8080`; first install |
+| `LIBREBOOX_ASSUME_DEFAULTS=1` | take the defaults without asking, even with a terminal |
+| `LIBREBOOX_FORCE=1` | reinstall the same version, or install an older one |
+| `LIBREBOOX_VERIFY` | unset: verify build provenance if `gh` is installed and signed in; `1`: require it; `0`: skip it |
+| `LIBREBOOX_GATEWAY=0` | set up no Sync Gateway (no package, drop-in, config or unit), for one of your own; `--system` only |
+| `LIBREBOOX_GATEWAY_RECONFIGURE=1` | rewrite `/etc/sync-gateway/libreboox.json` from libreboox's config (the old file is kept as `libreboox.json.bak`, its rosmar directory is kept) and restart Sync Gateway; without it an existing file stays |
+
+Without a terminal the installer takes the defaults. If a required value such as `public_url` is missing, it stops before writing anything.
 
 From source, a static binary:
 
@@ -56,14 +88,14 @@ A Nextcloud account over plain `http` is accepted only for an address on your ow
 
 libreboox needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) storage. Other versions are untested.
 
-`install.sh --system` sets it up on Debian and Ubuntu (apt) and on Fedora and RHEL (dnf and rpm), x86_64 and aarch64, on a first install, on an update of a libreboox that has none yet, and on a re-run:
+`install.sh --system` sets it up on Debian and Ubuntu (apt) and on Fedora and RHEL (rpm), x86_64 and aarch64, on a first install, on an update of a libreboox that has none yet, and on a re-run:
 
-- the package: an online install downloads `couchbase-sync-gateway-community_3.2.2_<arch>.<deb|rpm>` from `packages.couchbase.com` (https only) and checks it against the SHA-256 pinned in `install.sh` (table below). Couchbase's Community Edition licence does not allow redistributing it, so no libreboox bundle carries it; with `--archive`, which never uses the network, pass it with `--gateway-package FILE` or put it next to the archive (`AIRGAP.md`). A 3.2.2 already installed stays; another version is left alone with a warning, and the steps below are skipped;
+- the package: the installer downloads `couchbase-sync-gateway-community_3.2.2_<arch>.<deb|rpm>` from `packages.couchbase.com` (https only) and checks it against the SHA-256 pinned in `install.sh` (table below). Couchbase's Community Edition licence does not allow redistributing it, so no libreboox bundle carries it. A 3.2.2 already installed stays; another version is left alone with a warning, and the steps below are skipped;
 - the drop-in that keeps the package's own `sync_gateway` service from ever starting (step 3 below), written before the package is installed;
-- `/etc/sync-gateway/libreboox.json` from libreboox's config, only when it is missing (`LIBREBOOX_GATEWAY_RECONFIGURE=1` rewrites it);
+- `/etc/sync-gateway/libreboox.json` from libreboox's config, only when it is missing (`LIBREBOOX_GATEWAY_RECONFIGURE=1` rewrites it, keeping the old file as `.bak` and the rosmar directory it names);
 - libreboox's unit `sync-gateway.service` (an edited one stays, the new one is written next to it as `.new`), enabled and started; the installer waits until the admin API answers on loopback and reports it in its summary.
 
-If a step fails, the installer says why and how to finish; libreboox itself stays installed. `LIBREBOOX_GATEWAY=0` skips all of it, for a Sync Gateway of your own. A user install (without `--system`) sets up no Sync Gateway. Other distributions: install the package by hand (step 2), then run `install.sh` again.
+If a step fails, the installer says why; fix the cause and run it again. libreboox itself stays installed. `LIBREBOOX_GATEWAY=0` skips all of it, for a Sync Gateway of your own. A user install (without `--system`) sets up no Sync Gateway. Other distributions: install the package by hand (step 2), then run `install.sh` again.
 
 | Package | SHA-256 |
 |---|---|
@@ -242,7 +274,7 @@ Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Com
    cert_sha256=…
    ```
 
-4. Paste those four lines into `companion.lock` at the root of the libreboox repository (keep the comment lines), commit, and release libreboox as usual (CHANGELOG section, version in `Cargo.toml`, tag `vYYYY.M.N`). The release workflow refuses to run while `companion.lock` is empty. It downloads the APK over https, refuses it unless its SHA-256 matches, checks package, version and certificate with `libreboox inspect-apk`, and puts it into every offline bundle as `companion.apk` (listed in `SHA256SUMS`). CI accepts an empty `companion.lock`.
+4. Paste those four lines into `companion.lock` at the root of the libreboox repository (keep the comment lines), commit, and release libreboox as usual (CHANGELOG section, version in `Cargo.toml`, tag `vYYYY.M.N`). The release workflow refuses to run while `companion.lock` is empty. It downloads the APK over https, refuses it unless its SHA-256 matches, checks package, version and certificate with `libreboox inspect-apk`, and puts it into every release bundle as `companion.apk` (listed in `SHA256SUMS`). CI accepts an empty `companion.lock`.
 
 5. Install or update libreboox from that release (section 1). **Integrations, Tablet apps** then shows the certificate SHA-256 from step 3.
 

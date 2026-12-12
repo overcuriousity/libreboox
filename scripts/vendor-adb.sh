@@ -2,7 +2,7 @@
 # The browser runner's adb library (Tango, `@yume-chan/*`, MIT), vendored as one ES module.
 #
 #   sh scripts/vendor-adb.sh fetch DIR   downloads the pinned npm tarballs into DIR and checks their SHA-256
-#                                        (scripts/bundle.sh keeps them in the source archive, OPS-07)
+#                                        (what `bundle` starts from)
 #   sh scripts/vendor-adb.sh bundle      rebuilds crates/libreboox/assets/vendor/adb/ from those tarballs with the
 #                                        pinned esbuild binary (needs curl; works in a temporary directory)
 #
