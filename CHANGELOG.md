@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.0] - 2026-12-12
+
 ### Changed
 
 - USB setup installs no VPN or DNS app and changes no network setting (owner decision, 2026-12-12): the RethinkDNS steps (install, `ACTIVATE_VPN`, always-on VPN, Private DNS) are gone from Setup, the step lists and both runners, and libreboox recommends no product. Undo still restores every `pkg:`, `setting:` and `appop:` key a record from an earlier version holds, online and offline.

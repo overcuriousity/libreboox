@@ -552,8 +552,8 @@ fn record_guard() -> Step {
 /// guard, 3 grant, 4 provision, 5 disable, the tablet's record copy, 7 finish and restart. Step 6
 /// (a VPN/DNS app with its app op and settings) was dropped on 2026-12-12: setup installs no app
 /// but the companion and changes no network setting; Undo still restores the `setting:` and
-/// `appop:` keys earlier versions recorded (`setup::record`). Update: 1, 2, whoami, guard, 3, 7. Undo: whoami, restore from the
-/// record, its copy, 7.
+/// `appop:` keys earlier versions recorded (`setup::record`). Update: 1, 2, whoami, guard, 3, 7.
+/// Undo: whoami, restore from the record, its copy, 7.
 /// `finish` is always the last provider call: any other provider call cancels it (U3).
 pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
     let mut steps = Vec::new();
