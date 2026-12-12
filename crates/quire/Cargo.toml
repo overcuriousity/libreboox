@@ -1,0 +1,32 @@
+[package]
+name = "quire"
+description = "Self-hosted replacement for the BOOX cloud services, for one owner."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+oc-kit = { git = "https://github.com/overcuriousity/overcuriousity-dev-manifest", tag = "v2026.11.3" }
+axum = "0.8"
+clap = { version = "4", features = ["derive"] }
+figment = { version = "0.10", features = ["toml", "env"] }
+sd-notify = "0.5"
+serde = { version = "1", features = ["derive"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "macros", "migrate"] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = { version = "2", features = ["serde"] }
+rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
+
+[dev-dependencies]
+tempfile = "3"
+oc-check = { git = "https://github.com/overcuriousity/overcuriousity-dev-manifest", tag = "v2026.11.3" }
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

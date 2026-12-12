@@ -1,0 +1,30 @@
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use oc_kit::OcError;
+
+/// Every message is one sentence the owner can act on.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0}")]
+    Config(String),
+    #[error(transparent)]
+    Kit(#[from] OcError),
+}
+
+impl Error {
+    pub fn status(&self) -> StatusCode {
+        match self {
+            Self::Config(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Kit(e) => e.status(),
+        }
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Kit(e) => e.into_response(),
+            e => (e.status(), e.to_string()).into_response(),
+        }
+    }
+}
