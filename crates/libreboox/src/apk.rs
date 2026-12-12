@@ -276,6 +276,8 @@ mod axml {
     const TYPE_STRING: u8 = 0x03;
     const TYPE_INT_DEC: u8 = 0x10;
     const TYPE_INT_HEX: u8 = 0x11;
+    /// Longest string read from the pool: UTF-16 units, or bytes in a UTF-8 pool (1 KiB).
+    const MAX_STRING: usize = 1024;
 
     struct Strings<'a> {
         chunk: &'a [u8],
@@ -311,8 +313,11 @@ mod axml {
                         Some(((usize::from(first & 0x7f) << 8) | usize::from(*b.get(at + 1)?), 2))
                     }
                 };
-                let (_, n1) = len8(b, 0)?;
+                let (units, n1) = len8(b, 0)?;
                 let (bytes, n2) = len8(b, n1)?;
+                if units > MAX_STRING || bytes > MAX_STRING {
+                    return None;
+                }
                 let s = b.get(n1 + n2..n1 + n2 + bytes)?;
                 Some(String::from_utf8_lossy(s).into_owned())
             } else {
@@ -322,6 +327,9 @@ mod axml {
                 } else {
                     (((first & 0x7fff) << 16) | usize::from(u16_at(b, 2)?), 4)
                 };
+                if units > MAX_STRING {
+                    return None;
+                }
                 let raw = b.get(skip..skip.checked_add(units.checked_mul(2)?)?)?;
                 let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
                 Some(String::from_utf16_lossy(&units))
@@ -404,5 +412,76 @@ mod axml {
                 s.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
                     && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             })
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod tests {
+        use super::*;
+
+        /// A string pool chunk holding one string whose data is `data` (length prefix included).
+        fn pool(utf8: bool, data: &[u8]) -> Vec<u8> {
+            let mut c = Vec::new();
+            c.extend(0x0001u16.to_le_bytes()); // STRING_POOL
+            c.extend(28u16.to_le_bytes()); // header size
+            c.extend(u32::try_from(32 + data.len()).unwrap().to_le_bytes());
+            c.extend(1u32.to_le_bytes()); // one string
+            c.extend(0u32.to_le_bytes()); // no styles
+            c.extend((if utf8 { UTF8_FLAG } else { 0 }).to_le_bytes());
+            c.extend(32u32.to_le_bytes()); // strings start
+            c.extend(0u32.to_le_bytes()); // styles start
+            c.extend(0u32.to_le_bytes()); // offset of string 0
+            c.extend(data);
+            c
+        }
+
+        fn utf16(units: usize) -> Vec<u8> {
+            let mut d = Vec::new();
+            if units < 0x8000 {
+                d.extend(u16::try_from(units).unwrap().to_le_bytes());
+            } else {
+                d.extend((0x8000 | u16::try_from(units >> 16).unwrap()).to_le_bytes());
+                d.extend(u16::try_from(units & 0xffff).unwrap().to_le_bytes());
+            }
+            d.extend("a".repeat(units).encode_utf16().flat_map(u16::to_le_bytes));
+            d.extend([0, 0]);
+            d
+        }
+
+        fn utf8(bytes: usize) -> Vec<u8> {
+            let len = |n: usize| -> Vec<u8> {
+                if n < 0x80 {
+                    vec![u8::try_from(n).unwrap()]
+                } else {
+                    vec![0x80 | u8::try_from(n >> 8).unwrap(), u8::try_from(n & 0xff).unwrap()]
+                }
+            };
+            let mut d = len(bytes);
+            d.extend(len(bytes));
+            d.extend("a".repeat(bytes).bytes());
+            d.push(0);
+            d
+        }
+
+        #[test]
+        fn strings_over_one_kib_are_refused_before_decoding() {
+            for (utf8_pool, data, want) in [
+                (false, utf16(MAX_STRING), Some(MAX_STRING)),
+                (false, utf16(MAX_STRING + 1), None),
+                (false, utf16(0x8000 + 5), None),
+                (true, utf8(MAX_STRING), Some(MAX_STRING)),
+                (true, utf8(MAX_STRING + 1), None),
+            ] {
+                let chunk = pool(utf8_pool, &data);
+                let s = Strings::new(&chunk).unwrap();
+                assert_eq!(s.get(0).map(|t| t.len()), want, "utf8={utf8_pool} len={}", data.len());
+            }
+            // A long-form UTF-16 length that claims far more than the chunk holds: refused, not read.
+            let mut d = Vec::new();
+            d.extend(0xffffu16.to_le_bytes());
+            d.extend(0xffffu16.to_le_bytes());
+            let chunk = pool(false, &d);
+            assert_eq!(Strings::new(&chunk).unwrap().get(0), None);
+        }
     }
 }
