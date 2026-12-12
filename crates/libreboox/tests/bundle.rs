@@ -104,6 +104,11 @@ fn every_bundle_carries_the_companion_and_install_sh_installs_it() {
     assert!(prefix.join("bin/libreboox").exists());
     // User mode writes no config: it says which line points libreboox at this companion.
     assert!(text.contains(&format!("companion_apk = \"{}\"", installed.display())), "{text}");
+    // Sync Gateway is a system service; user mode points at the guide in one line.
+    assert!(
+        text.contains("Sync Gateway is set up only with --system") && text.contains("guide.md, section 2"),
+        "{text}"
+    );
 
     let next = fixture("same-key.apk");
     let dist2 = dir.path().join("dist2");
@@ -216,4 +221,158 @@ fn companion_lock_empty_is_linted_but_refused_for_a_release() {
         assert!(!run_with("--lint").0, "{bad}");
         assert!(!run_with("--check").0, "{bad}");
     }
+}
+
+/// The Sync Gateway packages install.sh pins: (file name, SHA-256), from its `gw_sha256`.
+fn gateway_pins() -> Vec<(String, String)> {
+    let script = std::fs::read_to_string(root().join("install.sh")).unwrap();
+    script
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("couchbase-sync-gateway-community_"))
+        .map(|l| {
+            let (name, rest) = l.split_once(") echo ").unwrap();
+            (format!("couchbase-sync-gateway-community_{name}"), rest.trim_end_matches(" ;;").to_owned())
+        })
+        .collect()
+}
+
+/// Couchbase's licence allows no redistribution, so install.sh downloads the package (or takes it
+/// from the deployer) and checks it against a pin; the guide's steps by hand name the same pins.
+#[test]
+fn gateway_pins_cover_both_arches_and_formats_and_match_the_docs() {
+    let pins = gateway_pins();
+    let names: Vec<_> = pins.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "couchbase-sync-gateway-community_3.2.2_x86_64.deb",
+            "couchbase-sync-gateway-community_3.2.2_x86_64.rpm",
+            "couchbase-sync-gateway-community_3.2.2_aarch64.deb",
+            "couchbase-sync-gateway-community_3.2.2_aarch64.rpm",
+        ]
+    );
+    let guide = std::fs::read_to_string(root().join("docs/guide.md")).unwrap();
+    let airgap = std::fs::read_to_string(root().join("AIRGAP.md")).unwrap();
+    for (name, sum) in &pins {
+        assert!(
+            sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{name}: {sum}"
+        );
+        assert!(guide.contains(&format!("{sum}  {name}")), "guide.md lacks the pin of {name}");
+        assert!(airgap.contains(name.as_str()), "AIRGAP.md lacks {name}");
+    }
+    // Nothing of it goes into a bundle.
+    let bundle_sh = std::fs::read_to_string(root().join("scripts/bundle.sh")).unwrap();
+    assert!(!bundle_sh.contains("couchbase-sync-gateway-community"));
+}
+
+/// Runs install.sh's Sync Gateway package step (lifted out of main; the system install needs root)
+/// with a fake apt-get and dpkg on PATH. Returns (succeeded, output, apt-get's arguments).
+fn gateway_package_step(dir: &Path, archive: Option<&Path>, pkg: Option<&Path>) -> (bool, String, String) {
+    let script = std::fs::read_to_string(root().join("install.sh")).unwrap();
+    let start = script.find("  gw_version=").unwrap();
+    let end = script.find("  # Sync Gateway's config from").unwrap();
+    let body = &script[start..end];
+    let fake = dir.join("fakebin");
+    std::fs::create_dir_all(&fake).unwrap();
+    let home = dir.join("gw-home");
+    // The fake apt-get "installs" the package: the binary and VERSION.txt appear.
+    let apt = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >{log:?}\nmkdir -p {home:?}/bin && : >{home:?}/bin/sync_gateway && echo 3.2.2-21 >{home:?}/VERSION.txt\n",
+        log = dir.join("apt.log"),
+        home = home
+    );
+    for (name, text) in [
+        ("apt-get", apt.as_str()),
+        ("dpkg", "#!/bin/sh\nexit 0\n"),
+        ("curl", "#!/bin/sh\necho curl must not run >&2\nexit 9\n"),
+    ] {
+        let p = fake.join(name);
+        std::fs::write(&p, text).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let arch = if std::env::consts::ARCH == "aarch64" { "aarch64" } else { "x86_64" };
+    let sh = format!(
+        "set -eu\napp=libreboox\nenvp=LIBREBOOX\nwork={work:?}\ngiven_archive={ga:?}\ngw_pkg={pkg:?}\n\
+         say() {{ echo \"$*\"; }}\nsum_of() {{ sha256sum \"$1\" | cut -d' ' -f1; }}\n\
+         uname() {{ echo {arch}; }}\n{body}\ngw_home={home:?}\ngateway_package\n",
+        ga = archive.map(|a| a.display().to_string()).unwrap_or_default(),
+        pkg = pkg.map(|a| a.display().to_string()).unwrap_or_default(),
+    );
+    let o = Command::new("sh")
+        .arg("-c")
+        .arg(sh)
+        .env("PATH", format!("{}:{}", fake.display(), std::env::var("PATH").unwrap()))
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    (o.status.success(), text, std::fs::read_to_string(dir.join("apt.log")).unwrap_or_default())
+}
+
+#[test]
+fn archive_mode_without_the_package_skips_with_the_commands_and_never_downloads() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("libreboox-x.tar.gz");
+    std::fs::write(&archive, "x").unwrap();
+    let (ok, text, apt) = gateway_package_step(dir.path(), Some(&archive), None);
+    assert!(!ok, "{text}");
+    assert!(text.contains("--archive never downloads") && text.contains("curl -fsSLO --proto '=https' https://packages.couchbase.com/releases/couchbase-sync-gateway/3.2.2/couchbase-sync-gateway-community_3.2.2_"), "{text}");
+    assert!(
+        text.contains("| sha256sum -c")
+            && text.contains(&format!("sh install.sh --archive '{}' --system", archive.display())),
+        "{text}"
+    );
+    assert!(!text.contains("curl must not run") && apt.is_empty(), "{text}");
+}
+
+#[test]
+fn a_package_that_does_not_match_the_pin_is_not_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("libreboox-x.tar.gz");
+    std::fs::write(&archive, "x").unwrap();
+    let pkg = dir.path().join("other.deb");
+    std::fs::write(&pkg, "not couchbase").unwrap();
+    let (ok, text, apt) = gateway_package_step(dir.path(), Some(&archive), Some(&pkg));
+    assert!(!ok && text.contains("does not match the pinned SHA-256"), "{text}");
+    assert!(apt.is_empty(), "{apt}");
+}
+
+/// With the real package next to the archive (only when it is at hand: `LIBREBOOX_TEST_GATEWAY_DEB`
+/// names the deb for this machine's architecture), apt-get gets it with no repository lists.
+#[test]
+fn archive_mode_installs_the_package_next_to_the_archive_without_repositories() {
+    let Some(deb) = std::env::var_os("LIBREBOOX_TEST_GATEWAY_DEB") else {
+        eprintln!("skipped: set LIBREBOOX_TEST_GATEWAY_DEB to the Sync Gateway 3.2.2 deb");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("libreboox-x.tar.gz");
+    std::fs::write(&archive, "x").unwrap();
+    let deb = Path::new(&deb);
+    std::fs::copy(deb, dir.path().join(deb.file_name().unwrap())).unwrap();
+    let (ok, text, apt) = gateway_package_step(dir.path(), Some(&archive), None);
+    assert!(ok, "{text}");
+    assert!(text.contains("Installed Sync Gateway 3.2.2-21."), "{text}");
+    assert!(apt.contains("Dir::State::Lists=") && apt.lines().last().unwrap().ends_with(".deb"), "{apt}");
+}
+
+#[test]
+fn a_missing_gateway_package_stops_before_anything_is_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("prefix");
+    let o = Command::new("sh")
+        .arg(root().join("install.sh"))
+        .arg("--archive")
+        .arg(root().join("Cargo.toml"))
+        .arg("--prefix")
+        .arg(&prefix)
+        .arg("--gateway-package")
+        .arg(dir.path().join("absent.deb"))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Sync Gateway package not found"));
+    assert!(!prefix.exists());
 }

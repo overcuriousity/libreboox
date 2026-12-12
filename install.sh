@@ -12,7 +12,7 @@ main() {
   repo=@REPO@
 
   usage() {
-    echo "Usage: install.sh [--archive FILE] [--system] [--prefix DIR]" >&2
+    echo "Usage: install.sh [--archive FILE] [--system] [--prefix DIR] [--gateway-package FILE]" >&2
     exit 2
   }
   die() { echo "$*" >&2; exit 1; }
@@ -115,15 +115,25 @@ main() {
     ' "$bundle/config.example.toml" >"$staged"
   }
 
+  # with_unit_env CMD [ARG...]: runs CMD with the unit's Environment= and nothing else of root's.
+  with_unit_env() {
+    env_line=""
+    [ -f "$unit" ] && env_line=$(systemctl show -p Environment --value "$app" 2>/dev/null || true)
+    # systemctl show quotes each KEY=VALUE word shell-style, so eval splits them as the unit sees them.
+    # env -i keeps root's own overrides out. The command goes behind the unit's words.
+    (
+      n=$#
+      eval "set -- \"\$@\" $env_line"
+      while [ "$n" -gt 0 ]; do set -- "$@" "$1"; shift; n=$((n - 1)); done
+      exec env -i PATH="$PATH" "$@"
+    )
+  }
+
   # check_config BIN CONFIG: runs check-config with the unit's Environment=, sets cc_bind and cc_url.
   check_config() {
     cc_bin=$1
     cc_cfg=$2
-    env_line=""
-    [ -f "$unit" ] && env_line=$(systemctl show -p Environment --value "$app" 2>/dev/null || true)
-    # systemctl show quotes each KEY=VALUE word shell-style, so eval splits them as the unit sees them.
-    # env -i keeps root's own overrides out of the check.
-    if ! (eval "set -- $env_line"; env -i PATH="$PATH" "$@" "$cc_bin" check-config --config "$cc_cfg") >"$work/check.out" 2>&1; then
+    if ! with_unit_env "$cc_bin" check-config --config "$cc_cfg" >"$work/check.out" 2>&1; then
       return 1
     fi
     cc_bind=$(sed -n 's/^bind=//p' "$work/check.out")
@@ -192,8 +202,9 @@ main() {
     say "  Config:   /etc/$app/config.toml"
     say "  Status:   systemctl status $app"
     say "  Logs:     journalctl -u $app -f"
+    say "  Gateway:  $gw_note"
+    say "Next: nginx, as $prefix/share/$app/guide.md describes."
     show_owner
-    say "Next: Sync Gateway and nginx, as $prefix/share/$app/guide.md describes."
   }
 
   # The first start writes the owner's password to a root-only file; show it once, here on the
@@ -263,7 +274,6 @@ main() {
     if ! systemctl enable --now "$app" || ! wait_healthy "$cc_bind" "$cc_url"; then
       die "$app did not become healthy. See: journalctl -u $app -n 50"
     fi
-    summary
   }
 
   backup() {
@@ -376,17 +386,18 @@ main() {
     trap - INT TERM HUP
     prune_backups || echo "Warning: could not prune old backups in /var/backups/$app." >&2
     say "Updated $app from $old to $version."
-    summary
   }
 
   archive=""
   system=0
   prefix=""
+  gw_pkg=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --archive) [ $# -ge 2 ] || usage; archive=$2; shift 2 ;;
       --system) system=1; shift ;;
       --prefix) [ $# -ge 2 ] || usage; prefix=$2; shift 2 ;;
+      --gateway-package) [ $# -ge 2 ] || usage; gw_pkg=$2; shift 2 ;;
       -h|--help) usage ;;
       *) echo "Unknown option: $1" >&2; usage ;;
     esac
@@ -400,6 +411,7 @@ main() {
   if [ -n "$archive" ]; then
     case "$archive" in /*) given_archive=$archive ;; *) given_archive="$(pwd)/$archive" ;; esac
   fi
+  if [ -n "$gw_pkg" ] && [ ! -f "$gw_pkg" ]; then die "Sync Gateway package not found: $gw_pkg"; fi
   if [ "$system" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
     die "Run as root for --system; this script never calls sudo."
   fi
@@ -429,10 +441,13 @@ main() {
     envp=$(printf '%s' "$app" | tr 'a-z-' 'A-Z_')
   fi
   bin="$prefix/bin/$app"
+  [ -n "$gw_pkg" ] || gw_pkg=$(env_of GATEWAY_PACKAGE)
+  if [ -n "$gw_pkg" ] && [ ! -f "$gw_pkg" ]; then die "Sync Gateway package not found: $gw_pkg"; fi
 
   # The couchbase-sync-gateway package enables its own sync_gateway service on every install and
   # upgrade, on every interface; this drop-in keeps it from ever starting. Ours is sync-gateway.
   quiet_package_gateway() {
+    [ "$(env_of GATEWAY)" = 0 ] && return 0
     d=/etc/systemd/system/sync_gateway.service.d
     [ -f "$d/libreboox.conf" ] && return 0
     mkdir -p "$d"
@@ -440,6 +455,212 @@ main() {
       'ConditionPathExists=/nonexistent-libreboox-disabled' >"$d/libreboox.conf"
     systemctl daemon-reload
     say "Wrote $d/libreboox.conf: the package's own sync_gateway service never starts."
+  }
+
+  # Sync Gateway Community, the version libreboox is tested with. Couchbase's Community Edition
+  # licence allows no redistribution, so no bundle carries it: an online install downloads it from
+  # Couchbase, --archive takes it from --gateway-package or from next to the archive. Either way it
+  # must match the SHA-256 pinned here (a .sha256 file next to the download proves nothing).
+  gw_version=3.2.2
+  gw_base=https://packages.couchbase.com/releases/couchbase-sync-gateway/$gw_version
+  gw_sha256() {
+    case "$1" in
+      couchbase-sync-gateway-community_3.2.2_x86_64.deb) echo c231f481de0ae9262166a7b8c5159d1b455af9abfac44f9090e0c5916ba43472 ;;
+      couchbase-sync-gateway-community_3.2.2_x86_64.rpm) echo 31d5c2ad1b2ec55b3873aeca6f5e62c332783ab29958d16ead091a305089833d ;;
+      couchbase-sync-gateway-community_3.2.2_aarch64.deb) echo 50d939e297e1d85b18432397782b5116aeb57b4e5ab2e7a60c1999639897774f ;;
+      couchbase-sync-gateway-community_3.2.2_aarch64.rpm) echo dd2bbbd57acacbd7a37f9a242fa94fb3265414423ef4eac9869e7fa7066fe02f ;;
+      *) return 1 ;;
+    esac
+  }
+  gw_home=/opt/couchbase-sync-gateway
+  gw_conf=/etc/sync-gateway/$app.json
+  gw_unit=/etc/systemd/system/sync-gateway.service
+  gw_note="not set up"
+
+  # gw_skip MESSAGE...: Sync Gateway stays as it is; the rest of the install stands.
+  gw_skip() {
+    echo "Sync Gateway: $1" >&2
+    shift
+    for l in "$@"; do echo "  $l" >&2; done
+    gw_note="not set up; see the message above"
+    return 1
+  }
+
+  # Sets gw_have to the installed Sync Gateway's version, empty when there is none.
+  gateway_installed() {
+    gw_have=""
+    [ -e "$gw_home/bin/sync_gateway" ] || return 0
+    gw_have=$(head -n 1 "$gw_home/VERSION.txt" 2>/dev/null || true)
+    [ -n "$gw_have" ] || gw_have=unknown
+  }
+
+  # Installs the pinned package unless that version is there already.
+  gateway_package() {
+    gateway_installed
+    case "$gw_have" in
+      '') ;;
+      "$gw_version"|"$gw_version"-*) say "Sync Gateway $gw_have is installed; keeping it."; return 0 ;;
+      *) gw_skip "version $gw_have is installed, libreboox is tested with $gw_version; left as it is." \
+        "libreboox's unit and config are not set up; docs/guide.md section 2 has the steps by hand." \
+        "To silence this, set ${envp}_GATEWAY=0." ; return 1 ;;
+    esac
+    case "$(uname -m)" in
+      x86_64|amd64) gw_arch=x86_64 ;;
+      aarch64|arm64) gw_arch=aarch64 ;;
+      *) gw_skip "Couchbase builds no $gw_version package for $(uname -m)."; return 1 ;;
+    esac
+    if command -v apt-get >/dev/null 2>&1 && command -v dpkg >/dev/null 2>&1; then
+      gw_fmt=deb
+    elif command -v dnf >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1; then
+      gw_fmt=rpm
+    else
+      gw_skip "this system has neither apt-get nor dnf; install Couchbase's package by hand as docs/guide.md section 2 describes."
+      return 1
+    fi
+    gw_name=couchbase-sync-gateway-community_${gw_version}_$gw_arch.$gw_fmt
+    gw_want=$(gw_sha256 "$gw_name")
+    gw_file=$gw_pkg
+    if [ -z "$gw_file" ] && [ -n "$given_archive" ] && [ -f "$(dirname "$given_archive")/$gw_name" ]; then
+      gw_file="$(dirname "$given_archive")/$gw_name"
+    fi
+    if [ -z "$gw_file" ] && [ -n "$given_archive" ]; then
+      gw_skip "--archive never downloads, and no $gw_name was given (--gateway-package) or found next to the archive." \
+        "On a machine with network:" \
+        "  curl -fsSLO --proto '=https' $gw_base/$gw_name" \
+        "  echo '$gw_want  $gw_name' | sha256sum -c" \
+        "Put it next to the archive (or pass it with --gateway-package FILE) and run this installer again:" \
+        "  sh install.sh --archive '$given_archive' --system"
+      return 1
+    fi
+    if [ -z "$gw_file" ]; then
+      command -v curl >/dev/null 2>&1 || { gw_skip "curl is needed to download $gw_name."; return 1; }
+      say "Downloading $gw_name from Couchbase"
+      if ! curl -fsSL --proto '=https' --proto-redir '=https' -o "$work/$gw_name" "$gw_base/$gw_name"; then
+        gw_skip "download failed: $gw_base/$gw_name" "Run this installer again later, or pass --gateway-package FILE."
+        return 1
+      fi
+      gw_file="$work/$gw_name"
+    fi
+    if [ "$(sum_of "$gw_file")" != "$gw_want" ]; then
+      gw_skip "$gw_file does not match the pinned SHA-256 of $gw_name ($gw_want); nothing installed." \
+        "It is damaged, altered, or another file; libreboox needs $gw_name exactly."
+      return 1
+    fi
+    # A copy under the work directory, with the name the package manager expects of a local file.
+    if [ "$gw_file" != "$work/$gw_name" ]; then
+      cp "$gw_file" "$work/$gw_name" || { gw_skip "cannot copy $gw_file to $work."; return 1; }
+    fi
+    say "Installing $gw_name"
+    # --archive never touches the network: the package manager sees no repository, so it can only
+    # take dependencies that are installed already.
+    if [ "$gw_fmt" = deb ]; then
+      set --
+      if [ -n "$given_archive" ]; then
+        mkdir -p "$work/apt-lists/partial"
+        set -- -o "Dir::State::Lists=$work/apt-lists"
+      fi
+      DEBIAN_FRONTEND=noninteractive apt-get install -y "$@" "$work/$gw_name" >"$work/gw.log" 2>&1
+    else
+      # Couchbase's rpm carries no digests, which dnf and rpm refuse by default (Fedora 43: "no
+      # digest"). The whole file matched the SHA-256 pinned above, a stronger check; rpm alone needs
+      # no repository either. Its few dependencies (glibc, zlib, sh) are part of every install.
+      rpm -i --nodigest --nosignature "$work/$gw_name" >"$work/gw.log" 2>&1
+    fi
+    gw_rc=$?
+    gateway_installed
+    case "$gw_rc:$gw_have" in
+      0:"$gw_version"*) say "Installed Sync Gateway $gw_have." ;;
+      *)
+        tail -n 15 "$work/gw.log" >&2
+        if [ "$gw_fmt" = deb ]; then gw_cmd="apt-get install ./$gw_name"; else gw_cmd="rpm -i --nodigest --nosignature $gw_name"; fi
+        gw_skip "installing $gw_name failed (above)." "Fix the cause (a missing dependency?), then run $gw_cmd, and this installer again."
+        return 1
+        ;;
+    esac
+  }
+
+  # Sync Gateway's config from libreboox's, written once; ${envp}_GATEWAY_RECONFIGURE=1 rewrites it.
+  gateway_config() {
+    if [ -f "$gw_conf" ] && [ "$(env_of GATEWAY_RECONFIGURE)" != 1 ]; then
+      say "Keeping the existing $gw_conf."
+      return 0
+    fi
+    rm -f "$gw_conf.new"
+    if ! { install -d -m 0700 /etc/sync-gateway && chmod 0700 /etc/sync-gateway &&
+      with_unit_env "$bin" gateway-configure --config "/etc/$app/config.toml" --out "$gw_conf.new" >"$work/gw.log" 2>&1 &&
+      mv -f "$gw_conf.new" "$gw_conf"; }; then
+      cat "$work/gw.log" >&2
+      rm -f "$gw_conf.new"
+      gw_skip "could not write $gw_conf." \
+        "Fix the cause, then: $bin gateway-configure --config /etc/$app/config.toml --out $gw_conf"
+      return 1
+    fi
+    say "Wrote $gw_conf"
+    gw_changed=1
+  }
+
+  # libreboox's unit for Sync Gateway; an edited one stays, as with libreboox's own unit.
+  gateway_unit() {
+    [ -f "$bundle/sync-gateway.service" ] || { gw_skip "the bundle has no sync-gateway.service."; return 1; }
+    gw_new=$(sum_of "$bundle/sync-gateway.service")
+    gw_rec="/etc/$app/.sync-gateway-unit.sha256"
+    gw_cur=""
+    [ -f "$gw_unit" ] && gw_cur=$(sum_of "$gw_unit")
+    if [ "$gw_cur" = "$gw_new" ]; then
+      :
+    elif [ -z "$gw_cur" ] || [ "$(cat "$gw_rec" 2>/dev/null)" = "$gw_cur" ]; then
+      install -m 0644 "$bundle/sync-gateway.service" "$gw_unit" || { gw_skip "cannot write $gw_unit."; return 1; }
+      say "Wrote $gw_unit"
+      gw_changed=1
+    else
+      install -m 0644 "$bundle/sync-gateway.service" "$gw_unit.new" || true
+      say "$gw_unit was edited, so it stays; the new unit is $gw_unit.new."
+      systemctl daemon-reload
+      return 0
+    fi
+    echo "$gw_new" >"$gw_rec" || true
+    systemctl daemon-reload
+  }
+
+  # Starts (or, after a change, restarts) sync-gateway and waits for its admin API on loopback.
+  gateway_start() {
+    if systemctl is-active --quiet sync-gateway; then
+      if [ "$gw_changed" = 1 ]; then systemctl restart sync-gateway || true; fi
+      systemctl enable --quiet sync-gateway || true
+    else
+      systemctl enable --now sync-gateway || true
+    fi
+    gw_admin=$(sed -n 's/^ *"adminInterface": *"\([^"]*\)".*/\1/p' "$gw_conf" | head -n 1)
+    [ -n "$gw_admin" ] || gw_admin=127.0.0.1:4985
+    if ! command -v curl >/dev/null 2>&1; then
+      if systemctl is-active --quiet sync-gateway; then
+        gw_note="running (admin API on $gw_admin; not checked without curl)"
+        return 0
+      fi
+      gw_skip "sync-gateway is not running. See: journalctl -u sync-gateway -n 50"
+      return 1
+    fi
+    deadline=$(($(date +%s) + 60))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      if gw_dbs=$(curl -fsS --noproxy '*' --max-time 2 "http://$gw_admin/_all_dbs" 2>/dev/null); then
+        gw_dbs=$(printf '%s' "$gw_dbs" | tr -d '[]" ')
+        gw_note="running; admin API answers on $gw_admin (database ${gw_dbs:-none})"
+        say "Sync Gateway answers on $gw_admin."
+        return 0
+      fi
+      sleep 1
+    done
+    gw_skip "sync-gateway did not answer on $gw_admin within 60 s. See: journalctl -u sync-gateway -n 50"
+  }
+
+  # Sync Gateway next to libreboox: package, config, unit, service. Never stops the install.
+  gateway() {
+    if [ "$(env_of GATEWAY)" = 0 ]; then
+      gw_note="not set up (${envp}_GATEWAY=0)"
+      return 0
+    fi
+    gw_changed=0
+    gateway_package && gateway_config && gateway_unit && gateway_start
   }
 
   if [ "$system" -eq 1 ]; then
@@ -456,6 +677,9 @@ main() {
       [ -n "$old" ] || die "Cannot run $bin to read the installed version."
       force=$(env_of FORCE)
       if [ "$old" = "$version" ] && [ "$force" != 1 ]; then
+        # Sync Gateway may be missing from an earlier run (an --archive without the package).
+        gateway || true
+        say "Sync Gateway: $gw_note"
         say "$app is already at $version; set ${envp}_FORCE=1 to reinstall."
         exit 0
       fi
@@ -466,6 +690,7 @@ main() {
       fi
       update
     fi
+    gateway || true
   else
     install_bin "$bundle/$app"
     say "Installed $bin"
@@ -490,7 +715,11 @@ main() {
     fi
   fi
   say "Reverse proxy template: $doc/nginx.conf"
-  say "Sync Gateway unit and guide: $doc/sync-gateway.service, $doc/guide.md"
+  if [ "$system" -eq 1 ]; then
+    summary
+  else
+    say "Sync Gateway is set up only with --system; for a user install see $doc/guide.md, section 2."
+  fi
 }
 
 main "$@"

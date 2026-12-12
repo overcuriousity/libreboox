@@ -20,7 +20,7 @@ On a machine that can reach GitHub, as a system service:
 curl -fsSL https://github.com/overcuriousity/libreboox/releases/latest/download/install.sh | sudo sh -s -- --system
 ```
 
-It asks for the public https address the tablet and browser use (or set `LIBREBOOX_PUBLIC_URL`) and prints the owner's sign-in at the end. For your user only, leave out `sudo` and `--system`. For offline install (`--archive`), update and rollback, see [AIRGAP.md](AIRGAP.md).
+It asks for the public https address the tablet and browser use (or set `LIBREBOOX_PUBLIC_URL`) and prints the owner's sign-in at the end. With `--system` it also sets up Sync Gateway 3.2.2 Community, downloaded from Couchbase and checked against a pinned SHA-256 (`LIBREBOOX_GATEWAY=0` skips it). For your user only, leave out `sudo` and `--system`. For offline install (`--archive`), update and rollback, see [AIRGAP.md](AIRGAP.md).
 
 libreboox exposes no DNS service and opens no outbound connection unless configured.
 

@@ -1,6 +1,6 @@
 # Airgapped install
 
-Every release can be installed on a machine with no network access. Sync Gateway is a separate package; carry it across too, as [docs/guide.md](docs/guide.md) describes.
+Every release can be installed on a machine with no network access. Sync Gateway is Couchbase's package, which libreboox may not redistribute: carry it across next to the bundle (below), and `install.sh --system` installs it from there.
 
 ## What to carry across
 
@@ -12,6 +12,23 @@ Download these from the release page on a connected machine:
 | `install.sh` | the installer, also inside each bundle |
 | `SHA256SUMS` | checksums of the release files |
 | `libreboox-<version>-src-vendored.tar.gz` | optional: source with every dependency vendored, to build without network |
+
+And from Couchbase, the Sync Gateway package for the target machine (for `--system`):
+
+| Package | For |
+|---|---|
+| `couchbase-sync-gateway-community_3.2.2_x86_64.deb` | Debian, Ubuntu on x86_64 |
+| `couchbase-sync-gateway-community_3.2.2_x86_64.rpm` | Fedora, RHEL on x86_64 |
+| `couchbase-sync-gateway-community_3.2.2_aarch64.deb` | Debian, Ubuntu on aarch64 |
+| `couchbase-sync-gateway-community_3.2.2_aarch64.rpm` | Fedora, RHEL on aarch64 |
+
+```sh
+curl -fsSLO --proto '=https' https://packages.couchbase.com/releases/couchbase-sync-gateway/3.2.2/couchbase-sync-gateway-community_3.2.2_x86_64.deb
+```
+
+`install.sh` checks it against the SHA-256 it pins (listed in [docs/guide.md](docs/guide.md), section 2) and refuses any other file. Put it in the same directory as the bundle, or name it with `--gateway-package FILE`. Without it, the install goes ahead without Sync Gateway and prints the commands that finish it; once the package is there, run the same `install.sh` command again (it sets up Sync Gateway even when libreboox is already at that version).
+
+Offline, the package manager sees no repository, so the package's dependencies must be installed already: on Debian and Ubuntu `libc6`, `zlib1g`, `lsb-base` (on Debian 13, `sysvinit-utils` provides it) and `systemd`; on Fedora and RHEL glibc, zlib and `shadow-utils`. If one is missing, the installer shows the package manager's message; carry that package across and install it first.
 
 Check the downloads before you carry them across:
 
@@ -39,6 +56,8 @@ sh install.sh --archive libreboox-<version>-x86_64-unknown-linux-musl-offline.ta
 
 The installer checks every file against the bundle's `SHA256SUMS`. If any file has changed, it stops with "Checksum mismatch".
 
+With `--system` it then sets up Sync Gateway: the package from next to the archive (or `--gateway-package FILE`), `/etc/sync-gateway/libreboox.json`, `sync-gateway.service`, started and checked on its loopback admin port. Details: [docs/guide.md](docs/guide.md), section 2.
+
 ### Online install
 
 On a machine that can reach GitHub, the installer downloads the bundle itself and checks it against the release's `SHA256SUMS`. For one release:
@@ -62,6 +81,8 @@ The installer refuses to install an older version over a newer one ("downgrade f
 
 The check runs as root, outside the service. It uses the unit's `Environment=` lines, so drop-in overrides count. It does not read `EnvironmentFile=`, and a secret file it cannot read (such as one under `/run/credentials/`) is skipped. A setting that comes only from there is first tested when the service starts, and a failure then triggers the rollback. A `_FILE` variable for a setting that is not a secret, such as `LIBREBOOX__BIND_FILE`, must point at a file root can read, or the check fails.
 
+After a successful update, the installer sets up Sync Gateway if it is not installed yet (as on a first install); an installed Sync Gateway 3.2.2, its config and an edited unit stay as they are, and a changed config or unit restarts it.
+
 The files in `/usr/local/share/libreboox/`, `companion.apk` among them, are replaced only after the new version runs healthy, so a rollback leaves the old companion next to the old binary. A running libreboox picks up a replaced `companion.apk` without a restart.
 
 After a rollback, the data the new version left is kept as `/var/lib/private/libreboox.failed.<backup name>`; delete it by hand once you no longer need it.
@@ -79,6 +100,9 @@ Set these in the environment of `sh install.sh`. Every question the installer as
 | `LIBREBOOX_PUBLIC_URL` | the https address the tablet and browser use; required on a first install (asked for when not set) |
 | `LIBREBOOX_BIND` | the listen address, default `127.0.0.1:8080`; first install |
 | `LIBREBOOX_ASSUME_DEFAULTS=1` | take the defaults without asking, even with a terminal |
+| `LIBREBOOX_GATEWAY=0` | set up no Sync Gateway (no package, drop-in, config or unit), for one of your own; `--system` only |
+| `LIBREBOOX_GATEWAY_PACKAGE` | the Sync Gateway package file, like `--gateway-package FILE` |
+| `LIBREBOOX_GATEWAY_RECONFIGURE=1` | rewrite `/etc/sync-gateway/libreboox.json` from libreboox's config and restart Sync Gateway; without it an existing file stays |
 
 Without a terminal the installer takes the defaults. If a required value such as `public_url` is missing, it stops before writing anything.
 
@@ -138,4 +162,4 @@ systemd-run --pty --wait -p DynamicUser=yes -p User=libreboox -p StateDirectory=
   /usr/local/bin/libreboox owner-password --config /etc/libreboox/config.toml
 ```
 
-Sync Gateway, nginx and the tablet: [docs/guide.md](docs/guide.md).
+nginx and the tablet: [docs/guide.md](docs/guide.md).

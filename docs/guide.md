@@ -34,7 +34,7 @@ For your user only, leave out `sudo` and `--system`. Offline, from a release bun
 LIBREBOOX_PUBLIC_URL=https://libreboox.example.org sh install.sh --archive libreboox-<version>-x86_64-unknown-linux-musl-offline.tar.gz --system
 ```
 
-This installs `/usr/local/bin/libreboox`, `/etc/libreboox/config.toml` and the hardened unit `libreboox.service` (dynamic user, data in `/var/lib/libreboox`), and starts it. Updates and rollback: see `AIRGAP.md` (next to this guide in `/usr/local/share/libreboox/`, and at the top of the source tree). The bundle's other files land in `/usr/local/share/libreboox/`, among them `companion.apk`, the companion the USB setup installs (section 7).
+This installs `/usr/local/bin/libreboox`, `/etc/libreboox/config.toml` and the hardened unit `libreboox.service` (dynamic user, data in `/var/lib/libreboox`), and starts it; with `--system` it then sets up Sync Gateway (section 2). Updates and rollback: see `AIRGAP.md` (next to this guide in `/usr/local/share/libreboox/`, and at the top of the source tree). The bundle's other files land in `/usr/local/share/libreboox/`, among them `companion.apk`, the companion the USB setup installs (section 7).
 
 From source, a static binary:
 
@@ -56,17 +56,45 @@ A Nextcloud account over plain `http` is accepted only for an address on your ow
 
 libreboox needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) storage. Other versions are untested.
 
-1. Download the package from Couchbase and check it:
+`install.sh --system` sets it up on Debian and Ubuntu (apt) and on Fedora and RHEL (dnf and rpm), x86_64 and aarch64, on a first install, on an update of a libreboox that has none yet, and on a re-run:
+
+- the package: an online install downloads `couchbase-sync-gateway-community_3.2.2_<arch>.<deb|rpm>` from `packages.couchbase.com` (https only) and checks it against the SHA-256 pinned in `install.sh` (table below). Couchbase's Community Edition licence does not allow redistributing it, so no libreboox bundle carries it; with `--archive`, which never uses the network, pass it with `--gateway-package FILE` or put it next to the archive (`AIRGAP.md`). A 3.2.2 already installed stays; another version is left alone with a warning, and the steps below are skipped;
+- the drop-in that keeps the package's own `sync_gateway` service from ever starting (step 3 below), written before the package is installed;
+- `/etc/sync-gateway/libreboox.json` from libreboox's config, only when it is missing (`LIBREBOOX_GATEWAY_RECONFIGURE=1` rewrites it);
+- libreboox's unit `sync-gateway.service` (an edited one stays, the new one is written next to it as `.new`), enabled and started; the installer waits until the admin API answers on loopback and reports it in its summary.
+
+If a step fails, the installer says why and how to finish; libreboox itself stays installed. `LIBREBOOX_GATEWAY=0` skips all of it, for a Sync Gateway of your own. A user install (without `--system`) sets up no Sync Gateway. Other distributions: install the package by hand (step 2), then run `install.sh` again.
+
+| Package | SHA-256 |
+|---|---|
+| `couchbase-sync-gateway-community_3.2.2_x86_64.deb` | `c231f481de0ae9262166a7b8c5159d1b455af9abfac44f9090e0c5916ba43472` |
+| `couchbase-sync-gateway-community_3.2.2_x86_64.rpm` | `31d5c2ad1b2ec55b3873aeca6f5e62c332783ab29958d16ead091a305089833d` |
+| `couchbase-sync-gateway-community_3.2.2_aarch64.deb` | `50d939e297e1d85b18432397782b5116aeb57b4e5ab2e7a60c1999639897774f` |
+| `couchbase-sync-gateway-community_3.2.2_aarch64.rpm` | `dd2bbbd57acacbd7a37f9a242fa94fb3265414423ef4eac9869e7fa7066fe02f` |
+
+### By hand
+
+The same steps without the installer, for another distribution or to see what it does:
+
+1. Download the package from Couchbase and check it against the pin above (not only against the `.sha256` file next to it, which comes from the same place):
 
    ```sh
    base=https://packages.couchbase.com/releases/couchbase-sync-gateway/3.2.2
-   curl -fsSLO $base/couchbase-sync-gateway-community_3.2.2_x86_64.deb       # or _x86_64.rpm, _aarch64.deb
-   curl -fsSL $base/couchbase-sync-gateway-community_3.2.2_x86_64.deb.sha256 | sha256sum -c
+   curl -fsSLO --proto '=https' $base/couchbase-sync-gateway-community_3.2.2_x86_64.deb
+   echo 'c231f481de0ae9262166a7b8c5159d1b455af9abfac44f9090e0c5916ba43472  couchbase-sync-gateway-community_3.2.2_x86_64.deb' | sha256sum -c
    ```
 
-2. Install it (`apt install ./couchbase-sync-gateway-community_3.2.2_x86_64.deb`, or `dnf install` the rpm). The binary lands in `/opt/couchbase-sync-gateway/bin/sync_gateway`.
+   For the other packages, use their names and hashes from the table:
 
-3. Stop the package's own service, and keep it from ever starting again. The package enables and starts `sync_gateway` on every install and upgrade, with an in-memory database, listening on `:4984` on every interface. `install.sh --system` writes the drop-in below if it is missing; by hand:
+   ```sh
+   echo '31d5c2ad1b2ec55b3873aeca6f5e62c332783ab29958d16ead091a305089833d  couchbase-sync-gateway-community_3.2.2_x86_64.rpm' | sha256sum -c
+   echo '50d939e297e1d85b18432397782b5116aeb57b4e5ab2e7a60c1999639897774f  couchbase-sync-gateway-community_3.2.2_aarch64.deb' | sha256sum -c
+   echo 'dd2bbbd57acacbd7a37f9a242fa94fb3265414423ef4eac9869e7fa7066fe02f  couchbase-sync-gateway-community_3.2.2_aarch64.rpm' | sha256sum -c
+   ```
+
+2. Write the drop-in of step 3 first, then install the package: `apt-get install ./couchbase-sync-gateway-community_3.2.2_x86_64.deb`, or `rpm -i --nodigest --nosignature couchbase-sync-gateway-community_3.2.2_x86_64.rpm` (Couchbase's rpm carries no digests, which `dnf` and `rpm` refuse by default since Fedora 43; the SHA-256 check above replaces them). The binary lands in `/opt/couchbase-sync-gateway/bin/sync_gateway`.
+
+3. Keep the package's own service from ever starting. The package enables and starts `sync_gateway` on every install and upgrade, with an in-memory database, listening on `:4984` on every interface. `install.sh --system` writes this drop-in if it is missing (not with `LIBREBOOX_GATEWAY=0`); by hand:
 
    ```sh
    systemctl disable --now sync_gateway
@@ -84,7 +112,7 @@ libreboox needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) s
    libreboox gateway-configure --config /etc/libreboox/config.toml --out /etc/sync-gateway/libreboox.json
    ```
 
-   The file is root-only (0600). `deploy/sync-gateway.json.example` shows what it looks like. Run this again after changing `[app.gateway]` in libreboox's config, then restart Sync Gateway.
+   The file is root-only (0600). `deploy/sync-gateway.json.example` shows what it looks like. Run this again after changing `[app.gateway]` in libreboox's config, then restart Sync Gateway (or run `install.sh` again with `LIBREBOOX_GATEWAY_RECONFIGURE=1`).
 
 5. Install libreboox's unit for it and start it:
 
@@ -94,9 +122,11 @@ libreboox needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) s
    systemctl enable --now sync-gateway
    ```
 
-   It runs the package's binary with `--disable_persistent_config=true` (rosmar cannot keep a database defined over the REST API; the config file defines it) and with admin and metrics authentication off (rosmar cannot authenticate). Data is in `/var/lib/sync-gateway/rosmar`. It logs to the journal at warning level and writes no log files; the startup line "No log_file_path property specified" is expected.
+### What runs
 
-6. The Status page in libreboox shows "Gateway admin" and "Database configured" as "Yes". libreboox waits for Sync Gateway on its own; until then replication answers 503 and everything else works.
+`sync-gateway.service` runs the package's binary with `--disable_persistent_config=true` (rosmar cannot keep a database defined over the REST API; the config file defines it) and with admin and metrics authentication off (rosmar cannot authenticate). The config reaches it as a systemd credential (`LoadCredential=`). Data is in `/var/lib/sync-gateway/rosmar`. It logs to the journal at warning level and writes no log files; the startup line "No log_file_path property specified" is expected.
+
+The Status page in libreboox shows "Gateway admin" and "Database configured" as "Yes". libreboox waits for Sync Gateway on its own; until then replication answers 503 and everything else works. (On a first install libreboox starts before Sync Gateway, so its journal has one "Sync Gateway check failed" line from that start; the Status page checks afresh each time.)
 
 **The admin API has no authentication.** Binding it to `127.0.0.1` is its only protection, plus the unit's IP filter (`IPAddressAllow=localhost`). Anyone with a shell on this server can read and change every note through it. That is accepted because the server has a single owner and no other users. Do not run this setup on a shared server.
 
