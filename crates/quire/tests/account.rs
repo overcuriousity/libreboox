@@ -227,7 +227,7 @@ async fn expired_bearer_fails_except_refresh() {
     assert_eq!(send(&h, get("/api/1/users/me").bearer(&t)).await.0, StatusCode::OK);
     // A revoked device cannot refresh.
     let id: String = sqlx::query_scalar("SELECT id FROM device").fetch_one(h.store.pool()).await.unwrap();
-    h.store.revoke_device(&id).await.unwrap();
+    h.store.revoke_device(&id, quire::devices::Revoker::Companion).await.unwrap();
     assert_eq!(send(&h, get("/api/1/token/refresh").bearer(&t)).await.0, StatusCode::UNAUTHORIZED);
 }
 

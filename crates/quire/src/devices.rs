@@ -173,17 +173,24 @@ impl Store {
         Ok(row.and_then(|r| r.id))
     }
 
-    /// Marks the device revoked and deletes its grants.
-    pub async fn revoke_device(&self, id: &str) -> Result<(), Error> {
+    /// Marks the device revoked by `by` and deletes its grants. `false` when it was already revoked:
+    /// then the first revoke's time and author stay, so a later revoke never makes it undoable.
+    pub async fn revoke_device(&self, id: &str, by: Revoker) -> Result<bool, Error> {
         let now = (self.clock)();
+        let by = by.as_str();
         let mut tx = self.pool().begin().await.map_err(OcError::from)?;
-        sqlx::query!("UPDATE device SET revoked = 1, revoked_at = ? WHERE id = ?", now, id)
-            .execute(&mut *tx)
-            .await
-            .map_err(OcError::from)?;
+        let done = sqlx::query!(
+            "UPDATE device SET revoked = 1, revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked = 0",
+            now,
+            by,
+            id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(OcError::from)?;
         sqlx::query!("DELETE FROM grants WHERE device_id = ?", id).execute(&mut *tx).await.map_err(OcError::from)?;
         tx.commit().await.map_err(OcError::from)?;
-        Ok(())
+        Ok(done.rows_affected() == 1)
     }
 
     /// Undoes `revoke_device`. Deleted grants are not restored.
@@ -195,12 +202,16 @@ impl Store {
         Ok(())
     }
 
-    /// Undoes a revoke made at most [`UNDO_SECS`] ago. `false` when there is none to undo.
+    /// Undoes an owner's revoke made at most [`UNDO_SECS`] ago. `false` when there is none to undo;
+    /// a companion's revoke is never undone.
     pub async fn undo_revoke(&self, id: &str) -> Result<bool, Error> {
         let since = (self.clock)() - UNDO_SECS;
+        let owner = Revoker::Owner.as_str();
         let done = sqlx::query!(
-            "UPDATE device SET revoked = 0, revoked_at = NULL WHERE id = ? AND revoked = 1 AND revoked_at >= ?",
+            "UPDATE device SET revoked = 0, revoked_at = NULL, revoked_by = NULL
+             WHERE id = ? AND revoked = 1 AND revoked_by = ? AND revoked_at >= ?",
             id,
+            owner,
             since
         )
         .execute(self.pool())
@@ -238,14 +249,43 @@ impl Store {
     }
 }
 
-/// Revokes the device at once, then ends its Sync Gateway sessions. The Gateway part is best effort:
-/// a revoked device's front session ids no longer resolve anyway, so a failure is logged, not
-/// returned. Used by the companion's own revoke and by the owner's.
-pub async fn revoke(st: &AppState, id: &str) -> Result<(), Error> {
-    st.store.revoke_device(id).await?;
+/// Who revoked a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revoker {
+    /// The owner, in the web UI; undoable for [`UNDO_SECS`].
+    Owner,
+    /// The companion app on the device; never undone.
+    Companion,
+}
+
+impl Revoker {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Companion => "companion",
+        }
+    }
+}
+
+/// Revokes the device at once (`false` when it already was), then ends its Sync Gateway sessions.
+/// The Gateway part is best effort: a revoked device's front session ids no longer resolve anyway,
+/// so a failure is logged, not returned. The companion waits for it; the owner's answer does not, so
+/// a slow Gateway never eats into the Undo window.
+pub async fn revoke(st: &AppState, id: &str, by: Revoker) -> Result<bool, Error> {
+    let changed = st.store.revoke_device(id, by).await?;
+    match by {
+        Revoker::Companion => end_sessions(st, id).await,
+        Revoker::Owner => {
+            let (st, id) = (st.clone(), id.to_owned());
+            tokio::spawn(async move { end_sessions(&st, &id).await });
+        }
+    }
+    Ok(changed)
+}
+
+async fn end_sessions(st: &AppState, id: &str) {
     let _users = st.gateway.lock_users().await;
     if let Err(e) = st.gateway.delete_sessions(&principal(id)).await {
         tracing::warn!("Sync Gateway session cleanup failed: {e}");
     }
-    Ok(())
 }

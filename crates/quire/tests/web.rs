@@ -254,8 +254,16 @@ async fn revoke_then_undo_restores_device() {
     // by the same code path the companion's own revoke uses.
     let (s, _) = h.json(Method::GET, "/api/v1/companion/status", Some(&companion), None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // The owner's revoke ends the Gateway sessions in the background.
     let principal = quire::gateway::principal(&id);
-    assert!(fake.calls().contains(&format!("DELETE /neocloud/_user/{principal}/_session")), "{:?}", fake.calls());
+    let ended = format!("DELETE /neocloud/_user/{principal}/_session");
+    for _ in 0..100 {
+        if fake.calls().contains(&ended) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(fake.calls().contains(&ended), "{:?}", fake.calls());
     assert!(h.page("/devices").await.contains("Revoked"));
 
     h.now.fetch_add(9, Ordering::SeqCst);
@@ -270,10 +278,63 @@ async fn revoke_then_undo_restores_device() {
     h.now.fetch_add(11, Ordering::SeqCst);
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
-    assert!(text(res).await.contains("Too late to undo"));
+    assert!(text(res).await.contains("Undo is no longer possible"));
+    assert!(h.store.list_devices().await.unwrap()[0].revoked);
+
+    // Revoking a revoked device changes nothing and offers no Undo.
+    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    assert!(html.contains("Already revoked.") && !html.contains("/restore"), "{html}");
+    assert_eq!(h.post(&format!("/devices/{id}/restore"), "").await.status(), StatusCode::OK);
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
 
     assert_eq!(h.post("/devices/nope/revoke", "").await.status(), StatusCode::NOT_FOUND);
+}
+
+/// The companion's own revoke (the owner's phone app, "Return").
+async fn companion_revoke(h: &Harness, token: &str) {
+    let (s, _) = h.json(Method::POST, "/api/v1/companion/revoke", Some(token), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn undo_never_reverses_a_companion_revoke_after_an_owner_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let (id, p) = h.enroll().await;
+    companion_revoke(&h, p["companionToken"].as_str().unwrap()).await;
+    h.now.fetch_add(11, Ordering::SeqCst);
+    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    assert!(!text(res).await.contains("/restore"));
+    let res = h.post(&format!("/devices/{id}/restore"), "").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(h.store.list_devices().await.unwrap()[0].revoked);
+}
+
+#[tokio::test]
+async fn undo_never_reverses_a_companion_revoke() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let (id, p) = h.enroll().await;
+    companion_revoke(&h, p["companionToken"].as_str().unwrap()).await;
+    h.now.fetch_add(2, Ordering::SeqCst);
+    let res = h.post(&format!("/devices/{id}/restore"), "").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(text(res).await.contains("Undo is no longer possible"));
+    assert!(h.store.list_devices().await.unwrap()[0].revoked);
+}
+
+#[tokio::test]
+async fn restoring_an_active_device_just_shows_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let (id, _) = h.enroll().await;
+    let res = h.post(&format!("/devices/{id}/restore"), "").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    assert!(html.contains("id=\"device-list\"") && !html.contains("oc-notice"), "{html}");
+    assert!(!h.store.list_devices().await.unwrap()[0].revoked);
 }
 
 async fn insert_row(store: &Store, method: &str, template: &str, category: &str, count: i64, last_seen: i64) {

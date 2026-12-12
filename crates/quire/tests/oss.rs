@@ -513,7 +513,7 @@ async fn expired_or_revoked_grant_403() {
     sqlx::query("UPDATE device SET revoked = 0").execute(h.store.pool()).await.unwrap();
     assert_eq!(h.get(&c, &key).await.0, StatusCode::OK);
     let id: String = sqlx::query_scalar("SELECT id FROM device").fetch_one(h.store.pool()).await.unwrap();
-    h.store.revoke_device(&id).await.unwrap();
+    h.store.revoke_device(&id, quire::devices::Revoker::Companion).await.unwrap();
     let res = h.send(&c, &h.oss(Method::GET, &key), Body::empty()).await;
     assert_eq!(oss_error(res).await, (StatusCode::FORBIDDEN, "AccessDenied".into()));
 }

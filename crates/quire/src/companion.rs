@@ -58,8 +58,8 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
 }
 
 async fn revoke(st: &AppState, device: &str) -> Response {
-    match crate::devices::revoke(st, device).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match crate::devices::revoke(st, device, crate::devices::Revoker::Companion).await {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(&e),
     }
 }

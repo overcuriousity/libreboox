@@ -10,7 +10,7 @@ use oc_kit::ui::{Button, CopyButton, Html, HxAttrs, Icon, IconSize, Notice};
 
 use super::{Ctx, everyday, when};
 use crate::app::AppState;
-use crate::devices::DeviceSummary;
+use crate::devices::{DeviceSummary, Revoker};
 use crate::error::Error;
 
 pub fn routes() -> Router<AppState> {
@@ -84,21 +84,25 @@ async fn found(st: &AppState, id: &str) -> Result<DeviceSummary, Error> {
 
 async fn revoke(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
     let device = found(&st, &id).await?;
-    crate::devices::revoke(&st, &id).await?;
-    let undo = Button::default("Undo")
-        .attrs(HxAttrs::post(format!("/devices/{id}/restore")).target("#device-list").swap("outerHTML"));
-    let notice = Notice::success(format!("Revoked '{}'", DeviceList::name(&device)))
-        .action(undo)
-        .autohide(oc_kit::trash::UNDO_MS);
+    let notice = if crate::devices::revoke(&st, &id, Revoker::Owner).await? {
+        let undo = Button::default("Undo")
+            .attrs(HxAttrs::post(format!("/devices/{id}/restore")).target("#device-list").swap("outerHTML"));
+        Notice::success(format!("Revoked '{}'", DeviceList::name(&device)))
+            .action(undo)
+            .autohide(oc_kit::trash::UNDO_MS)
+    } else {
+        Notice::info("Already revoked.").autohide(oc_kit::trash::UNDO_MS)
+    };
     Ok(Html::join([Html::render(&list(&st).await?), notice.oob()]).into_response())
 }
 
+/// Undo of an owner's revoke. An active device just gets the list back.
 async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
-    found(&st, &id).await?;
-    let restored = st.store.undo_revoke(&id).await?;
+    let device = found(&st, &id).await?;
+    let restored = device.revoked && st.store.undo_revoke(&id).await?;
     let mut parts = vec![Html::render(&list(&st).await?)];
-    if !restored {
-        parts.push(Notice::danger("Too late to undo. Enroll the device again.").oob());
+    if device.revoked && !restored {
+        parts.push(Notice::danger("Undo is no longer possible. Enroll the device again.").oob());
     }
     Ok(Html::join(parts).into_response())
 }
