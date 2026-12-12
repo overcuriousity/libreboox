@@ -52,4 +52,3 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 | Rule | Deviation | Why | Status |
 |---|---|---|---|
 | PRI-07 | Sync Gateway is an external Go/BSL process next to libreboox, reached over loopback. | Owner decision (spec §5, approach A): it speaks the tablet's replication protocol. | accepted |
-| OPS-23 | No LICENSE yet. | The licence is the owner's choice. | planned |

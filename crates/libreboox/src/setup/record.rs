@@ -7,7 +7,8 @@
 //! # JSON (`GET /api/v1/setup/record/{id}`, the `record` of a report answer, the tablet's copy)
 //!
 //! One canonical serialisation ([`canonical`]): fields in exactly this order, no whitespace, no
-//! escapes. A decoded tablet copy must match [`TABLET_PATTERN`] as a whole (POSIX ERE: `grep -Ex`;
+//! escapes. A decoded tablet copy must be a single line (no LF, CR or NUL) and match
+//! [`TABLET_PATTERN`] as a whole (POSIX ERE: `grep -Ex`;
 //! JavaScript: `new RegExp('^(?:' + TABLET_PATTERN + ')$')`), have no duplicate key and carry the
 //! tablet's `installationId`; otherwise it is ignored ([`parse_tablet_copy`] is the reference).
 //! `record-get` answers `Result: Bundle[{ok=true, record=<base64url without padding>}]`: capture

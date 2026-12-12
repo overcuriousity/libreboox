@@ -37,9 +37,11 @@
 //!    - `restore` (`setup::record::restore_plan` is the reference):
 //!      1. Read libreboox's copy (`GET /api/v1/setup/record/<installationId>`; 404 or unreachable =
 //!         none) and the tablet's: provider `record-get`; on `ok=true` capture `record=<value>` up to
-//!         the next `,` or `}`, add `=` padding, base64url-decode, and accept it only if it matches
-//!         `setup::record::TABLET_PATTERN` as a whole, has no duplicate key, and its
-//!         `installationId` is the one `whoami` captured (the pattern fixes `version` 1). Otherwise
+//!         the next `,` or `}`, add `=` padding, base64url-decode, and accept it only if it is a
+//!         single line (no LF, CR or NUL anywhere: line-based matchers such as `grep` would otherwise
+//!         accept one good line of several), matches `setup::record::TABLET_PATTERN` as a whole, has
+//!         no duplicate key, and its `installationId` is the one `whoami` captured (the pattern
+//!         fixes `version` 1). Otherwise
 //!         ignore the tablet's copy, use libreboox's, and say so.
 //!      2. Neither copy → the step fails with "nothing to undo" before anything changes.
 //!      3. Merge: libreboox's entries in record order, then keys only the tablet's copy has, sorted
