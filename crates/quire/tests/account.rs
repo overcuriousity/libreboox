@@ -297,6 +297,10 @@ async fn notes_version_requires_stored_snapshot() {
     put_blob(&h, &format!("{uid}/note/other")).await;
     assert_eq!(post(&format!("{uid}/note/other")).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(post("x/note/pb/a").await.0, StatusCode::BAD_REQUEST);
+    // Unknown fields and wrong-typed optional fields are ignored.
+    let lenient = json!({"ossKey": key, "extra": {"a": 1}, "docCount": 1.5, "createAt": "x", "device": 7});
+    let (s, b) = send(&h, get("/api/1/notes/version").post().bearer(&t).json(&lenient)).await;
+    assert_eq!((s, b["data"].clone()), (StatusCode::OK, json!({})));
     let bad = send(&h, get("/api/1/notes/version").post().bearer(&t).json(&json!({"nope": 1}))).await;
     assert_eq!(bad.0, StatusCode::BAD_REQUEST);
 }

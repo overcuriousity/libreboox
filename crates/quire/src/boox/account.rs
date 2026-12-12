@@ -218,21 +218,12 @@ async fn signin(st: &AppState, path: &str, req: Request) -> Result<Response, Fai
     Ok(ok(json!({"token": t, "tokenExpiredAt": expires}), expires))
 }
 
+/// Only `ossKey` matters; every other field is ignored whatever its type, so a firmware that adds
+/// or retypes one does not make ksync repeat the whole note-tree upload.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-#[allow(dead_code)] // The fields are validated by shape only; quire keeps nothing of them.
+#[serde(rename_all = "camelCase")]
 struct NoteVersion {
     oss_key: String,
-    #[serde(default)]
-    device: Option<String>,
-    #[serde(default)]
-    md5: Option<String>,
-    #[serde(default)]
-    create_at: Option<i64>,
-    #[serde(default)]
-    doc_count: Option<i64>,
-    #[serde(default)]
-    folder_count: Option<i64>,
 }
 
 async fn native(st: &AppState, path: &str, req: Request) -> Result<Response, Fail> {
