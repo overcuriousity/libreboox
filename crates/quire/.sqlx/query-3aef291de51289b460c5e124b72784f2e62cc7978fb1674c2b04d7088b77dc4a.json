@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM blob WHERE key = ? RETURNING file AS \"file!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "file!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "3aef291de51289b460c5e124b72784f2e62cc7978fb1674c2b04d7088b77dc4a"
+}

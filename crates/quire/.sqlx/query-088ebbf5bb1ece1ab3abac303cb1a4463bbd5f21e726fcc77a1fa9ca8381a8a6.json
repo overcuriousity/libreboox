@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM grants WHERE device_id = ? AND kind = 'oss' AND expires_at <= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "088ebbf5bb1ece1ab3abac303cb1a4463bbd5f21e726fcc77a1fa9ca8381a8a6"
+}

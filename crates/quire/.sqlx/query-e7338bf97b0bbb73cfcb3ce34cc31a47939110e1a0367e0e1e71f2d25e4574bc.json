@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO blob (key, size, md5, sha256, content_type, modified, file) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)\n             ON CONFLICT (key) DO UPDATE SET size = ?2, md5 = ?3, sha256 = ?4, content_type = ?5, modified = ?6, file = ?7",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "e7338bf97b0bbb73cfcb3ce34cc31a47939110e1a0367e0e1e71f2d25e4574bc"
+}

@@ -1,0 +1,98 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key AS \"key!\", size AS \"size!\", md5 AS \"md5!\", sha256, content_type AS \"content_type!\",\n                      modified AS \"modified!\", file AS \"file!\"\n               FROM blob WHERE key = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "key!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "size!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "md5!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "md5"
+          }
+        }
+      },
+      {
+        "name": "sha256",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "content_type!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "content_type"
+          }
+        }
+      },
+      {
+        "name": "modified!",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "modified"
+          }
+        }
+      },
+      {
+        "name": "file!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "a6506c7055422092e679b20f87ed099dfc9cfcfe102d37641fec55c4c88688f8"
+}

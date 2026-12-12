@@ -34,6 +34,7 @@ impl AppState {
     /// Opens the database (kit and app migrations) and sets up sign-in.
     pub async fn open(cfg: Config) -> Result<Self, Error> {
         let store = Store::open(&cfg.data_dir).await?;
+        boox::oss::prepare(&cfg.data_dir)?;
         let dep = cfg.kit.deployment()?;
         let auth = AuthState::new(store.pool().clone(), dep, cfg.kit.auth.clone(), APP, BRANDING, APP).await?;
         let gateway = Gateway::new(&cfg.gateway, store.uid())?;

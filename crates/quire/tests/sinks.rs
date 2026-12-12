@@ -162,17 +162,18 @@ async fn a_recording_failure_does_not_change_the_answer() {
 async fn routes_of_later_tasks_answer_501_in_the_envelope_unrecorded() {
     let dir = tempfile::tempdir().unwrap();
     let (app, store) = app(dir.path()).await;
-    for (m, p) in
-        [(Method::GET, "/api/1/config/stss"), (Method::PUT, "/templates/hub"), (Method::GET, "/templates/files/a.pdf")]
-    {
+    for (m, p) in [(Method::PUT, "/templates/hub"), (Method::GET, "/templates/files/a.pdf")] {
         let res = app.clone().oneshot(req(m.clone(), p).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED, "{m} {p}");
         assert_eq!(json_body(res).await, json!({"code": -1, "result_code": -1, "error": "Not Implemented"}));
     }
-    // `/` is also an owner page (GET only); OSS on it, with any method, is still the BOOX side's.
+    // `/` is also an owner page (GET only); OSS on it, with any method, is still the BOOX side's: an
+    // unknown access key is refused in OSS XML.
     for m in [Method::GET, Method::PUT, Method::DELETE] {
         let oss = req(m.clone(), "/").header(header::AUTHORIZATION, "OSS a:b").body(Body::empty()).unwrap();
-        assert_eq!(app.clone().oneshot(oss).await.unwrap().status(), StatusCode::NOT_IMPLEMENTED, "{m} /");
+        let res = app.clone().oneshot(oss).await.unwrap();
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{m} /");
+        assert_eq!(res.headers()["x-oss-request-id"], "quire", "{m} /");
     }
     assert!(rows(&store).await.is_empty());
 }

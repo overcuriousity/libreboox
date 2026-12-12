@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key AS \"key!\", size AS \"size!\", md5 AS \"md5!\", modified AS \"modified!\" FROM blob\n               WHERE key >= ?1 AND (?2 IS NULL OR key < ?2) AND key > ?3 ORDER BY key LIMIT ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "key!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "size!",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "md5!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "md5"
+          }
+        }
+      },
+      {
+        "name": "modified!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "blob",
+            "name": "modified"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "cec5c5c75818e4bc076cb425b6f9954b6d4697bdc572aa4b82c84a19de3f5201"
+}

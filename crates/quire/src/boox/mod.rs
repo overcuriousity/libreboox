@@ -8,6 +8,7 @@ pub mod account;
 pub mod blip;
 pub mod cluster;
 pub mod envelope;
+pub mod oss;
 pub mod sinks;
 pub mod sync;
 
@@ -389,7 +390,8 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::Companion => crate::companion::handle(st, req).await,
         Route::Account(path) => account::handle(st, &path, req).await,
         Route::Blip => blip::handle(st, req).await,
-        Route::Oss | Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
+        Route::Oss => oss::handle(st, req).await,
+        Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
         Route::CloudCertificates => match sinks::cloud_certificates(req.uri().query()) {
             Some(res) => res,
             None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
@@ -398,7 +400,7 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
     }
 }
 
-/// Placeholder for the routes later tasks implement (OSS A8, templates A9). Recorded nowhere.
+/// Placeholder for the routes later tasks implement (templates A9). Recorded nowhere.
 fn not_implemented() -> Response {
     envelope::fail(StatusCode::NOT_IMPLEMENTED)
 }

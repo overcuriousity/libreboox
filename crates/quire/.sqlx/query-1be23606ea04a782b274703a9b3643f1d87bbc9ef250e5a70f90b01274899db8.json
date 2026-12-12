@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO grants (id, device_id, kind, secret, security_token, expires_at)\n             SELECT ?1, id, 'oss', ?2, ?3, ?4 FROM device WHERE id = ?5 AND revoked = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "1be23606ea04a782b274703a9b3643f1d87bbc9ef250e5a70f90b01274899db8"
+}

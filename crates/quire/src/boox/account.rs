@@ -152,15 +152,7 @@ fn ok(data: Value, expires: i64) -> Response {
     envelope::ok(data, expires)
 }
 
-/// Routes that later tasks answer; until then `501` in the envelope, not recorded.
-fn delegated(path: &str) -> bool {
-    matches!(path, "/config/stss")
-}
-
 pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
-    if delegated(path) {
-        return envelope::fail(StatusCode::NOT_IMPLEMENTED);
-    }
     let method = req.method().clone();
     if method == Method::GET && path == "/service/core/feature" {
         return core_feature();
@@ -182,6 +174,7 @@ pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
                 | "/statistics/user/left"
                 | "/statistics/v2/user/storage"
                 | "/users/syncToken"
+                | "/config/stss"
         )
     );
     if !known {
@@ -266,6 +259,7 @@ async fn native(st: &AppState, path: &str, req: Request) -> Result<Response, Fai
             json!({})
         }
         "/users/syncToken" => super::sync::sync_token(st, &dev.id).await?,
+        "/config/stss" => super::oss::sts(st, &dev.id).await?,
         "/users/updateSyncChannels" => {
             let bytes = to_bytes(body, BODY_MAX).await.map_err(|_| StatusCode::BAD_REQUEST)?;
             super::sync::update_channels(st, &dev.id, &bytes).await?

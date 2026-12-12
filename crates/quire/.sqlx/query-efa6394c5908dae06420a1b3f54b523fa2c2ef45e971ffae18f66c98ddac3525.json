@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.secret AS \"secret!\", g.security_token AS \"security!\" FROM grants g\n               JOIN device d ON d.id = g.device_id\n               WHERE g.id = ? AND g.kind = 'oss' AND g.expires_at > ? AND d.revoked = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "secret!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "grants",
+            "name": "secret"
+          }
+        }
+      },
+      {
+        "name": "security!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "grants",
+            "name": "security_token"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "efa6394c5908dae06420a1b3f54b523fa2c2ef45e971ffae18f66c98ddac3525"
+}
