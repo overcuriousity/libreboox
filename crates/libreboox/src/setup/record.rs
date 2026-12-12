@@ -6,6 +6,13 @@
 //!
 //! # JSON (`GET /api/v1/setup/record/{id}`, the `record` of a report answer, the tablet's copy)
 //!
+//! One canonical serialisation ([`canonical`]): fields in exactly this order, no whitespace, no
+//! escapes. A decoded tablet copy must match [`TABLET_PATTERN`] as a whole (POSIX ERE: `grep -Ex`;
+//! JavaScript: `new RegExp('^(?:' + TABLET_PATTERN + ')$')`), have no duplicate key and carry the
+//! tablet's `installationId`; otherwise it is ignored ([`parse_tablet_copy`] is the reference).
+//! `record-get` answers `Result: Bundle[{ok=true, record=<base64url without padding>}]`: capture
+//! after `record=` up to the next `,` or `}`, add `=` padding to a multiple of 4, decode.
+//!
 //! ```json
 //! {"version":1,"installationId":"<uuid>","companion":"0.1.0 (1)","createdAt":1800000000,
 //!  "updatedAt":1800000100,
@@ -14,8 +21,8 @@
 //! ```
 //!
 //! `key` and `before` follow the grammar below, so they never contain `"`, `\`, `'`, whitespace or
-//! control characters. `companion` (the stored APK's "versionName (versionCode)") has `"`, `\` and
-//! control characters removed but may contain spaces, `'` and parentheses. `installationId` is a
+//! control characters. `companion` (the stored APK's "versionName (versionCode)") is reduced to
+//! `[A-Za-z0-9._+() -]{0,100}`. `installationId` is a
 //! lowercase hyphenated UUID; `steps[].id` is a step id. `companion` is null until a `provision` or
 //! `grant` report says ok.
 //!
@@ -52,8 +59,11 @@
 //!
 //! # Which copy Restore uses
 //!
-//! Both, merged ([`merge`]): the union of keys; for a key in both, the tablet's before value
-//! (spec §6.2: the tablet's copy is what was changed there). Offline, the tablet's copy alone.
+//! Both, merged ([`restore_plan`]): the union of keys; for a key in both, the tablet's before value
+//! (spec §6.2: the tablet's copy is what was changed there); libreboox's entries in record order,
+//! then tablet-only keys sorted. Offline, the tablet's copy alone; neither copy → "nothing to undo"
+//! before anything changes. One entry outside the grammar → nothing runs. A failed undo does not
+//! stop the others; the restore report then has `ok:false` and `failed:[keys]`.
 //! Runners put the record on the tablet after every report that carries before values, before the
 //! step's action, so the tablet's copy is never behind a change.
 //!
@@ -195,21 +205,106 @@ pub fn undo_for(key: &str, before: &str) -> Option<String> {
     }
 }
 
-/// Keeps a version string free of characters the record must not hold.
+/// The companion version as the record holds it: only `[A-Za-z0-9._+() -]`, at most 100 characters.
 pub fn clean(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control() && *c != '"' && *c != '\\').take(100).collect()
+    s.chars().filter(|c| c.is_ascii_alphanumeric() || "._+() -".contains(*c)).take(100).collect()
 }
 
-/// The entries Restore works through: the union of both copies, the tablet's value winning for a
-/// key in both. Order: libreboox's entries, then keys only the tablet has.
+/// The whole-string pattern (POSIX ERE, also a valid JavaScript `RegExp` source; anchor it with
+/// `^…$` there, use `grep -Ex` in the script) the decoded tablet copy must match. It fixes the field
+/// order and forbids whitespace and escapes; the grammar of each before value and duplicate keys
+/// are checked after it ([`parse_tablet_copy`] is the reference).
+pub const TABLET_PATTERN: &str = concat!(
+    r#"\{"version":1,"installationId":"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}","#,
+    r#""companion":(null|"[A-Za-z0-9._+() -]{0,100}"),"createdAt":[0-9]{1,15},"updatedAt":[0-9]{1,15},"#,
+    r#""entries":\[(\{"key":"(pkg:[A-Za-z0-9._]{1,200}|setting:(system|secure|global):[A-Za-z0-9._]{1,200}|appop:[A-Za-z0-9._]{1,200}:[A-Za-z0-9._]{1,200})","before":"[A-Za-z0-9._@+/:=-]{0,201}"\}"#,
+    r#"(,\{"key":"(pkg:[A-Za-z0-9._]{1,200}|setting:(system|secure|global):[A-Za-z0-9._]{1,200}|appop:[A-Za-z0-9._]{1,200}:[A-Za-z0-9._]{1,200})","before":"[A-Za-z0-9._@+/:=-]{0,201}"\})*)?\],"#,
+    r#""steps":\[(\{"id":"[a-z0-9.-]{1,100}","ok":(true|false),"at":[0-9]{1,15}\}(,\{"id":"[a-z0-9.-]{1,100}","ok":(true|false),"at":[0-9]{1,15}\})*)?\]\}"#
+);
+
+/// The one serialisation of a record that libreboox hands out and runners put on the tablet:
+/// fields in the struct's order, no whitespace, no escapes (every value is in its grammar).
+pub fn canonical(r: &SetupRecord) -> String {
+    serde_json::to_string(r).unwrap_or_default()
+}
+
+/// Reads a decoded tablet copy strictly: exactly the canonical form of a version-1 record of
+/// `installation`, every entry in the grammar, no duplicate key. The error says why.
+pub fn parse_tablet_copy(text: &str, installation: &str) -> Result<SetupRecord, String> {
+    let r: SetupRecord = serde_json::from_str(text).map_err(|e| format!("not a record: {e}"))?;
+    if r.version != VERSION {
+        return Err("another record version".into());
+    }
+    if r.installation_id != installation {
+        return Err("another tablet's record".into());
+    }
+    if r.companion.as_deref().is_some_and(|c| clean(c) != c) {
+        return Err("companion outside its grammar".into());
+    }
+    for (i, e) in r.entries.iter().enumerate() {
+        if undo_for(&e.key, &e.before).is_none() {
+            return Err(format!("entry {} outside the grammar", e.key));
+        }
+        if r.entries[..i].iter().any(|o| o.key == e.key) {
+            return Err(format!("duplicate key {}", e.key));
+        }
+    }
+    let id_ok = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 100
+            && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+    };
+    if r.steps.iter().any(|s| !id_ok(&s.id) || s.at < 0) || r.created_at < 0 || r.updated_at < 0 {
+        return Err("a field outside its grammar".into());
+    }
+    if canonical(&r) != text {
+        return Err("not in the canonical form".into());
+    }
+    Ok(r)
+}
+
+/// Why Restore runs nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// Neither libreboox nor the tablet has a record.
+    Nothing,
+    /// This key (or its before value) breaks the grammar.
+    Bad(String),
+}
+
+/// What Restore runs, in order: libreboox's entries in record order, then keys only the tablet's
+/// copy has, sorted by key; the tablet's value wins for a key in both. Every entry is checked
+/// against the grammar first: one bad entry and nothing runs.
+pub fn restore_plan(server: Option<&SetupRecord>, tablet: Option<&SetupRecord>) -> Result<Vec<Entry>, Refused> {
+    if server.is_none() && tablet.is_none() {
+        return Err(Refused::Nothing);
+    }
+    let plan = merge(server, tablet);
+    if let Some(bad) = plan.iter().find(|e| undo_for(&e.key, &e.before).is_none()) {
+        return Err(Refused::Bad(bad.key.clone()));
+    }
+    Ok(plan)
+}
+
+/// Whether `key` is a key of the grammar (any before value).
+pub fn valid_key(key: &str) -> bool {
+    ["0", "absent", "allow"].iter().any(|b| undo_for(key, b).is_some())
+}
+
+/// The union of both copies, the tablet's value winning for a key in both. Order: libreboox's
+/// entries in record order, then keys only the tablet has, sorted by key. No grammar check (see
+/// [`restore_plan`]).
 pub fn merge(server: Option<&SetupRecord>, tablet: Option<&SetupRecord>) -> Vec<Entry> {
     let mut out: Vec<Entry> = server.map(|r| r.entries.clone()).unwrap_or_default();
+    let mut only: Vec<Entry> = Vec::new();
     for e in tablet.map(|r| r.entries.as_slice()).unwrap_or_default() {
         match out.iter_mut().find(|o| o.key == e.key) {
             Some(o) => o.before.clone_from(&e.before),
-            None => out.push(e.clone()),
+            None => only.push(e.clone()),
         }
     }
+    only.sort_by(|a, b| a.key.cmp(&b.key));
+    out.extend(only);
     out
 }
 

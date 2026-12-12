@@ -3,6 +3,15 @@
 //!
 //! # How a runner executes one step
 //!
+//! **Output lines.** Every line of every `adb shell` / `content call` output has one trailing `\r`
+//! removed before any rule below looks at it (`LBX_OK`, `ok=true`, `contains`, hints, captures).
+//!
+//! **Reports.** A report answer is exactly `{"record":<canonical record>}` or `{"record":null}`
+//! (`setup::record::canonical`); the record is the text between `{"record":` and the final `}`. In
+//! Setup and Update a report that fails (no answer, or not 200) stops the run before the step acts
+//! (record before acting). In Undo a report that cannot reach libreboox does not stop it: continue,
+//! warn, and say at the end that libreboox was not updated.
+//!
 //! 1. **Record.** For every [`Record`]: run `probe` in the device shell (`adb shell <probe>`), take its
 //!    stdout with trailing `\r`/`\n` removed, and collect `{key: value}`. If there is at least one,
 //!    `POST /api/v1/setup/report {installationId, step, before}` (no `ok`) and continue only on 200.
@@ -24,13 +33,25 @@
 //!    - `reboot`: `adb shell <cmd>`; the connection dropping is success. With `wait`, poll
 //!      `GET /api/v1/setup/signed-in/<installationId>` (every 5 s, up to 5 minutes) and say
 //!      "Tablet signed in" or what to check.
-//!    - `restore`: read both copies: the tablet's (provider `record-get`, `ok=true` → base64url-decode
-//!      `record`) and libreboox's (`GET /api/v1/setup/record/<installationId>`; 404 or unreachable =
-//!      none). Merge them (`record::merge`: union of keys, the tablet's value for a key in both). An
-//!      entry whose key or before value breaks the grammar in `setup::record` is refused: nothing is
-//!      run for it and the step fails, naming the key. For each valid entry run the runner's own
-//!      undo template (`setup::record`; never a command from the record) in the device shell; the
-//!      entry succeeded if a stdout line is `LBX_OK`. All succeeded → the step passed.
+//!    - `restore` (`setup::record::restore_plan` is the reference):
+//!      1. Read libreboox's copy (`GET /api/v1/setup/record/<installationId>`; 404 or unreachable =
+//!         none) and the tablet's: provider `record-get`; on `ok=true` capture `record=<value>` up to
+//!         the next `,` or `}`, add `=` padding, base64url-decode, and accept it only if it matches
+//!         `setup::record::TABLET_PATTERN` as a whole, has no duplicate key, and its
+//!         `installationId` is the one `whoami` captured (the pattern fixes `version` 1). Otherwise
+//!         ignore the tablet's copy, use libreboox's, and say so.
+//!      2. Neither copy → the step fails with "nothing to undo" before anything changes.
+//!      3. Merge: libreboox's entries in record order, then keys only the tablet's copy has, sorted
+//!         by key; for a key in both, the tablet's before value.
+//!      4. Validate every entry against the grammar first; if any fails, run nothing and fail,
+//!         naming that key.
+//!      5. Run every entry's undo template (`setup::record`, carried by the runner; never a command
+//!         from the record) in that order, continuing past a failed one (no `LBX_OK` line).
+//!      6. Report `{installationId, step: "restore", ok, failed: [keys whose undo failed]}`; ok only
+//!         when every undo printed `LBX_OK` (libreboox then clears the entries).
+//!    - `provider` with [`RECORD`] when there is no record at all (no report answer carried one and
+//!      `GET record` is 404/unreachable, and in Undo no valid tablet copy): skip the step
+//!      (`save-record`), say so, continue.
 //! 3. **Done early.** If `doneIf` is not empty and the action's stdout contains it, the step passed
 //!    (skip 4 and 5).
 //! 4. **Check.** `expect` `none`: passed. Otherwise the text checked is the action's stdout when
@@ -273,7 +294,9 @@ pub(crate) fn pkg_probe(pkg: &str) -> String {
 /// The row reads `Row: 0 _id=370, name=private_dns_mode, value=NULL, is_preserved_in_restore=true`
 /// on the Go 10.3: the value is cut after `, value=` and before the first following `, <name>=`
 /// column (repeatedly, from the end). A value outside the grammar of `setup::record` prints
-/// `unknown`, which libreboox refuses.
+/// `unknown`, which libreboox refuses. In theory a value that itself contains `, <word>=` would be
+/// cut there; accepted, the recorded settings (VPN app, lockdown, Private DNS mode) never have
+/// such values.
 pub fn setting_probe(table: &str, name: &str) -> String {
     format!(
         "o=$(content query --uri content://settings/{table}/{name}); case $o in *'No result found'*) echo absent;; \

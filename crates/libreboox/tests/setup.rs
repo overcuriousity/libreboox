@@ -802,3 +802,143 @@ async fn devices_page_shows_the_setup_record_and_undo() {
     assert!(page.contains("2 apps disabled"), "{page}");
     assert!(page.contains("href=\"/setup?mode=undo\""), "{page}");
 }
+
+/// Whether `text` matches the tablet-copy pattern as a whole line, by `grep -Ex` (what the script uses).
+fn ere_matches(text: &str) -> bool {
+    std::process::Command::new("grep")
+        .arg("-Ex")
+        .arg(record::TABLET_PATTERN)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.take().unwrap().write_all(text.as_bytes())?;
+            c.wait()
+        })
+        .unwrap()
+        .success()
+}
+
+fn sample_record() -> record::SetupRecord {
+    serde_json::from_value(json!({"version": 1, "installationId": INSTALL, "companion": "0.1.0 (1)",
+        "createdAt": T0, "updatedAt": T0 + 5,
+        "entries": [{"key": "pkg:com.onyx.igetshop", "before": "0"},
+                    {"key": "setting:global:private_dns_specifier", "before": "=dns.example:853"},
+                    {"key": "appop:com.celzero.bravedns:ACTIVATE_VPN", "before": "default"}],
+        "steps": [{"id": "disable-com.onyx.igetshop", "ok": true, "at": T0 + 1}]}))
+    .unwrap()
+}
+
+#[test]
+fn tablet_copy_is_canonical_and_matches_the_pattern() {
+    let r = sample_record();
+    let c = record::canonical(&r);
+    assert!(
+        c.starts_with(&format!("{{\"version\":1,\"installationId\":\"{INSTALL}\",\"companion\":\"0.1.0 (1)\",")),
+        "{c}"
+    );
+    assert!(!c.contains(' ') || c.contains("0.1.0 (1)"));
+    assert!(!c.contains('\\'));
+    assert!(ere_matches(&c), "{c}");
+    assert_eq!(record::parse_tablet_copy(&c, INSTALL).unwrap(), r);
+    let empty = record::canonical(
+        &serde_json::from_value(json!({"version": 1, "installationId": INSTALL,
+        "companion": null, "createdAt": 1, "updatedAt": 1, "entries": [], "steps": []}))
+        .unwrap(),
+    );
+    assert!(ere_matches(&empty), "{empty}");
+
+    let tampered = [
+        // A key smuggled into another field.
+        c.replace("0.1.0 (1)", "x\\\",\\\"key\\\":\\\"pkg:evil"),
+        c.replace("\"companion\":\"0.1.0 (1)\"", "\"companion\":\"pkg:a b{\""),
+        // Reordered fields, whitespace.
+        c.replacen(
+            "\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"0\"",
+            "\"before\":\"0\",\"key\":\"pkg:com.onyx.igetshop\"",
+            1,
+        ),
+        c.replace(",\"entries\"", ", \"entries\""),
+        // Anything outside the grammar, another version, trailing data.
+        c.replace("\"before\":\"0\"", "\"before\":\"0;reboot\""),
+        c.replace("\"version\":1", "\"version\":2"),
+        format!("{c}x"),
+    ];
+    for t in &tampered {
+        assert!(!ere_matches(t) || record::parse_tablet_copy(t, INSTALL).is_err(), "{t}");
+        assert!(record::parse_tablet_copy(t, INSTALL).is_err(), "{t}");
+    }
+    for t in &tampered[..4] {
+        assert!(!ere_matches(t), "the pattern alone refuses it: {t}");
+    }
+    // A duplicate key passes the pattern; runners refuse it separately.
+    let dup = c.replace(
+        "{\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"0\"}",
+        "{\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"0\"},{\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"1\"}",
+    );
+    assert!(ere_matches(&dup));
+    assert!(record::parse_tablet_copy(&dup, INSTALL).unwrap_err().contains("duplicate"));
+    // Another tablet's copy is refused.
+    assert!(record::parse_tablet_copy(&c, "7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c").is_err());
+}
+
+#[test]
+fn restore_plan_validates_everything_first_and_orders_entries() {
+    let server = sample_record();
+    let mut tablet = server.clone();
+    tablet.entries.retain(|e| e.key != "pkg:com.onyx.igetshop");
+    tablet.entries.push(record::Entry { key: "pkg:com.zzz".into(), before: "1".into() });
+    tablet.entries.push(record::Entry { key: "pkg:com.aaa".into(), before: "0".into() });
+    tablet.entries[0].before = "null".into();
+    let plan = record::restore_plan(Some(&server), Some(&tablet)).unwrap();
+    let keys: Vec<(&str, &str)> = plan.iter().map(|e| (e.key.as_str(), e.before.as_str())).collect();
+    assert_eq!(
+        keys,
+        [
+            ("pkg:com.onyx.igetshop", "0"),
+            ("setting:global:private_dns_specifier", "null"),
+            ("appop:com.celzero.bravedns:ACTIVATE_VPN", "default"),
+            ("pkg:com.aaa", "0"),
+            ("pkg:com.zzz", "1"),
+        ]
+    );
+    let mut bad = tablet.clone();
+    bad.entries.push(record::Entry { key: "pkg:x".into(), before: "9".into() });
+    assert_eq!(record::restore_plan(Some(&server), Some(&bad)).unwrap_err(), record::Refused::Bad("pkg:x".into()));
+    assert_eq!(record::restore_plan(None, None).unwrap_err(), record::Refused::Nothing);
+    assert_eq!(record::restore_plan(None, Some(&tablet)).unwrap().len(), 4, "offline: the tablet's copy alone");
+}
+
+#[tokio::test]
+async fn record_answers_are_canonical_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.store_companion().await;
+    let code = h.new_code().await;
+    let body = json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "0"}});
+    let r = h
+        .req(Method::POST, "/api/v1/setup/report", Auth::Code(&code))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let answer = text(h.send(r).await).await;
+    let rec = answer.strip_prefix("{\"record\":").and_then(|s| s.strip_suffix('}')).unwrap();
+    assert!(ere_matches(rec), "{rec}");
+    assert_eq!(rec, record::canonical(&record::parse_tablet_copy(rec, INSTALL).unwrap()));
+    let got = text(h.get(&format!("/api/v1/setup/record/{INSTALL}"), Auth::Code(&code)).await).await;
+    assert_eq!(got, rec);
+    // A restore report may list the keys whose undo failed.
+    let (s, _) = h
+        .report(
+            &code,
+            json!({"installationId": INSTALL, "step": "restore", "ok": false, "failed": ["pkg:com.onyx.igetshop"]}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) =
+        h.report(&code, json!({"installationId": INSTALL, "step": "restore", "ok": false, "failed": ["a b"]})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, v) = h.report(&code, json!({"step": "check", "ok": true})).await;
+    assert_eq!(v, json!({"record": null}));
+}

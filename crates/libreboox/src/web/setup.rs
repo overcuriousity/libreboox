@@ -213,6 +213,20 @@ struct ReportBody {
     ok: Option<bool>,
     #[serde(default)]
     before: std::collections::BTreeMap<String, String>,
+    /// For `restore`: the keys whose undo did not print `LBX_OK` (shown to the owner by the
+    /// runner; checked here, the entries stay until a restore reports ok).
+    #[serde(default)]
+    failed: Vec<String>,
+}
+
+/// `{"record":<canonical record>}` or `{"record":null}`: a runner may take the record as the text
+/// between `{"record":` and the final `}`.
+fn record_answer(r: Option<&record::SetupRecord>) -> Response {
+    let body = match r {
+        Some(r) => format!("{{\"record\":{}}}", record::canonical(r)),
+        None => r#"{"record":null}"#.to_owned(),
+    };
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 fn installation(s: &str) -> Option<String> {
@@ -224,8 +238,11 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "The report is too large.");
     };
     let Ok(body) = serde_json::from_slice::<ReportBody>(&bytes) else {
-        return fail(StatusCode::BAD_REQUEST, "The report is not {installationId, step, ok, before}.");
+        return fail(StatusCode::BAD_REQUEST, "The report is not {installationId, step, ok, before, failed}.");
     };
+    if body.failed.len() > 100 || body.failed.iter().any(|k| !record::valid_key(k)) {
+        return fail(StatusCode::BAD_REQUEST, "failed lists record keys only.");
+    }
     let all = steps::all_steps(&origin(&st));
     let Some(step) = all.iter().find(|s| s.id == body.step) else {
         return fail(StatusCode::BAD_REQUEST, "Unknown step.");
@@ -244,7 +261,7 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
         if !before.is_empty() {
             return fail(StatusCode::BAD_REQUEST, "Before values need the installation id.");
         }
-        return Json(json!({ "record": null })).into_response();
+        return record_answer(None);
     };
     let Some(id) = installation(id) else {
         return fail(StatusCode::BAD_REQUEST, "installationId is not a UUID.");
@@ -259,7 +276,7 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
         None
     };
     match st.store.apply_report(&id, Change { step: &body.step, ok: body.ok, before, companion }).await {
-        Ok(r) => Json(json!({ "record": r })).into_response(),
+        Ok(r) => record_answer(r.as_ref()),
         Err(e) => internal(&e),
     }
 }
@@ -279,7 +296,7 @@ async fn record_of(
     };
     match st.store.setup_record(&id).await {
         Ok(Some(r)) => match enc {
-            Encoding::Json => Json(r).into_response(),
+            Encoding::Json => ([(header::CONTENT_TYPE, "application/json")], record::canonical(&r)).into_response(),
             Encoding::Lines => lines(r.lines()),
         },
         Ok(None) => fail(StatusCode::NOT_FOUND, "libreboox has no setup record for this tablet."),
