@@ -152,7 +152,7 @@ The USB setup installs two apps from files stored in libreboox. Upload them unde
 - **libreboox Companion**, required. Build it and sign it with your own key first: section 8. libreboox refuses an unsigned file and a file signed with a different key than the one stored (it shows the reason).
 - **RethinkDNS**, optional. Without it, setup leaves the DNS filter out. Download the APK from F-Droid or from RethinkDNS's GitHub releases (package `com.celzero.bravedns`).
 
-The page shows each app's version, SHA-256 and signing certificate. A tablet set up with one key can only be updated with the same key: keep the key (section 8) and keep the certificate fingerprint you see here.
+The page shows each app's version, SHA-256 and signing certificate. An upload signed with a different key than the stored one is refused until you Remove the stored APK. A tablet set up with one key can only be updated with the same key: keep the key (section 8) and keep the certificate fingerprint you see here.
 
 ## 8. Release signing (the owner does this; libreboox never holds the key)
 
@@ -162,11 +162,12 @@ Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Com
 
    ```sh
    export JAVA_HOME=$HOME/.local/share/jdks/jdk-17.0.21.1+2
-   $JAVA_HOME/bin/keytool -genkeypair -v -keystore ~/libreboox-release.jks -alias libreboox -keyalg RSA -keysize 4096 -validity 10000
+   export PATH=$JAVA_HOME/bin:$PATH
+   keytool -genkeypair -v -keystore ~/libreboox-release.jks -alias libreboox -keyalg RSA -keysize 4096 -validity 10000
    chmod 600 ~/libreboox-release.jks
    ```
 
-   (An EC P-256 key works as well: `-keyalg EC -groupname secp256r1`.) The keystore is PKCS12, so the key's password is the keystore's password. Back the file and its password up somewhere safe and offline. Never commit either. If the key is lost, a tablet cannot be updated: it has to go through Return, uninstall and a new setup.
+   (An EC P-256 key works as well: `-keyalg EC -groupname secp256r1`.) The keystore is PKCS12, so the key's password is the keystore's password. Back the file and its password up somewhere safe and offline. Never commit either. If the key is lost or you change it, a tablet cannot be updated: on the Set up tablet page run Undo, in the companion use Return to stock, uninstall the companion, then under Integrations, Tablet apps choose Remove and upload the APK signed with the new key, and set up again.
 
 2. Tell the build where the key is. The companion's Gradle build reads `~/.local/share/libreboox-companion/signing/app.properties`:
 
@@ -246,9 +247,9 @@ Passing the code in the environment keeps it out of the process list. The form `
 
 **RethinkDNS checklist** (RethinkDNS has no way to be configured from outside): open it on the tablet; choose DNS-only mode; set the upstream to Quad9; import the block list for BOOX's hosts; leave "Block all apps" and lockdown off, so the tablet never loses internet. libreboox's own host must not be blocked.
 
-**Update the companion.** Upload the newer APK (same key), open **Set up tablet**, choose **Update**, plug the tablet in, press the button. The connection to libreboox stays. USB debugging is off again afterwards.
+**Update the companion.** Upload the newer APK (same key), open **Set up tablet**, choose **Update**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
-**Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached, or has no record, the command-line `undo` mode uses the copy of the record kept on the tablet; where the two differ, the tablet's copy wins and the page says so. The companion stays installed.
+**Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached or has no record, only the command-line script can undo, from the copy of the record kept on the tablet (the browser page is served by libreboox): `sh libreboox-setup.sh https://libreboox.example.org <code> undo`, with a setup code if you still have one (`LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org undo`). Where the two copies differ, the tablet's copy wins and the script says so. The companion stays installed. The tablet restarts afterwards.
 
 **Return to stock** stays in the companion (Return restores the BOOX settings); do it before a firmware update (section 10).
 
@@ -263,11 +264,11 @@ Passing the code in the environment keeps it out of the process list. The form `
 | "USB debugging is still on" | Turn it off in Developer options. |
 | Companion is "not installed" or frozen | BOOX froze it. Run setup again; it enables the companion. |
 
-**Linux udev rule.** The tablet's USB vendor id is `18d1` (check with `lsusb`). As root, give the logged-in user access:
+**Linux udev rule.** The tablet's USB vendor id is `18d1` (check with `lsusb`). Give the logged-in user access:
 
 ```sh
-printf 'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", TAG+="uaccess"\n' > /etc/udev/rules.d/51-libreboox-tablet.rules
-udevadm control --reload-rules && udevadm trigger
+printf 'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", TAG+="uaccess"\n' | sudo tee /etc/udev/rules.d/51-libreboox-tablet.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
 
 `uaccess` (systemd-logind) grants the user at the keyboard access without a group. On a system without it, use a group instead: `SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", GROUP="plugdev", MODE="0660"`, add yourself to `plugdev` (create the group if it does not exist) and log in again. Then unplug and plug the tablet in.
