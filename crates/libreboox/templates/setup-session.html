@@ -3,4 +3,6 @@
   <div class="oc-row"><span class="oc-label">Setup code</span><code class="oc-mono oc-truncate">{{ code }}</code>{{ self.copy() }}</div>
   <p>In a browser without USB access (Firefox, for one), use the command line instead: install Google's Android platform tools (for <span class="oc-mono">adb</span>), download <a href="{{ script }}" download>libreboox-setup.sh</a>, plug the tablet in and run:</p>
   <div class="oc-row"><code class="oc-mono">{{ command }}</code>{{ self.copy_command() }}</div>
+  <p class="oc-secondary">To keep the code out of the computer's process list, pass it in the environment instead:</p>
+  <div class="oc-row"><code class="oc-mono">{{ env_command }}</code>{{ self.copy_env_command() }}</div>
 </div>

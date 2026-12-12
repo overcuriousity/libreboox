@@ -6,7 +6,8 @@
 //! 1. **Record.** For every [`Record`]: run `probe` in the device shell (`adb shell <probe>`), take its
 //!    stdout with trailing `\r`/`\n` removed, and collect `{key: value}`. If there is at least one,
 //!    `POST /api/v1/setup/report {installationId, step, before}` (no `ok`) and continue only on 200.
-//!    That is how a before value is on libreboox before anything changes.
+//!    Then put the answer's `record` on the tablet (provider `record-put`, quoted as below) and
+//!    continue only on `ok=true`. So both copies hold a before value before anything changes.
 //! 2. **Action** (`action.kind`):
 //!    - `shell`: `adb shell <cmd>`.
 //!    - `install`: download `GET /api/v1/setup/apk/<app>`, `adb push` it to
@@ -14,14 +15,22 @@
 //!    - `provider`: `adb shell content call --uri content://<AUTHORITY> --method <method>` plus one
 //!      `--extra '<key>:<type>:<value>'` per extra, in order. In `value`, [`ENROLL_CODE`] is replaced by
 //!      a fresh code from `POST /api/v1/setup/enroll-code` and [`RECORD`] by the latest record JSON
-//!      (from the last report answer, else `GET /api/v1/setup/record/<id>`). Then every `:` in the
-//!      value becomes `\:` and the whole `--extra` argument is single-quoted for the device shell.
+//!      (from the last report answer, else `GET /api/v1/setup/record/<id>`). Quoting, in this order
+//!      ([`quote_extra`]): every `:` in the value becomes `\:` (for `content call`), then every `'` in
+//!      `<key>:<type>:<value>` becomes `'\''`, then the whole is wrapped in `'…'` (for the device
+//!      shell). The host runner builds the complete device command as one string in a variable and
+//!      passes it as the single argument of `adb shell "$cmd"` (WebUSB: as the shell command string);
+//!      never through `eval`, never pasted into a host command line.
 //!    - `reboot`: `adb shell <cmd>`; the connection dropping is success. With `wait`, poll
 //!      `GET /api/v1/setup/signed-in/<installationId>` (every 5 s, up to 5 minutes) and say
 //!      "Tablet signed in" or what to check.
-//!    - `restore`: read the record: the tablet's copy (provider `record-get`, base64url-decoded) if it
-//!      answers `ok=true`, else `GET /api/v1/setup/record/<installationId>`. For each entry run its
-//!      `undo` in the device shell; the entry succeeded if a stdout line is `LBX_OK`.
+//!    - `restore`: read both copies: the tablet's (provider `record-get`, `ok=true` → base64url-decode
+//!      `record`) and libreboox's (`GET /api/v1/setup/record/<installationId>`; 404 or unreachable =
+//!      none). Merge them (`record::merge`: union of keys, the tablet's value for a key in both). An
+//!      entry whose key or before value breaks the grammar in `setup::record` is refused: nothing is
+//!      run for it and the step fails, naming the key. For each valid entry run the runner's own
+//!      undo template (`setup::record`; never a command from the record) in the device shell; the
+//!      entry succeeded if a stdout line is `LBX_OK`. All succeeded → the step passed.
 //! 3. **Done early.** If `doneIf` is not empty and the action's stdout contains it, the step passed
 //!    (skip 4 and 5).
 //! 4. **Check.** `expect` `none`: passed. Otherwise the text checked is the action's stdout when
@@ -41,7 +50,8 @@
 //!
 //! # The `lines` encoding
 //!
-//! UTF-8, `\n`-terminated lines, fields separated by one TAB. In every field `\` is written `\\`,
+//! UTF-8, `\n`-terminated lines, fields separated by one TAB. Split with `awk -F'\t'` (fields may be
+//! empty; `IFS=<TAB> read` would merge adjacent empty fields). In every field `\` is written `\\`,
 //! TAB `\t`, LF `\n` and CR `\r`; no other `\` sequence occurs (a decoder refuses one). The first line
 //! is `libreboox-steps<TAB>1<TAB><mode><TAB><number of steps>`. Then one line per step, fields in
 //! this order (empty field = empty string):
@@ -259,10 +269,24 @@ pub(crate) fn pkg_probe(pkg: &str) -> String {
 }
 
 /// Prints `absent` (no row), `null` (a row whose value is NULL) or `=<value>`.
-pub(crate) fn setting_probe(table: &str, name: &str) -> String {
+///
+/// The row reads `Row: 0 _id=370, name=private_dns_mode, value=NULL, is_preserved_in_restore=true`
+/// on the Go 10.3: the value is cut after `, value=` and before the first following `, <name>=`
+/// column (repeatedly, from the end). A value outside the grammar of `setup::record` prints
+/// `unknown`, which libreboox refuses.
+pub fn setting_probe(table: &str, name: &str) -> String {
     format!(
-        "o=$(content query --uri content://settings/{table}/{name}); case $o in *'No result found'*) echo absent;; *'value=NULL') echo null;; *'value='*) echo =${{o##*value=}};; *) echo unknown;; esac"
+        "o=$(content query --uri content://settings/{table}/{name}); case $o in *'No result found'*) echo absent;; \
+*', value='*) v=${{o#*, value=}}; while :; do w=${{v%, [a-z_]*=*}}; [ \"$w\" = \"$v\" ] && break; v=$w; done; \
+case $v in NULL) echo null;; *[!A-Za-z0-9._@+/:-]*) echo unknown;; *) echo =$v;; esac;; *) echo unknown;; esac"
     )
+}
+
+/// One provider extra as the device shell must see it: `:` in the value escaped as `\:` for
+/// `content call`, then the whole `key:type:value` single-quoted (`'` as `'\''`).
+pub fn quote_extra(key: &str, ty: &str, value: &str) -> String {
+    let raw = format!("{key}:{ty}:{}", value.replace(':', "\\:"));
+    format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
 /// Prints the app op's mode (`allow`, `ignore`, …) or `default`.
@@ -373,7 +397,7 @@ fn install(app: AppKind) -> Step {
     };
     let mut s = step(id, title, Action::Install { app, cmd: install_cmd(app) }, output_contains("Success"));
     let incompatible = match app {
-        AppKind::Companion => "The tablet has libreboox Companion signed with a different key. In the companion use Return to stock, uninstall it, then set up again.".to_owned(),
+        AppKind::Companion => "The tablet has libreboox Companion signed with a different key. Run Undo first, then use Return to stock in the companion, uninstall it, and set up again.".to_owned(),
         AppKind::Rethinkdns => "The tablet has RethinkDNS signed with a different key. Uninstall RethinkDNS on the tablet, then set up again.".to_owned(),
     };
     s.hints = vec![

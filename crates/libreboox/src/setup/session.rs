@@ -11,6 +11,9 @@ use crate::store::{Store, token, token_hash};
 pub const TTL: i64 = 30 * 60;
 /// Enrollment codes one setup session may hand out (re-runs after a pulled cable need a new one).
 pub const ENROLL_CODES_MAX: i64 = 10;
+/// How long past [`TTL`] the read-only `signed-in` route still accepts a setup code (the 5-minute
+/// wait after the reboot may start near the end of the 30).
+pub const SIGNED_IN_GRACE: i64 = 10 * 60;
 /// Longest `Authorization: Setup` value looked up.
 pub const CODE_MAX: usize = 128;
 
@@ -45,12 +48,13 @@ impl Store {
         Ok(code)
     }
 
-    /// The live session of `code` whose owner still exists and is not disabled.
-    pub async fn setup_session(&self, code: &str) -> Result<Option<Session>, Error> {
+    /// The session of `code`, live or at most `grace` seconds past its expiry, whose owner still
+    /// exists and is not disabled.
+    pub async fn setup_session(&self, code: &str, grace: i64) -> Result<Option<Session>, Error> {
         if code.is_empty() || code.len() > CODE_MAX {
             return Ok(None);
         }
-        let now = (self.clock)();
+        let now = (self.clock)() - grace;
         let hash = token_hash(code);
         let row = sqlx::query!(
             r#"SELECT s.code_hash AS "code_hash!", s.owner_id, s.created_at FROM setup_session s
@@ -58,19 +62,6 @@ impl Store {
                WHERE s.code_hash = ? AND s.expires_at > ?"#,
             hash,
             now
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(row.map(|r| Session { code_hash: r.code_hash, owner_id: r.owner_id, created_at: r.created_at }))
-    }
-
-    /// The owner's newest setup session, live or not (the browser route's "since").
-    pub async fn newest_setup_session(&self, owner_id: i64) -> Result<Option<Session>, Error> {
-        let row = sqlx::query!(
-            r#"SELECT code_hash AS "code_hash!", owner_id, created_at FROM setup_session
-               WHERE owner_id = ? ORDER BY created_at DESC LIMIT 1"#,
-            owner_id
         )
         .fetch_optional(self.pool())
         .await

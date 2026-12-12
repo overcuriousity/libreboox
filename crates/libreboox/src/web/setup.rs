@@ -35,7 +35,7 @@ use super::{Ctx, everyday};
 use crate::app::AppState;
 use crate::error::Error;
 use crate::setup::record::{self, Change};
-use crate::setup::session::Session;
+use crate::setup::session::{SIGNED_IN_GRACE, Session};
 use crate::setup::steps::{self, Mode};
 use crate::tablet_apps::AppKind;
 
@@ -70,15 +70,16 @@ fn internal(e: &Error) -> Response {
     fail(StatusCode::INTERNAL_SERVER_ERROR, "libreboox could not answer. See its log.")
 }
 
-/// Who calls: the owner, through a setup code or the session.
-pub(crate) struct SetupAuth {
-    /// The setup code's session, or for the browser the owner's newest one.
+/// Who calls: the owner, through a setup code or the session. `GRACE`: seconds a setup code is
+/// still accepted after its 30 minutes (only `signed-in` uses one).
+pub(crate) struct SetupAuth<const GRACE: i64 = 0> {
+    /// The setup code's session (none for the browser route).
     session: Option<Session>,
     /// `true` when a setup code authenticated the request.
     by_code: bool,
 }
 
-impl FromRequestParts<AppState> for SetupAuth {
+impl<const GRACE: i64> FromRequestParts<AppState> for SetupAuth<GRACE> {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> Result<Self, Self::Rejection> {
@@ -88,15 +89,14 @@ impl FromRequestParts<AppState> for SetupAuth {
         };
         if let Some(v) = parts.headers.get(header::AUTHORIZATION) {
             let code = v.to_str().ok().and_then(|v| v.strip_prefix("Setup ")).ok_or_else(unauthorized)?;
-            let s = st.store.setup_session(code).await.map_err(|e| internal(&e))?.ok_or_else(unauthorized)?;
+            let s = st.store.setup_session(code, GRACE).await.map_err(|e| internal(&e))?.ok_or_else(unauthorized)?;
             if user.is_some_and(|u| u.id != s.owner_id) {
                 return Err(unauthorized());
             }
             return Ok(SetupAuth { session: Some(s), by_code: true });
         }
-        let user = user.ok_or_else(unauthorized)?;
-        let session = st.store.newest_setup_session(user.id).await.map_err(|e| internal(&e))?;
-        Ok(SetupAuth { session, by_code: false })
+        user.ok_or_else(unauthorized)?;
+        Ok(SetupAuth { session: None, by_code: false })
     }
 }
 
@@ -235,10 +235,10 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
         if !step.record.iter().any(|r| &r.key == key) {
             return fail(StatusCode::BAD_REQUEST, "This step does not record that key.");
         }
-        let Some(undo) = record::undo_for(key, value) else {
+        if record::undo_for(key, value).is_none() {
             return fail(StatusCode::BAD_REQUEST, "A before value is malformed: the probe's output was unexpected.");
-        };
-        before.push((key.clone(), value.clone(), undo));
+        }
+        before.push((key.clone(), value.clone()));
     }
     let Some(id) = body.installation_id.as_deref() else {
         if !before.is_empty() {
@@ -249,8 +249,8 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
     let Some(id) = installation(id) else {
         return fail(StatusCode::BAD_REQUEST, "installationId is not a UUID.");
     };
-    // The grant step runs right after the companion's install in Setup and Update.
-    let companion = if body.step == "grant" && body.ok == Some(true) {
+    // Setup's provision and Update's grant both run after the companion's install.
+    let companion = if matches!(body.step.as_str(), "grant" | "provision") && body.ok == Some(true) {
         match st.tablet_apps.stored(AppKind::Companion).await {
             Ok(s) => s.map(|s| record::clean(&format!("{} ({})", s.info.version_name, s.info.version_code))),
             Err(e) => return internal(&e),
@@ -287,14 +287,21 @@ async fn record_of(
     }
 }
 
-/// Whether the tablet signed in to the BOOX side since this setup session started (the browser:
-/// since the owner's newest one; without any, since now).
-async fn signed_in(State(st): State<AppState>, a: SetupAuth, Path(id): Path<String>) -> Response {
+/// Whether the tablet signed in to the BOOX side since its last ok `finish` report (false without
+/// one). A setup code is accepted here for [`SIGNED_IN_GRACE`] past its 30 minutes.
+async fn signed_in(State(st): State<AppState>, _a: SetupAuth<SIGNED_IN_GRACE>, Path(id): Path<String>) -> Response {
     let Some(id) = installation(&id) else {
         return fail(StatusCode::BAD_REQUEST, "The installation id is not a UUID.");
     };
-    let since = a.session.map_or_else(|| (st.store.clock)(), |s| s.created_at);
-    match st.store.signed_in_since(&id, since).await {
+    let finished = match st.store.setup_record(&id).await {
+        Ok(r) => r.and_then(|r| r.finished_at()),
+        Err(e) => return internal(&e),
+    };
+    let signed = match finished {
+        Some(since) => st.store.signed_in_since(&id, since).await,
+        None => Ok(false),
+    };
+    match signed {
         Ok(b) => Json(json!({ "signedIn": b })).into_response(),
         Err(e) => internal(&e),
     }
@@ -324,6 +331,8 @@ struct SetupPage {
 struct SessionView {
     code: String,
     command: String,
+    /// The same with the code in the environment instead of the arguments.
+    env_command: String,
     script: &'static str,
 }
 
@@ -334,6 +343,10 @@ impl SessionView {
 
     fn copy_command(&self) -> CopyButton {
         CopyButton::new(&self.command, "command")
+    }
+
+    fn copy_env_command(&self) -> CopyButton {
+        CopyButton::new(&self.env_command, "command with the code in the environment")
     }
 }
 
@@ -372,5 +385,6 @@ async fn new_session(State(st): State<AppState>, ctx: Ctx, Form(f): Form<ModeFor
     let mode = mode_of(f.mode.as_deref());
     let code = st.store.create_setup_session(ctx.user.id).await?;
     let command = format!("sh libreboox-setup.sh {} {code} {}", origin(&st), mode.as_str());
-    Ok(Html::render(&SessionView { code, command, script: SCRIPT }).into_response())
+    let env_command = format!("LIBREBOOX_SETUP_CODE={code} sh libreboox-setup.sh {} {}", origin(&st), mode.as_str());
+    Ok(Html::render(&SessionView { code, command, env_command, script: SCRIPT }).into_response())
 }

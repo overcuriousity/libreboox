@@ -55,15 +55,24 @@ impl DeviceList {
         if let Some(c) = &s.companion {
             parts.push(format!("companion {c}"));
         }
-        parts.push(match s.disabled {
-            1 => "1 app disabled".to_owned(),
-            n => format!("{n} apps disabled"),
-        });
-        parts.push(match s.settings {
-            1 => "1 setting changed".to_owned(),
-            n => format!("{n} settings changed"),
-        });
+        if s.entries == 0 {
+            parts.push("nothing to undo".to_owned());
+        } else {
+            parts.push(match s.disabled {
+                1 => "1 app disabled".to_owned(),
+                n => format!("{n} apps disabled"),
+            });
+            parts.push(match s.settings {
+                1 => "1 setting changed".to_owned(),
+                n => format!("{n} settings changed"),
+            });
+        }
         Some(parts.join(", "))
+    }
+
+    /// Whether the device's setup record has anything left to undo.
+    fn undoable(&self, d: &DeviceSummary) -> bool {
+        self.setups.get(&d.id).is_some_and(|s| s.entries > 0)
     }
 
     fn icon(d: &DeviceSummary) -> Html {

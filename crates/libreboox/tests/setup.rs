@@ -15,6 +15,7 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use libreboox::apk::ApkInfo;
 use libreboox::app::{AppState, build};
+use libreboox::setup::record;
 use libreboox::setup::steps::{self, Action, Expect, Mode, StepList};
 use libreboox::store::Store;
 use libreboox::tablet_apps::{AppKind, TabletApps};
@@ -255,7 +256,10 @@ async fn steps_per_mode_match_the_spec() {
     assert_eq!(pairs, [("url", "s", ORIGIN), ("code", "s", steps::ENROLL_CODE)]);
     let install = &setup.steps[1];
     assert!(matches!(install.action, Action::Install { app: AppKind::Companion, .. }));
-    assert!(install.hints.iter().any(|h| h.contains == "INSTALL_FAILED_UPDATE_INCOMPATIBLE"));
+    let incompatible = install.hints.iter().find(|h| h.contains == "INSTALL_FAILED_UPDATE_INCOMPATIBLE").unwrap();
+    assert!(incompatible.say.contains("Undo") && incompatible.say.contains("Return"), "{}", incompatible.say);
+    let (u, r) = (incompatible.say.find("Undo").unwrap(), incompatible.say.find("Return").unwrap());
+    assert!(u < r, "Undo first, then Return");
 }
 
 #[tokio::test]
@@ -326,7 +330,11 @@ async fn bad_expired_or_missing_setup_codes_get_401_on_every_route() {
         (Method::GET, "/api/v1/setup/steps?mode=setup", None),
         (Method::GET, "/api/v1/setup/apk/companion", None),
         (Method::POST, "/api/v1/setup/enroll-code", None),
-        (Method::POST, "/api/v1/setup/report", Some(json!({"installationId": INSTALL, "step": "grant", "ok": true}))),
+        (
+            Method::POST,
+            "/api/v1/setup/report",
+            Some(json!({"installationId": INSTALL, "step": "provision", "ok": true})),
+        ),
         (Method::GET, &format!("/api/v1/setup/record/{INSTALL}"), None),
         (Method::GET, &format!("/api/v1/setup/signed-in/{INSTALL}"), None),
         (Method::GET, "/api/v1/setup/steps?mode=undo&format=lines", None),
@@ -345,6 +353,13 @@ async fn bad_expired_or_missing_setup_codes_get_401_on_every_route() {
     h.now.store(T0 + 30 * 60 - 1, Ordering::SeqCst);
     assert!(h.json(Method::GET, routes[0].1, Auth::Code(&code), None).await.0.is_success());
     h.now.store(T0 + 30 * 60, Ordering::SeqCst);
+    for (m, uri, body) in &routes {
+        let (s, _) = h.json(m.clone(), uri, Auth::Code(&code), body.clone()).await;
+        // signed-in keeps a 10-minute grace (tested with signed-in itself).
+        let want = if uri.contains("signed-in") { StatusCode::OK } else { StatusCode::UNAUTHORIZED };
+        assert_eq!(s, want, "{m} {uri}");
+    }
+    h.now.store(T0 + 40 * 60, Ordering::SeqCst);
     for (m, uri, body) in &routes {
         let (s, _) = h.json(m.clone(), uri, Auth::Code(&code), body.clone()).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED, "{m} {uri}");
@@ -442,7 +457,8 @@ async fn reports_record_before_values_once() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(before_of(&v["record"], key).as_deref(), Some("0"));
     let entry = v["record"]["entries"].as_array().unwrap().iter().find(|e| e["key"] == key).unwrap().clone();
-    assert!(entry["undo"].as_str().unwrap().contains("pm enable --user 0 com.onyx.igetshop"), "{entry}");
+    // Entries are {key, before} only: no command travels from the tablet's copy to a runner.
+    assert_eq!(entry, json!({"key": key, "before": "0"}));
 
     // Settings: absent, NULL and a value are told apart and restored differently.
     let (s, v) = h
@@ -456,12 +472,7 @@ async fn reports_record_before_values_once() {
     let (_, v) = h
         .report(&code, json!({"installationId": INSTALL, "step": "private-dns", "before": {"setting:global:private_dns_mode": "null"}}))
         .await;
-    let undo = |k: &str| {
-        v["record"]["entries"].as_array().unwrap().iter().find(|e| e["key"] == k).unwrap()["undo"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
+    let undo = |k: &str| record::undo_for(k, &before_of(&v["record"], k).unwrap()).unwrap();
     assert!(undo("setting:secure:always_on_vpn_app").starts_with("settings delete secure always_on_vpn_app"));
     assert!(undo("setting:secure:always_on_vpn_lockdown").starts_with("settings put secure always_on_vpn_lockdown 1"));
     assert!(undo("setting:global:private_dns_mode").starts_with("settings put global private_dns_mode null"));
@@ -473,7 +484,7 @@ async fn reports_record_before_values_once() {
     let res = h.get(&format!("/api/v1/setup/record/{INSTALL}?format=lines"), Auth::Cookie).await;
     let lines = text(res).await;
     assert!(lines.starts_with(&format!("libreboox-record\t1\t{INSTALL}\t4\n")), "{lines}");
-    assert!(lines.contains("pkg:com.onyx.igetshop\t0\t"), "{lines}");
+    assert!(lines.contains("\npkg:com.onyx.igetshop\t0\n"), "{lines}");
     let (s, _) =
         h.json(Method::GET, "/api/v1/setup/record/7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c", Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
@@ -542,9 +553,10 @@ async fn record_holds_no_hardware_identifier_fields() {
     // The tablet keeps a copy: no `"` or `\` inside any string, so `sh` can read it.
     let s = rec.to_string();
     for e in rec["entries"].as_array().unwrap() {
-        for f in ["key", "before", "undo", "step"] {
+        assert_eq!(e.as_object().unwrap().len(), 2, "{e}");
+        for f in ["key", "before"] {
             let x = e[f].as_str().unwrap();
-            assert!(!x.contains('"') && !x.contains('\\'), "{x}");
+            assert!(!x.contains('"') && !x.contains('\\') && !x.contains('\''), "{x}");
         }
     }
     assert!(s.len() < 65536);
@@ -565,7 +577,7 @@ async fn native_sign_in(h: &Harness, account: &str, login: &str) {
 }
 
 #[tokio::test]
-async fn signed_in_turns_true_after_a_sign_in_since_the_session_started() {
+async fn signed_in_turns_true_after_a_sign_in_since_finish() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     // An earlier enrollment and sign-in of the same installation, before this setup.
@@ -580,9 +592,16 @@ async fn signed_in_turns_true_after_a_sign_in_since_the_session_started() {
     h.now.store(T0 + 100, Ordering::SeqCst);
     let code = h.new_code().await;
     let uri = format!("/api/v1/setup/signed-in/{INSTALL}");
+    // No record, no finish yet: false, whatever the device did before.
     let (s, v) = h.json(Method::GET, &uri, Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v, json!({"signedIn": false}));
+    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
+    h.now.store(T0 + 150, Ordering::SeqCst);
+    native_sign_in(&h, &account, &login).await;
+    assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.1, json!({"signedIn": false}), "before finish");
+    h.now.store(T0 + 160, Ordering::SeqCst);
+    h.report(&code, json!({"installationId": INSTALL, "step": "finish", "ok": true})).await;
     assert_eq!(h.json(Method::GET, &uri, Auth::Cookie, None).await.1, json!({"signedIn": false}));
     let other = format!("/api/v1/setup/signed-in/{}", "7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c");
     assert_eq!(h.json(Method::GET, &other, Auth::Code(&code), None).await.1, json!({"signedIn": false}));
@@ -591,6 +610,142 @@ async fn signed_in_turns_true_after_a_sign_in_since_the_session_started() {
     native_sign_in(&h, &account, &login).await;
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.1, json!({"signedIn": true}));
     assert_eq!(h.json(Method::GET, &uri, Auth::Cookie, None).await.1, json!({"signedIn": true}));
+
+    // The setup code keeps working on this read-only route for 10 minutes past its 30.
+    h.now.store(T0 + 100 + 30 * 60 + 9 * 60, Ordering::SeqCst);
+    assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.0, StatusCode::OK);
+    let (s, _) = h.json(Method::GET, "/api/v1/setup/steps?mode=undo", Auth::Code(&code), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "only signed-in has the grace");
+    h.now.store(T0 + 100 + 40 * 60, Ordering::SeqCst);
+    assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+/// Runs `script` in the local POSIX shell with `content` answering `answer`.
+fn sh_with_content(answer: &str, script: &str) -> String {
+    let full = format!("content() {{ printf '%s\\n' '{answer}'; }}; {script}");
+    let out = std::process::Command::new("sh").arg("-c").arg(full).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
+}
+
+#[test]
+fn setting_probe_reads_this_firmwares_content_query_rows() {
+    let probe = steps::setting_probe("global", "private_dns_mode");
+    let cases = [
+        ("Row: 0 _id=370, name=private_dns_mode, value=NULL, is_preserved_in_restore=true", "null"),
+        ("Row: 0 _id=370, name=private_dns_mode, value=opportunistic, is_preserved_in_restore=true", "=opportunistic"),
+        (
+            "Row: 0 _id=12, name=private_dns_specifier, value=dns.example:853, is_preserved_in_restore=true",
+            "=dns.example:853",
+        ),
+        ("Row: 0 _id=12, name=private_dns_mode, value=hostname", "=hostname"),
+        ("Row: 0 _id=12, name=private_dns_mode, value=NULL", "null"),
+        ("Row: 0 _id=12, name=x, value=a b, is_preserved_in_restore=true", "unknown"),
+        ("No result found.", "absent"),
+        ("Error while accessing provider", "unknown"),
+    ];
+    for (line, want) in cases {
+        let got = sh_with_content(line, &probe);
+        assert_eq!(got, want, "{line}");
+        // Whatever the probe prints, the server either accepts it as a valid before value or refuses it.
+        assert_eq!(record::undo_for("setting:global:private_dns_mode", &got).is_some(), want != "unknown", "{got}");
+    }
+}
+
+#[test]
+fn provider_extras_survive_the_device_shell() {
+    // The runner's quoting: `:` → `\:`, then `'` → `'\''`, then the whole `key:type:value` in single quotes.
+    let record = json!({"version": 1, "installationId": INSTALL, "companion": "1.0 'beta' (2)", "createdAt": 1,
+        "updatedAt": 2, "entries": [{"key": "setting:global:private_dns_specifier", "before": "=dns.example:853"}],
+        "steps": [{"id": "finish", "ok": true, "at": 3}]})
+    .to_string();
+    for (key, value) in [("url", "https://libreboox.example.org:8443"), ("record", record.as_str())] {
+        let arg = steps::quote_extra(key, "s", value);
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("printf '%s' {arg}")).output().unwrap();
+        let got = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(got, format!("{key}:s:{}", value.replace(':', "\\:")));
+    }
+}
+
+#[tokio::test]
+async fn undo_after_a_cut_second_run_restores_every_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.store_companion().await;
+    let code = h.new_code().await;
+    let id = INSTALL;
+    // First run, completed, without RethinkDNS: the record's copy goes to the tablet at save-record.
+    h.report(&code, json!({"installationId": id, "step": "provision", "ok": true})).await;
+    for p in ["com.onyx.igetshop", "com.onyx.appmarket"] {
+        let k = format!("pkg:{p}");
+        h.report(&code, json!({"installationId": id, "step": format!("disable-{p}"), "before": {k: "0"}})).await;
+        h.report(&code, json!({"installationId": id, "step": format!("disable-{p}"), "ok": true})).await;
+    }
+    let (_, first) = h.json(Method::GET, &format!("/api/v1/setup/record/{id}"), Auth::Code(&code), None).await;
+    let stale: record::SetupRecord = serde_json::from_value(first).unwrap();
+    // Second run with RethinkDNS, cable pulled after the VPN and DNS steps (before save-record).
+    let mut latest = Value::Null;
+    for (step, before) in [
+        ("rethinkdns-vpn", json!({"appop:com.celzero.bravedns:ACTIVATE_VPN": "default"})),
+        (
+            "always-on-vpn",
+            json!({"setting:secure:always_on_vpn_app": "absent", "setting:secure:always_on_vpn_lockdown": "absent"}),
+        ),
+        ("private-dns", json!({"setting:global:private_dns_mode": "null"})),
+    ] {
+        let (s, v) = h.report(&code, json!({"installationId": id, "step": step, "before": before})).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        latest = v["record"].clone();
+    }
+    let (_, server) = h.json(Method::GET, &format!("/api/v1/setup/record/{id}"), Auth::Code(&code), None).await;
+    let server: record::SetupRecord = serde_json::from_value(server).unwrap();
+    // The runner puts every report answer with before values on the tablet before acting.
+    let fresh: record::SetupRecord = serde_json::from_value(latest).unwrap();
+    for tablet in [Some(&stale), Some(&fresh), None] {
+        let merged = record::merge(Some(&server), tablet);
+        let keys: Vec<&str> = merged.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys.len(), 6, "{keys:?}");
+        for e in &merged {
+            assert!(record::undo_for(&e.key, &e.before).is_some(), "{e:?}");
+        }
+    }
+    // Offline: the tablet's copy alone; and where both have a key, the tablet's value wins.
+    assert_eq!(record::merge(None, Some(&fresh)).len(), 6);
+    let mut differs = fresh.clone();
+    differs.entries[0].before = "1".into();
+    let merged = record::merge(Some(&server), Some(&differs));
+    assert_eq!(merged.iter().find(|e| e.key == differs.entries[0].key).unwrap().before, "1");
+
+    // A successful restore clears the entries: the Devices page and a later setup see stock.
+    let (_, v) = h.report(&code, json!({"installationId": id, "step": "restore", "ok": false})).await;
+    assert_eq!(v["record"]["entries"].as_array().unwrap().len(), 6, "a failed restore keeps them");
+    let (_, v) = h.report(&code, json!({"installationId": id, "step": "restore", "ok": true})).await;
+    assert_eq!(v["record"]["entries"], json!([]));
+    let page = h.page("/devices").await;
+    assert!(!page.contains("2 apps disabled"), "{page}");
+}
+
+#[tokio::test]
+async fn update_never_creates_a_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.store_companion().await;
+    let code = h.new_code().await;
+    for step in ["check", "install-companion", "enable-companion", "whoami", "grant", "finish"] {
+        let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["record"], Value::Null, "{step}");
+    }
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_record").fetch_one(h.store.pool()).await.unwrap();
+    assert_eq!(n, 0);
+    // With a record (set up over USB before), an update's grant writes the companion version.
+    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
+    sqlx::query("UPDATE setup_record SET record = json_set(record, '$.companion', NULL)")
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+    let (_, v) = h.report(&code, json!({"installationId": INSTALL, "step": "grant", "ok": true})).await;
+    assert_eq!(v["record"]["companion"], "0.1.0 (1)");
 }
 
 #[tokio::test]
@@ -620,6 +775,7 @@ async fn setup_page_shows_code_command_and_runner_slot() {
     assert!(frag.contains(" update"), "{frag}");
     assert!(frag.contains("href=\"/setup/libreboox-setup.sh\""), "{frag}");
     assert!(frag.contains("30 minutes"));
+    assert!(frag.contains("LIBREBOOX_SETUP_CODE="), "the env-var alternative: {frag}");
     assert!(!frag.contains(&code), "each press makes a new code");
     // The code is not in the page itself (only in the answer to the press).
     assert!(!h.page("/setup").await.contains(&code));
@@ -636,7 +792,7 @@ async fn devices_page_shows_the_setup_record_and_undo() {
     let page = h.page("/devices").await;
     assert!(!page.contains("/setup?mode=undo"));
     let code = h.new_code().await;
-    h.report(&code, json!({"installationId": INSTALL, "step": "grant", "ok": true})).await;
+    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
     for p in ["com.onyx.igetshop", "com.onyx.appmarket"] {
         let k = format!("pkg:{p}");
         h.report(&code, json!({"installationId": INSTALL, "step": format!("disable-{p}"), "before": {k: "0"}})).await;
