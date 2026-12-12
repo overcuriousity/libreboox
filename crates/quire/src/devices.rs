@@ -1,0 +1,212 @@
+//! Enrollment codes, devices and their revocation.
+
+use oc_kit::OcError;
+use rand::RngExt;
+use serde::Serialize;
+
+use crate::error::Error;
+use crate::store::{Store, token, token_hash};
+
+const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+const CODE_LEN: usize = 8;
+const CODE_TTL: i64 = 600;
+
+/// A fresh enrollment: the device and the secrets handed to the companion once.
+pub struct Enrolled {
+    pub device_id: String,
+    pub account: String,
+    /// The account's login secret (`account.code` of the profile).
+    pub login: String,
+    pub companion: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DeviceSummary {
+    pub id: String,
+    pub model: Option<String>,
+    pub account: String,
+    pub created_at: Option<i64>,
+    pub revoked: bool,
+}
+
+/// The code as stored and compared: trimmed, upper case.
+fn normalize(code: &str) -> String {
+    code.trim().to_ascii_uppercase()
+}
+
+fn new_code() -> String {
+    let mut rng = rand::rng();
+    (0..CODE_LEN).map(|_| char::from(ALPHABET[rng.random_range(0..ALPHABET.len())])).collect()
+}
+
+fn new_id() -> String {
+    let mut b = [0u8; 16];
+    rand::rng().fill(&mut b);
+    hex::encode(b)
+}
+
+impl Store {
+    /// A single-use code, valid for 10 minutes, stored hashed.
+    pub async fn issue_enrollment_code(&self) -> Result<String, Error> {
+        let expires = (self.clock)() + CODE_TTL;
+        for _ in 0..5 {
+            let code = new_code();
+            let hash = token_hash(&code);
+            let done =
+                sqlx::query!("INSERT OR IGNORE INTO enrollment (code_hash, expires_at) VALUES (?, ?)", hash, expires)
+                    .execute(self.pool())
+                    .await
+                    .map_err(OcError::from)?;
+            if done.rows_affected() == 1 {
+                return Ok(code);
+            }
+        }
+        Err(Error::Config("Could not allocate an enrollment code.".into()))
+    }
+
+    /// Redeems `code` for a device. `None` when the code is unknown, used or expired, or when
+    /// `installation` belongs to a device with another native identity (then the code stays unused).
+    /// The same installation and identity reuse their device with new secrets, un-revoked.
+    pub async fn enroll(
+        &self,
+        code: &str,
+        installation: &str,
+        native_device_id: &str,
+        model: &str,
+    ) -> Result<Option<Enrolled>, Error> {
+        let now = (self.clock)();
+        let code_hash = token_hash(&normalize(code));
+        let hint = token_hash(native_device_id);
+        let (login, companion) = (token(), token());
+        let (login_hash, companion_hash) = (token_hash(&login), token_hash(&companion));
+        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let used = sqlx::query!(
+            "UPDATE enrollment SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
+            now,
+            code_hash,
+            now
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(OcError::from)?;
+        if used.rows_affected() != 1 {
+            return Ok(None);
+        }
+        let prev = sqlx::query!(
+            r#"SELECT id AS "id!", account AS "account!", identity_hint FROM device WHERE installation_id = ?"#,
+            installation
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(OcError::from)?;
+        let (device_id, account) = if let Some(p) = prev {
+            if p.identity_hint.as_deref() != Some(hint.as_str()) {
+                return Ok(None);
+            }
+            sqlx::query!("DELETE FROM grants WHERE device_id = ?", p.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(OcError::from)?;
+            sqlx::query!(
+                "UPDATE device SET model = ?, login_hash = ?, companion_hash = ?, bearer_hash = NULL, \
+                 bearer_expires = NULL, revoked = 0 WHERE id = ?",
+                model,
+                login_hash,
+                companion_hash,
+                p.id
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+            (p.id, p.account)
+        } else {
+            let id = new_id();
+            let account = format!("device-{id}@quire.invalid");
+            sqlx::query!(
+                "INSERT INTO device (id, installation_id, model, identity_hint, account, login_hash, companion_hash, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                id,
+                installation,
+                model,
+                hint,
+                account,
+                login_hash,
+                companion_hash,
+                now
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+            (id, account)
+        };
+        tx.commit().await.map_err(OcError::from)?;
+        Ok(Some(Enrolled { device_id, account, login, companion }))
+    }
+
+    /// The id of the live device holding this companion token.
+    pub async fn device_by_companion(&self, token: &str) -> Result<Option<String>, Error> {
+        let hash = token_hash(token);
+        let row = sqlx::query!("SELECT id FROM device WHERE companion_hash = ? AND revoked = 0", hash)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(row.and_then(|r| r.id))
+    }
+
+    /// The id of the live device holding this native bearer token (not revoked, not expired).
+    pub async fn device_by_bearer(&self, token: &str) -> Result<Option<String>, Error> {
+        let hash = token_hash(token);
+        let now = (self.clock)();
+        let row = sqlx::query!(
+            "SELECT id FROM device WHERE bearer_hash = ? AND revoked = 0 AND (bearer_expires IS NULL OR bearer_expires > ?)",
+            hash,
+            now
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(row.and_then(|r| r.id))
+    }
+
+    /// Marks the device revoked and deletes its grants.
+    pub async fn revoke_device(&self, id: &str) -> Result<(), Error> {
+        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        sqlx::query!("UPDATE device SET revoked = 1 WHERE id = ?", id)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM grants WHERE device_id = ?", id).execute(&mut *tx).await.map_err(OcError::from)?;
+        tx.commit().await.map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Undoes `revoke_device`. Deleted grants are not restored.
+    pub async fn unrevoke_device(&self, id: &str) -> Result<(), Error> {
+        sqlx::query!("UPDATE device SET revoked = 0 WHERE id = ?", id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Every device, oldest first.
+    pub async fn list_devices(&self) -> Result<Vec<DeviceSummary>, Error> {
+        let rows = sqlx::query!(
+            r#"SELECT id AS "id!", model, account AS "account!", created_at, revoked AS "revoked!: bool"
+               FROM device ORDER BY created_at, id"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| DeviceSummary {
+                id: r.id,
+                model: r.model,
+                account: r.account,
+                created_at: r.created_at,
+                revoked: r.revoked,
+            })
+            .collect())
+    }
+}

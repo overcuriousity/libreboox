@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO device (id, installation_id, model, identity_hint, account, login_hash, companion_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "a501306f8620e2d2b25c27544c742145826420bb77a3e92737b06d7b902d93ef"
+}

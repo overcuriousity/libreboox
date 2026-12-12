@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE enrollment SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "02c3725fb483018f247c9f0c6be8f5d9ce85229980946c97a55d8dd898ae64d6"
+}

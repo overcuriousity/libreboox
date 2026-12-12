@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id FROM device WHERE bearer_hash = ? AND revoked = 0 AND (bearer_expires IS NULL OR bearer_expires > ?)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "3591603541e0e2bfe7ea8780b59f7d65d0330d1c9387f442b2d579c6e94dfe40"
+}

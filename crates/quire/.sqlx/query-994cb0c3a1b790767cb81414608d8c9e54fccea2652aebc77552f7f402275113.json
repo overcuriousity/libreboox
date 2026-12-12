@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device SET model = ?, login_hash = ?, companion_hash = ?, bearer_hash = NULL, bearer_expires = NULL, revoked = 0 WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "994cb0c3a1b790767cb81414608d8c9e54fccea2652aebc77552f7f402275113"
+}

@@ -1,0 +1,53 @@
+{
+  "account": {
+    "account": "device-0123456789abcdef0123456789abcdef@quire.invalid",
+    "code": "LOGIN_CODE_PLACEHOLDER"
+  },
+  "cluster": {
+    "clusterHost": {
+      "onyxCloudDataHostBaseUrl": "https://quire.test/sink/data",
+      "onyxContentHostBaseUrl": "https://quire.test",
+      "onyxCouchbaseWSSHost": "wss://quire.test/replicate",
+      "onyxHostBaseUrl": "https://quire.test",
+      "onyxLogHostBaseUrl": "https://quire.test/sink/log",
+      "onyxMaterialHostBaseUrl": "https://quire.test/templates/hub",
+      "onyxMessageReplicator": "wss://quire.test/replicate",
+      "onyxSend2BooxHostBaseUrl": "https://quire.test",
+      "shopBookUrl": "https://quire.test/sink/shop"
+    },
+    "clusterId": "quire_0011223344556677",
+    "couchbase": {
+      "onyxCouchbaseWSSHost": "wss://quire.test/replicate"
+    },
+    "lang": "quire_0011223344556677",
+    "messageCouchbase": {
+      "onyxCouchbaseWSSHost": "wss://quire.test/replicate"
+    },
+    "name": "quire",
+    "ossConfig": {
+      "ossAIBucket": "quire-00112233445566778899aabbccddeeff",
+      "ossAIEndPoint": "https://quire.test",
+      "ossDeprecatedBucket": "quire-00112233445566778899aabbccddeeff",
+      "ossDeprecatedEndPoint": "https://quire.test",
+      "ossLogBucket": "quire-00112233445566778899aabbccddeeff",
+      "ossLogEndpoint": "https://quire.test",
+      "ossNoteBucket": "quire-00112233445566778899aabbccddeeff",
+      "ossNoteEndPoint": "https://quire.test",
+      "ossTestBucket": "quire-00112233445566778899aabbccddeeff",
+      "ossTestEndpoint": "https://quire.test"
+    },
+    "region": "self-hosted"
+  },
+  "companionToken": "COMPANION_TOKEN_PLACEHOLDER",
+  "deviceId": "0123456789abcdef0123456789abcdef",
+  "nativeUid": "q_00112233445566778899aabbccddeeff",
+  "settings": {
+    "captivePortal": "https://quire.test/generate_204",
+    "ntp": [
+      "ptbtime1.ptb.de",
+      "ptbtime2.ptb.de",
+      "ptbtime3.ptb.de"
+    ]
+  },
+  "version": 1
+}

@@ -4,6 +4,7 @@
 //! outside the owner UI's origin check and sessions (the tablet is not a browser, and ksync sends a
 //! `SyncGatewaySession` cookie). Everything else goes on to the owner UI, whose fallback records it.
 
+pub mod cluster;
 pub mod envelope;
 pub mod sinks;
 
@@ -375,12 +376,8 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::LogSink | Route::Generate204 => StatusCode::NO_CONTENT.into_response(),
         Route::Telemetry => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Telemetry).await,
         Route::Refused => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
-        Route::Companion
-        | Route::Account(_)
-        | Route::Blip
-        | Route::Oss
-        | Route::TemplateHub
-        | Route::TemplateFile(_) => not_implemented(),
+        Route::Companion => crate::companion::handle(st, req).await,
+        Route::Account(_) | Route::Blip | Route::Oss | Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
         Route::CloudCertificates => match sinks::cloud_certificates(req.uri().query()) {
             Some(res) => res,
             None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,

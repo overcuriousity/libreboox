@@ -28,10 +28,22 @@ fn new_uid() -> String {
     format!("q_{}", hex::encode(bytes))
 }
 
+/// Unix seconds. Injectable so expiry can be tested.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+fn system_clock() -> Clock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    })
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
     uid: Arc<str>,
+    pub(crate) clock: Clock,
 }
 
 impl Store {
@@ -44,7 +56,7 @@ impl Store {
         m.set_ignore_missing(true);
         m.run(&pool).await.map_err(OcError::internal)?;
         let uid = Self::ensure_identity(&pool).await?;
-        Ok(Self { pool, uid: uid.into() })
+        Ok(Self { pool, uid: uid.into(), clock: system_clock() })
     }
 
     /// Inserts the identity row if absent (a concurrent first start cannot create two) and reads it back.
@@ -59,6 +71,13 @@ impl Store {
             .await
             .map_err(OcError::from)?;
         Ok(row.uid)
+    }
+
+    /// The same store with another clock (tests).
+    #[must_use]
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     pub fn pool(&self) -> &SqlitePool {

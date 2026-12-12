@@ -164,7 +164,6 @@ async fn routes_of_later_tasks_answer_501_in_the_envelope_unrecorded() {
     let (app, store) = app(dir.path()).await;
     for (m, p) in [
         (Method::GET, "/api/1/users/me"),
-        (Method::POST, "/api/v1/companion/enroll"),
         (Method::GET, "/replicate/_blipsync"),
         (Method::PUT, "/templates/hub"),
         (Method::GET, "/templates/files/a.pdf"),

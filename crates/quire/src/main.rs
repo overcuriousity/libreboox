@@ -22,6 +22,11 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Print one single-use enrollment code, valid for 10 minutes.
+    EnrollCode {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Validate the config without touching data; prints bind and public_url.
     CheckConfig {
         #[arg(long)]
@@ -49,6 +54,12 @@ async fn run(cli: Cli) -> Result<(), Error> {
             let cfg = config::load_for_check(&config)?;
             cfg.kit.deployment()?;
             println!("bind={}\npublic_url={}", cfg.bind, cfg.base());
+            Ok(())
+        }
+        Command::EnrollCode { config } => {
+            let cfg = config::load(&config)?;
+            let store = quire::store::Store::open(&cfg.data_dir).await?;
+            println!("{}", store.issue_enrollment_code().await?);
             Ok(())
         }
         Command::Serve { config } => serve(config::load(&config)?).await,
