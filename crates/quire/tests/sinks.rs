@@ -162,12 +162,9 @@ async fn a_recording_failure_does_not_change_the_answer() {
 async fn routes_of_later_tasks_answer_501_in_the_envelope_unrecorded() {
     let dir = tempfile::tempdir().unwrap();
     let (app, store) = app(dir.path()).await;
-    for (m, p) in [
-        (Method::GET, "/api/1/config/stss"),
-        (Method::GET, "/replicate/_blipsync"),
-        (Method::PUT, "/templates/hub"),
-        (Method::GET, "/templates/files/a.pdf"),
-    ] {
+    for (m, p) in
+        [(Method::GET, "/api/1/config/stss"), (Method::PUT, "/templates/hub"), (Method::GET, "/templates/files/a.pdf")]
+    {
         let res = app.clone().oneshot(req(m.clone(), p).body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED, "{m} {p}");
         assert_eq!(json_body(res).await, json!({"code": -1, "result_code": -1, "error": "Not Implemented"}));

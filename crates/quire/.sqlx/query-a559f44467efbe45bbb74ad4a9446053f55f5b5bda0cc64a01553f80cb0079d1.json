@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.device_id AS \"device!\", g.backend_session, g.backend_expires\n               FROM grants g JOIN device d ON d.id = g.device_id\n               WHERE g.id = ? AND g.kind = 'session' AND g.expires_at > ? AND d.revoked = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "device!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "grants",
+            "name": "device_id"
+          }
+        }
+      },
+      {
+        "name": "backend_session",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "grants",
+            "name": "backend_session"
+          }
+        }
+      },
+      {
+        "name": "backend_expires",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "grants",
+            "name": "backend_expires"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "a559f44467efbe45bbb74ad4a9446053f55f5b5bda0cc64a01553f80cb0079d1"
+}

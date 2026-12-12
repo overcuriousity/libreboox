@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM grants WHERE device_id = ? AND kind = 'session' AND expires_at <= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6b124fe4e6d382f9b887fb7b0741811dde1f35e6e58a76ba9ac4a5596bd62542"
+}

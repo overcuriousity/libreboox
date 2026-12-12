@@ -5,6 +5,7 @@
 //! `SyncGatewaySession` cookie). Everything else goes on to the owner UI, whose fallback records it.
 
 pub mod account;
+pub mod blip;
 pub mod cluster;
 pub mod envelope;
 pub mod sinks;
@@ -387,7 +388,8 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::Refused => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
         Route::Companion => crate::companion::handle(st, req).await,
         Route::Account(path) => account::handle(st, &path, req).await,
-        Route::Blip | Route::Oss | Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
+        Route::Blip => blip::handle(st, req).await,
+        Route::Oss | Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
         Route::CloudCertificates => match sinks::cloud_certificates(req.uri().query()) {
             Some(res) => res,
             None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
@@ -396,8 +398,7 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
     }
 }
 
-/// Placeholder for the routes later tasks implement (Companion A4, Account A5, Blip A7, OSS A8,
-/// templates A9). Recorded nowhere.
+/// Placeholder for the routes later tasks implement (OSS A8, templates A9). Recorded nowhere.
 fn not_implemented() -> Response {
     envelope::fail(StatusCode::NOT_IMPLEMENTED)
 }

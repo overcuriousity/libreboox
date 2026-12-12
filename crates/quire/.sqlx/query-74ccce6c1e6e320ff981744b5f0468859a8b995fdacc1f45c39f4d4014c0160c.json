@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE grants SET backend_session = ?, backend_expires = ?\n             WHERE id = ? AND kind = 'session' AND expires_at > ?\n               AND device_id IN (SELECT id FROM device WHERE revoked = 0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "74ccce6c1e6e320ff981744b5f0468859a8b995fdacc1f45c39f4d4014c0160c"
+}

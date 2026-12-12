@@ -9,7 +9,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use quire::app::{AppState, build};
 use quire::gateway::principal;
-use quire::store::Store;
+use quire::store::{Store, token_hash};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -125,7 +125,7 @@ async fn sync_token_creates_backend_session_and_returns_front_id() {
     let row = sqlx::query_as::<_, (String, String, String, i64, i64)>(
         "SELECT device_id, kind, backend_session, backend_expires, expires_at FROM grants WHERE id = ?",
     )
-    .bind(front)
+    .bind(token_hash(front))
     .fetch_one(h.store.pool())
     .await
     .unwrap();
@@ -136,6 +136,13 @@ async fn sync_token_creates_backend_session_and_returns_front_id() {
         i64::try_from(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()).unwrap();
     assert!((row.3 - (now + 24 * 3600)).abs() < 60, "backend expiry {} now {now}", row.3);
     assert!((row.4 - (now + 180 * 24 * 3600)).abs() < 60, "grant expiry {} now {now}", row.4);
+    let clear: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grants WHERE id = ? OR backend_session = ?")
+        .bind(front)
+        .bind(front)
+        .fetch_one(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(clear, 0, "the front id is stored in clear");
 
     // A second call is a second session; the password is not rotated.
     let pw = user["password"].clone();
@@ -270,4 +277,39 @@ async fn revoke_succeeds_while_the_gateway_fails() {
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
     let grants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grants").fetch_one(h.store.pool()).await.unwrap();
     assert_eq!(grants, 0);
+}
+
+#[tokio::test]
+async fn sync_token_prunes_the_devices_expired_session_grants() {
+    let fake = FakeGateway::start("neocloud").await;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake.url).await;
+    // Another device, with an expired grant of its own that must stay.
+    let other = "0b9c7d6e-5f4a-4b3c-8d2e-1f0a9b8c7d6e";
+    sqlx::query("INSERT INTO device (id, account, revoked) VALUES (?, 'other', 0)")
+        .bind(other)
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+    for (id, device, kind, expires) in [
+        ("expired-mine", h.device.as_str(), "session", 1_i64),
+        ("expired-oss", h.device.as_str(), "oss", 1),
+        ("live-mine", h.device.as_str(), "session", i64::MAX / 2),
+        ("expired-other", other, "session", 1),
+    ] {
+        sqlx::query("INSERT INTO grants (id, device_id, kind, secret, expires_at) VALUES (?, ?, ?, '', ?)")
+            .bind(id)
+            .bind(device)
+            .bind(kind)
+            .bind(expires)
+            .execute(h.store.pool())
+            .await
+            .unwrap();
+    }
+    assert_eq!(sync_token(&h).await.0, StatusCode::OK);
+    let left: Vec<String> = sqlx::query_scalar("SELECT id FROM grants WHERE length(id) < 20 ORDER BY id")
+        .fetch_all(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(left, ["expired-oss", "expired-other", "live-mine"]);
 }

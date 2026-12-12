@@ -171,7 +171,7 @@ async fn real_sync_token_through_quire() {
     assert_eq!(b["data"]["cookie_name"], COOKIE_NAME);
     let front = b["data"]["session_id"].as_str().unwrap();
     let backend: String = sqlx::query_scalar("SELECT backend_session FROM grants WHERE id = ?")
-        .bind(front)
+        .bind(quire::store::token_hash(front))
         .fetch_one(store.pool())
         .await
         .unwrap();

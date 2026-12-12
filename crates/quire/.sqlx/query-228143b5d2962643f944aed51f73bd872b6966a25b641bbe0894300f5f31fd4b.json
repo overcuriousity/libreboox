@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE grants SET expires_at = ? WHERE id = ? AND kind = 'session' AND expires_at > ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "228143b5d2962643f944aed51f73bd872b6966a25b641bbe0894300f5f31fd4b"
+}

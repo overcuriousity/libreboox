@@ -1,7 +1,7 @@
 //! `users/syncToken` and `users/updateSyncChannels`: the tablet's Sync Gateway session and the
 //! channels it subscribes to. Behaviour follows Alexandria's `session.go` and `channels.go`; the
 //! code is quire's own. The tablet never sees a backend session id, only a front id (`QSG…`) that
-//! the `_blipsync` proxy maps to it.
+//! the `_blipsync` tunnel maps to it. The grant is keyed by the front id's hash.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::app::AppState;
 use crate::error::Error;
 use crate::gateway::{CHANNEL_MAX, COOKIE_NAME, principal};
-use crate::store::{Store, token};
+use crate::store::{Store, token, token_hash};
 
 /// How long one backend session lives; the proxy renews it, the tablet never sees it.
 pub const BACKEND_SESSION_TTL: Duration = Duration::from_secs(24 * 3600);
@@ -56,7 +56,8 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Stores a session grant for a live device; `false` when it was revoked meanwhile.
+    /// Stores a session grant for a live device, keyed by the hash of its front id, and drops the
+    /// device's expired session grants; `false` when the device was revoked meanwhile.
     async fn insert_session_grant(
         &self,
         front: &str,
@@ -64,19 +65,27 @@ impl Store {
         backend: &str,
         backend_expires: i64,
     ) -> Result<bool, Error> {
-        let expires = (self.clock)() + SESSION_TTL;
+        let now = (self.clock)();
+        let expires = now + SESSION_TTL;
+        let id = token_hash(front);
+        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM grants WHERE device_id = ? AND kind = 'session' AND expires_at <= ?", device, now)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
         let done = sqlx::query!(
             "INSERT INTO grants (id, device_id, kind, secret, expires_at, backend_session, backend_expires)
              SELECT ?1, id, 'session', '', ?2, ?3, ?4 FROM device WHERE id = ?5 AND revoked = 0",
-            front,
+            id,
             expires,
             backend,
             backend_expires,
             device
         )
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await
         .map_err(OcError::from)?;
+        tx.commit().await.map_err(OcError::from)?;
         Ok(done.rows_affected() == 1)
     }
 }

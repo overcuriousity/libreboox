@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT g.expires_at AS \"expires!\" FROM grants g JOIN device d ON d.id = g.device_id\n               WHERE g.id = ? AND g.kind = 'session' AND g.expires_at > ? AND d.revoked = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "expires!",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "grants",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "0c2ab6e3b69752cad5d3f6ea800c57244474cca03ea7d6da8d6043c18c5c14b2"
+}
