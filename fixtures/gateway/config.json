@@ -1,0 +1,28 @@
+{
+  "adminInterface": "0.0.0.0:4985",
+  "interface": "0.0.0.0:4984",
+  "logging": {
+    "console": {
+      "enabled": true,
+      "log_level": "info",
+      "log_keys": [
+        "HTTP"
+      ]
+    }
+  },
+  "databases": {
+    "neocloud": {
+      "server": "rosmar:/rosmar",
+      "bucket": "neocloud",
+      "enable_shared_bucket_access": true,
+      "import_docs": true,
+      "num_index_replicas": 0,
+      "users": {
+        "GUEST": {
+          "disabled": true
+        }
+      },
+      "sync": "function(doc,oldDoc){ // alexandria-boox-library:quire-smoke\nvar user=doc.user||(oldDoc&&oldDoc.user);var scope=doc.dbId||(oldDoc&&oldDoc.dbId);\nif(typeof user!==\"string\"||!/^[A-Za-z0-9_-]{1,128}$/.test(user)||(oldDoc&&oldDoc.user&&oldDoc.user!==user)||typeof scope!==\"string\"||scope.indexOf(user+\"-\")!==0){throw({forbidden:\"outside native library\"});}\nrequireAccess(user);channel([user,scope]);}"
+    }
+  }
+}
