@@ -145,19 +145,140 @@ Some BOOX features need BOOX's servers once and never again. On the tablet, **st
 
 After the switch these paths answer 404 and show up under Requests as refused or unknown.
 
-## 7. Connecting the tablet
+## 7. Tablet apps
 
-On the Devices page, **New enrollment code** shows a single-use code, valid for 10 minutes. On the server, `libreboox enroll-code` prints one too (run it like `owner-password` above).
+The USB setup installs two apps from files stored in libreboox. Upload them under **Integrations, Tablet apps** (the page takes an APK up to 256 MiB):
 
-The code goes into libreboox Companion on the tablet. The companion, its adb setup script and the RethinkDNS checklist live in the `libreboox-companion` repository, whose guide covers connecting, firmware updates and disconnecting. It is not published yet.
+- **libreboox Companion**, required. Build it and sign it with your own key first: section 8. libreboox refuses an unsigned file and a file signed with a different key than the one stored (it shows the reason).
+- **RethinkDNS**, optional. Without it, setup leaves the DNS filter out. Download the APK from F-Droid or from RethinkDNS's GitHub releases (package `com.celzero.bravedns`).
 
-Re-enrolling after a wipe adds a new device row; revoke the old one on the Devices page.
+The page shows each app's version, SHA-256 and signing certificate. A tablet set up with one key can only be updated with the same key: keep the key (section 8) and keep the certificate fingerprint you see here.
 
-## 8. Firmware updates
+## 8. Release signing (the owner does this; libreboox never holds the key)
 
-libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Return** (the stock BOOX settings come back), update the firmware, then reconnect with a new enrollment code. The companion's guide has the steps.
+Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Commands run on your computer; the paths below are the ones the companion's build expects.
 
-## 9. Backup and restore
+1. Create the key once. It is valid for 10000 days. `keytool` asks for a password and for a name and organisation (any text):
+
+   ```sh
+   export JAVA_HOME=$HOME/.local/share/jdks/jdk-17.0.21.1+2
+   $JAVA_HOME/bin/keytool -genkeypair -v -keystore ~/libreboox-release.jks -alias libreboox -keyalg RSA -keysize 4096 -validity 10000
+   chmod 600 ~/libreboox-release.jks
+   ```
+
+   (An EC P-256 key works as well: `-keyalg EC -groupname secp256r1`.) The keystore is PKCS12, so the key's password is the keystore's password. Back the file and its password up somewhere safe and offline. Never commit either. If the key is lost, a tablet cannot be updated: it has to go through Return, uninstall and a new setup.
+
+2. Tell the build where the key is. The companion's Gradle build reads `~/.local/share/libreboox-companion/signing/app.properties`:
+
+   ```sh
+   mkdir -p ~/.local/share/libreboox-companion/signing
+   chmod 700 ~/.local/share/libreboox-companion/signing
+   $EDITOR ~/.local/share/libreboox-companion/signing/app.properties
+   chmod 600 ~/.local/share/libreboox-companion/signing/app.properties
+   ```
+
+   with these four lines (use your real password; `keyPassword` is the same):
+
+   ```properties
+   storeFile=/home/YOU/libreboox-release.jks
+   storePassword=...
+   keyAlias=libreboox
+   keyPassword=...
+   ```
+
+3. Build the release APK, in the `libreboox-companion` checkout (add `--offline` when you build without a network):
+
+   ```sh
+   export ANDROID_HOME=$HOME/Android/Sdk
+   ./gradlew :app:assembleRelease
+   ```
+
+   The result is `app/build/outputs/apk/release/app-release.apk`, signed with your key. Without the properties file the build produces `app-release-unsigned.apk` instead: do not upload that.
+
+4. Check the signature and note the certificate:
+
+   ```sh
+   $ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk
+   ```
+
+   It prints `Signer #1 certificate SHA-256 digest`. After the upload, the same value is in the Tablet apps table.
+
+5. Upload `app-release.apk` under Integrations, Tablet apps.
+
+Without Gradle's signing (for example, to sign an unsigned APK later), align first, then sign, then verify:
+
+```sh
+BT=$ANDROID_HOME/build-tools/36.0.0
+$BT/zipalign -p -f -v 4 app/build/outputs/apk/release/app-release-unsigned.apk companion-aligned.apk
+$BT/apksigner sign --ks ~/libreboox-release.jks --ks-key-alias libreboox --out libreboox-companion.apk companion-aligned.apk
+$BT/apksigner verify --print-certs libreboox-companion.apk
+```
+
+The debug build is for development and tests only; never put it on a tablet you use.
+
+## 9. Setting up the tablet
+
+One operation from libreboox's web app does all of it: the companion is installed, enabled, granted, enrolled and connected without typing anything on the tablet; the BOOX shop and app store are disabled; RethinkDNS is installed and made the always-on VPN (when its APK is uploaded); Private DNS is set to Automatic; and USB debugging ends off.
+
+**Before.** Do section 6 first (stock BOOX), upload the apps (section 7), and read the RethinkDNS checklist below. A tablet that already runs the old PowerSync must have it uninstalled first.
+
+**On the tablet, once:**
+1. Settings, About: tap the build number until developer options appear.
+2. Developer options: turn USB debugging on. Nothing else.
+
+**In Chromium, Chrome or Edge** (WebUSB; https is required):
+1. Sign in to libreboox, open **Devices**, then **Set up tablet**. The page lists what setup changes before it runs.
+2. Plug the tablet in and press **Set up**. The browser shows a device chooser: pick the tablet.
+3. The tablet asks "Allow USB debugging?": tap **Allow**. The browser keeps its own key, so this is asked once per browser. These two prompts are the only taps.
+4. The page shows each step and its result as text. It ends with the tablet's restart.
+
+**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On **Set up tablet**, press **Set up**: the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` from the page, plug the tablet in, and run:
+
+```sh
+LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org setup
+```
+
+Passing the code in the environment keeps it out of the process list. The form `sh libreboox-setup.sh https://libreboox.example.org <code> setup` works too. The script does the same steps and prints each one. Allow on the tablet is asked once per computer.
+
+**What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; RethinkDNS (install, VPN permission, always-on VPN with lockdown off, Private DNS Automatic); finish. Every change is recorded first, on libreboox and on the tablet, so Undo can restore it. Running setup again does no harm, so an unplugged cable is fixed by starting over.
+
+**Finish.** The tablet restarts, because the BOOX apps take their new endpoints only after a restart. The companion switches USB debugging off after that restart. The page then waits up to 5 minutes for the tablet's first sign-in and shows "Tablet signed in" or what to check. If the companion cannot switch it off, it shows "USB debugging is still on: turn it off in Developer options": do that. After a failed run the page also says USB debugging is still on.
+
+**RethinkDNS checklist** (RethinkDNS has no way to be configured from outside): open it on the tablet; choose DNS-only mode; set the upstream to Quad9; import the block list for BOOX's hosts; leave "Block all apps" and lockdown off, so the tablet never loses internet. libreboox's own host must not be blocked.
+
+**Update the companion.** Upload the newer APK (same key), open **Set up tablet**, choose **Update**, plug the tablet in, press the button. The connection to libreboox stays. USB debugging is off again afterwards.
+
+**Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached, or has no record, the command-line `undo` mode uses the copy of the record kept on the tablet; where the two differ, the tablet's copy wins and the page says so. The companion stays installed.
+
+**Return to stock** stays in the companion (Return restores the BOOX settings); do it before a firmware update (section 10).
+
+**If the tablet does not connect:**
+
+| Symptom | Fix |
+|---|---|
+| The tablet is not in the browser's list | USB debugging is off (Developer options), or the cable only charges. Try another cable or port. |
+| "Close other programs using the tablet" | An adb server on this computer holds it. Run `adb kill-server`, then press the button again. |
+| Linux: access denied | Add the udev rule below, then unplug and plug the tablet in again. |
+| Nothing happens after choosing the tablet | It waits for Allow on the tablet's screen. If the prompt never came, switch USB debugging off and on. |
+| "USB debugging is still on" | Turn it off in Developer options. |
+| Companion is "not installed" or frozen | BOOX froze it. Run setup again; it enables the companion. |
+
+**Linux udev rule.** The tablet's USB vendor id is `18d1` (check with `lsusb`). As root, give the logged-in user access:
+
+```sh
+printf 'SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", TAG+="uaccess"\n' > /etc/udev/rules.d/51-libreboox-tablet.rules
+udevadm control --reload-rules && udevadm trigger
+```
+
+`uaccess` (systemd-logind) grants the user at the keyboard access without a group. On a system without it, use a group instead: `SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", GROUP="plugdev", MODE="0660"`, add yourself to `plugdev` (create the group if it does not exist) and log in again. Then unplug and plug the tablet in.
+
+The manual way, typing libreboox's address and an enrollment code into the companion, still works as a fallback: **New enrollment code** on the Devices page shows a single-use code valid for 10 minutes; `libreboox enroll-code` prints one too (run it like `owner-password` above). Re-enrolling after a wipe adds a new device row; revoke the old one on the Devices page.
+
+## 10. Firmware updates
+
+libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Return** (the stock BOOX settings come back), update the firmware, then set the tablet up again from section 9 (or reconnect with a new enrollment code). The companion's guide has the steps.
+
+## 11. Backup and restore
 
 libreboox's data (`/var/lib/libreboox`: SQLite database and note blobs) and Sync Gateway's data (`/var/lib/sync-gateway/rosmar`) belong together: copy both, with both services stopped. Both units use a dynamic user, so the real directories are under `/var/lib/private/`.
 
