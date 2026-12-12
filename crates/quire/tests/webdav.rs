@@ -30,7 +30,7 @@ fn multistatus() -> String {
         r(&format!("{ROOT}Templates/"), dir),
         r(&format!("{ROOT}Templates/Sub/"), dir),
         r(&format!("{ROOT}Templates/Gr%C3%BC%C3%9Fe%20%231.pdf"), &file(12, "abc")),
-        r(&format!("https://nc.test{ROOT}Templates/plain.png"), &file(3, "def")),
+        r(&format!("http://127.0.0.1{ROOT}Templates/plain.png"), &file(3, "def")),
         r(&format!("{ROOT}Templates/Sub/deep.pdf"), &file(1, "x")),
     ]
     .concat();
@@ -133,14 +133,107 @@ async fn unreachable_host_times_out_quickly() {
     assert!(start.elapsed() < Duration::from_secs(7));
 }
 
-#[tokio::test]
-async fn redirect_off_origin_is_an_error() {
-    let app = Router::new().fallback(|| async { (StatusCode::FOUND, [(header::LOCATION, "http://127.0.0.2:9/x")]) });
+async fn serve_router(app: Router) -> std::net::SocketAddr {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    addr
+}
+
+fn ms(responses: &str) -> String {
+    format!(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">{responses}</d:multistatus>"#)
+}
+
+fn file_resp(href: &str) -> String {
+    format!(
+        "<d:response><d:href>{href}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>1</d:getcontentlength></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+    )
+}
+
+#[tokio::test]
+async fn odd_and_foreign_entries_are_ignored() {
+    let body = ms(&[
+        file_resp("/dav/D/ok.pdf"),
+        file_resp("/dav/Other/outside.pdf"),
+        file_resp("http://evil.test/dav/D/foreign.pdf"),
+        file_resp("/dav/D/a%2Fb.pdf"),
+        file_resp("/dav/D/bad%FF.pdf"),
+        file_resp("/dav/D/ctl%01.pdf"),
+        file_resp("/dav/D/%2E%2E"),
+    ]
+    .concat());
+    let addr = serve_router(Router::new().fallback(move || {
+        let b = body.clone();
+        async move { (StatusCode::MULTI_STATUS, b) }
+    }))
+    .await;
+    let dav = Webdav::new(&account(&format!("http://{addr}/dav/"), "ann"), "p").unwrap();
+    let names: Vec<_> = dav.list("D").await.unwrap().into_iter().map(|f| f.name).collect();
+    assert_eq!(names, ["ok.pdf"]);
+}
+
+#[tokio::test]
+async fn oversized_listing_is_a_parse_error() {
+    let big = "x".repeat(5 * 1024 * 1024);
+    let addr = serve_router(Router::new().fallback(move || {
+        let b = big.clone();
+        async move { (StatusCode::MULTI_STATUS, b) }
+    }))
+    .await;
+    let dav = Webdav::new(&account(&format!("http://{addr}/dav/"), "ann"), "p").unwrap();
+    assert!(matches!(dav.list("").await.unwrap_err(), WebdavError::Parse));
+}
+
+#[tokio::test]
+async fn forbidden_is_not_reported_as_bad_credentials() {
+    let addr = serve_router(Router::new().fallback(|| async { StatusCode::FORBIDDEN })).await;
+    let dav = Webdav::new(&account(&format!("http://{addr}/dav/"), "ann"), "p").unwrap();
+    let e = dav.check().await.unwrap_err();
+    assert!(matches!(e, WebdavError::Forbidden), "{e:?}");
+}
+
+#[tokio::test]
+async fn same_origin_redirect_is_followed() {
+    let app = Router::new()
+        .route("/dav", axum::routing::any(|| async { (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, "/dav/")]) }))
+        .fallback(|| async { (StatusCode::MULTI_STATUS, ms("")) });
+    let addr = serve_router(app).await;
+    let dav = Webdav::new(&account(&format!("http://{addr}/dav"), "ann"), "p").unwrap();
+    // The client appends the slash itself, so force the redirect through a file get as well.
+    dav.check().await.unwrap();
+    let app = Router::new()
+        .route("/dav/f", axum::routing::get(|| async { (StatusCode::FOUND, [(header::LOCATION, "/dav/g")]) }))
+        .route("/dav/g", axum::routing::get(|| async { "moved" }));
+    let addr = serve_router(app).await;
+    let dav = Webdav::new(&account(&format!("http://{addr}/dav/"), "ann"), "p").unwrap();
+    assert_eq!(dav.get("f").await.unwrap().text().await.unwrap(), "moved");
+}
+
+#[tokio::test]
+async fn redirect_off_origin_is_an_error_and_no_credentials_follow() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let seen_auth = Arc::new(AtomicBool::new(false));
+    let seen = seen_auth.clone();
+    let other = serve_router(Router::new().fallback(move |req: Request| {
+        let seen = seen.clone();
+        async move {
+            if req.headers().contains_key(header::AUTHORIZATION) {
+                seen.store(true, Ordering::SeqCst);
+            }
+            StatusCode::OK
+        }
+    }))
+    .await;
+    let target = format!("http://localhost:{}/x", other.port());
+    let addr = serve_router(Router::new().fallback(move || {
+        let t = target.clone();
+        async move { (StatusCode::FOUND, [(header::LOCATION, t)]) }
+    }))
+    .await;
     let dav = Webdav::new(&account(&format!("http://{addr}/dav/"), "ann"), "p").unwrap();
     assert!(matches!(dav.check().await.unwrap_err(), WebdavError::Redirect));
+    assert!(!seen_auth.load(Ordering::SeqCst), "Authorization reached the other origin");
 }
 
 #[tokio::test]

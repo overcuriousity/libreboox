@@ -21,7 +21,8 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 - `crates/quire/src/boox/oss.rs`: the OSS-compatible blob store (signed PUT/GET/HEAD/DELETE, bucket listing) and `config/stss`; objects are files under `<data_dir>/blobs/`, uploads stream through `blobs/tmp/`.
 - `crates/quire/src/app.rs`: `AppState` and the router: oc-kit auth, prefs, assets, `security::secure`.
 - `crates/quire/src/config.rs`: `Config`, `load`, `validate`. Kit keys at the top level, quire's under `[app]`.
-- `crates/quire/src/store.rs`: the SQLite pool; kit then app migrations.
+- `crates/quire/src/store.rs`: the SQLite pool; kit then app migrations; the `secret` table (Nextcloud app passwords, id `nextcloud:<account id>`).
+- `crates/quire/src/webdav.rs`: the Nextcloud WebDAV client (check, list, streamed get); PROPFIND multistatus is parsed with `roxmltree`; same-origin redirects only.
 - `crates/quire/migrations/` app tables, 14-digit timestamps.
 - `scripts/gateway-fixture.sh`, `fixtures/gateway/`: a loopback Sync Gateway in podman for tests; `config.json` is `render_config` output (`QUIRE_BLESS=1 cargo test -p quire fixture_config` rewrites it). Real-Gateway tests: `QUIRE_TEST_GATEWAY=1 cargo test -p quire --test gateway_real --test blip`.
 - `deploy/`: systemd units (`quire.service`, `sync-gateway.service`), `nginx.conf`, `sync-gateway.json.example` (`render_config` output for `config.example.toml`; `QUIRE_BLESS=1 cargo test -p quire deploy_example` rewrites it).

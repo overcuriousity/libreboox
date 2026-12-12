@@ -19,7 +19,8 @@ pub fn secret_id(account_id: &str) -> String {
 
 /// Everything but RFC 3986 unreserved characters is escaped inside a path segment.
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-const MAX_BODY: usize = 16 * 1024 * 1024;
+/// Cap on a PROPFIND body (4 MiB); a larger answer is `Parse`.
+const MAX_BODY: usize = 4 * 1024 * 1024;
 /// `check` is interactive (the owner waits on the Integrations page), so it gives up sooner than a listing.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_REDIRECTS: usize = 5;
@@ -29,6 +30,8 @@ const MAX_REDIRECTS: usize = 5;
 pub enum WebdavError {
     #[error("Nextcloud refused the user name or app password.")]
     Auth,
+    #[error("Nextcloud refused the request.")]
+    Forbidden,
     #[error("Nextcloud has no such file or folder.")]
     NotFound,
     #[error("Nextcloud answered with status {0}.")]
@@ -37,7 +40,7 @@ pub enum WebdavError {
     Timeout,
     #[error("Nextcloud could not be reached.")]
     Unreachable,
-    #[error("Nextcloud redirected to another address, which is not followed.")]
+    #[error("Nextcloud redirected to another address or too many times; not followed.")]
     Redirect,
     #[error("Nextcloud sent a listing that could not be read.")]
     Parse,
@@ -156,7 +159,8 @@ impl Webdav {
     fn status(code: StatusCode) -> Result<(), WebdavError> {
         match code.as_u16() {
             200..=299 => Ok(()),
-            401 | 403 => Err(WebdavError::Auth),
+            401 => Err(WebdavError::Auth),
+            403 => Err(WebdavError::Forbidden),
             404 => Err(WebdavError::NotFound),
             c => Err(WebdavError::Status(c)),
         }
@@ -183,7 +187,7 @@ impl Webdav {
         }
         let text = std::str::from_utf8(&body).map_err(|_| WebdavError::Parse)?;
         let base_path = decode(self.base.path());
-        parse_listing(text, &decode(url.path()), &base_path)
+        parse_listing(text, &decode(url.path()), &base_path, self.base.host_str())
     }
 
     /// A file's bytes, streamed; the caller reads the body.
@@ -201,7 +205,12 @@ fn decode(s: &str) -> String {
     percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
 
-fn parse_listing(xml: &str, dir_path: &str, base_path: &str) -> Result<Vec<RemoteFile>, WebdavError> {
+fn parse_listing(
+    xml: &str,
+    dir_path: &str,
+    base_path: &str,
+    host: Option<&str>,
+) -> Result<Vec<RemoteFile>, WebdavError> {
     const DAV: &str = "DAV:";
     let doc = roxmltree::Document::parse(xml).map_err(|_| WebdavError::Parse)?;
     let is = |n: &roxmltree::Node, name: &str| {
@@ -216,13 +225,20 @@ fn parse_listing(xml: &str, dir_path: &str, base_path: &str) -> Result<Vec<Remot
         let Some(href) = resp.children().find(|n| is(n, "href")).and_then(|n| n.text()) else { continue };
         let href = href.trim();
         let raw_path = if href.starts_with("http://") || href.starts_with("https://") {
-            Url::parse(href).map_err(|_| WebdavError::Parse)?.path().to_owned()
+            let u = Url::parse(href).map_err(|_| WebdavError::Parse)?;
+            if u.host_str() != host {
+                continue; // an entry for another host is not ours
+            }
+            u.path().to_owned()
         } else {
             href.to_owned()
         };
-        let full = decode(&raw_path);
+        // Names become local cache file names later, so anything odd is skipped. A `/` in a name
+        // (`%2F`) is skipped on purpose: Nextcloud forbids it.
+        let Ok(full) = percent_decode_str(&raw_path).decode_utf8() else { continue };
+        let full = full.into_owned();
         let Some(name) = full.strip_prefix(dir_path) else { continue };
-        if name.is_empty() || name.contains('/') {
+        if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.chars().any(char::is_control) {
             continue; // the folder itself, or nested deeper
         }
         let mut props: Vec<roxmltree::Node> = Vec::new();
