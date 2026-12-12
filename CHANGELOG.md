@@ -4,20 +4,25 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- Renamed from quire to libreboox: crate, binary, `/etc/libreboox/`, `/var/lib/libreboox`, unit and user, `LIBREBOOX__` environment prefix, `__Host-libreboox-session` cookie, `libreboox_` cluster ids. Nothing deployed, so the old names are accepted nowhere.
+- Apache-2.0 licence (`LICENSE`); the trademark disclaimer is in the README and in the web app's footer.
+
 ### Added
 
 - Settings store (`setting` table, cached, live without restart). `templates_dir`, `ntp_hosts` and `captive_portal_url` move from `[app]` to Integrations (web app); a config that still has them is refused with a pointer.
 - Template Hub with one-tap import: each template is a button that hands a `LibraryBean` to the notes app (`native.downloadLibrary`) through one same-origin script (`hub.js`; CSP `script-src 'self'`), with progress shown as text and already-added templates marked. Templates come from a folder on this server or a Nextcloud folder, cached under `<data_dir>/templates-cache/` (refreshed at most once a minute when the hub opens; the last list is kept and the page says so when Nextcloud fails). A file's `version` goes up whenever its MD5 changes (`template_version` table). Template files answer HEAD and carry Content-Length.
 - Integrations page: add, test, remove (with Undo) Nextcloud accounts and replace their app passwords (stored, never shown); choose the template source (none, a folder on this server, a Nextcloud folder) with a Test that counts PDF and PNG files; set the captive-portal address and the NTP host.
-- Deployment: `install.sh`, `scripts/bundle.sh`, systemd units for quire and Sync Gateway (`deploy/`), the nginx template (WebSocket `/replicate`, no body cap for note blobs), `deploy/sync-gateway.json.example`, `docs/guide.md`, `AIRGAP.md`, `README.md` and `scripts/check-deploy.sh`, which checks the deploy files or a running server.
+- Deployment: `install.sh`, `scripts/bundle.sh`, systemd units for libreboox and Sync Gateway (`deploy/`), the nginx template (WebSocket `/replicate`, no body cap for note blobs), `deploy/sync-gateway.json.example`, `docs/guide.md`, `AIRGAP.md`, `README.md` and `scripts/check-deploy.sh`, which checks the deploy files or a running server.
 
-- `quire serve --config <path>` and `quire check-config --config <path>`: config with an https `public_url`, a loopback Sync Gateway under `[app.gateway]`, and `QUIRE__…` environment overrides.
+- `libreboox serve --config <path>` and `libreboox check-config --config <path>`: config with an https `public_url`, a loopback Sync Gateway under `[app.gateway]`, and `LIBREBOOX__…` environment overrides.
 - Owner sign-in (oc-kit local passwords and passkeys), `/healthz`, oc-kit security headers and host checks.
-- Owner web UI: devices (one-time enrollment codes, revoke with Undo, last sign-in), the request record filtered by category, and a status page (Gateway admin, database, stored objects). The `owner` account is created on first start; `quire owner-password` sets a new one.
+- Owner web UI: devices (one-time enrollment codes, revoke with Undo, last sign-in), the request record filtered by category, and a status page (Gateway admin, database, stored objects). The `owner` account is created on first start; `libreboox owner-password` sets a new one.
 
 ### Security
 
-- The first owner password is no longer logged: the first start writes it to `<data_dir>/initial-owner-password` (mode 0600, never overwritten) and logs only the path; `quire owner-password` deletes that file.
+- The first owner password is no longer logged: the first start writes it to `<data_dir>/initial-owner-password` (mode 0600, never overwritten) and logs only the path; `libreboox owner-password` deletes that file.
 - The request record keeps no device identifier: MACs in any spelling, serial-like words, addresses and any segment with unusual characters become `{id}`, and a listed telemetry path such as `statistics/person/{mac}` is recorded as its rule. Rows stored before are rewritten at every start.
 - Device fingerprints and identity hints are HMAC-SHA256 under an installation key (migration `device_key`; old plain hashes are dropped and bind again).
 - Nextcloud over plain http only for hosts on the local network; a refused Add no longer shows URL user info; the NTP override must be a host or IP literal with an optional port.

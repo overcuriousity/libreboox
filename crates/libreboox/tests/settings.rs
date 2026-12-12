@@ -1,0 +1,299 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! The settings store: defaults, live updates, atomic snapshots, and the retired config keys.
+
+use std::path::Path;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use http_body_util::BodyExt;
+use libreboox::app::{AppState, build};
+use libreboox::settings::{Settings, TemplateSource};
+use serde_json::Value;
+use tower::ServiceExt;
+
+const HOST: &str = "libreboox.test";
+const GATEWAY: &str = "[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:4985\"\n";
+
+fn write_config(dir: &Path, extra_app: &str) -> std::path::PathBuf {
+    let path = dir.join("libreboox.toml");
+    let toml =
+        format!("public_url = \"https://{HOST}\"\ndata_dir = {:?}\n[app]\n{extra_app}\n{GATEWAY}", dir.join("data"));
+    std::fs::write(&path, toml).unwrap();
+    path
+}
+
+async fn state(dir: &Path) -> AppState {
+    AppState::open(libreboox::config::load(&write_config(dir, "")).unwrap()).await.unwrap()
+}
+
+#[tokio::test]
+async fn defaults_without_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let cur = st.settings.current();
+    assert_eq!(cur.templates, TemplateSource::None);
+    assert_eq!(cur.ntp_override, None);
+    assert_eq!(cur.captive_portal_url, None);
+    assert!(cur.nextcloud.is_empty());
+    let s = libreboox::boox::cluster::settings(&st.cfg, &cur);
+    assert_eq!(s["ntp"], serde_json::json!(["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"]));
+    assert_eq!(s["captivePortal"], "https://libreboox.test/generate_204");
+}
+
+#[tokio::test]
+async fn update_is_visible_without_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let store = st.store.clone();
+    let settings = st.settings.clone();
+    let app = build(st.clone()).await.unwrap();
+    let token = {
+        let code = store.issue_enrollment_code().await.unwrap();
+        let body = serde_json::json!({"code": code, "installationId": "3f2b8c1e-0d4a-4b6e-9a57-1c2d3e4f5a6b", "nativeDeviceId": "s", "model": "Go 10.3"});
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/companion/enroll")
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        v["companionToken"].as_str().unwrap().to_owned()
+    };
+    let ask = || async {
+        let req = Request::get("/api/v1/companion/endpoints")
+            .header(header::HOST, HOST)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        v["settings"].clone()
+    };
+    assert_eq!(ask().await["ntp"][0], "ptbtime1.ptb.de");
+    settings.update(&store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+    assert_eq!(ask().await["ntp"], serde_json::json!(["ntp.example.org"]));
+    // It survives a restart: a fresh handle reads the rows.
+    let again = Settings::load(&store).await.unwrap();
+    assert_eq!(again.current().ntp_override.as_deref(), Some("ntp.example.org"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_is_never_mixed() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let old = st.settings.current();
+    let writer = {
+        let (settings, store) = (st.settings.clone(), st.store.clone());
+        tokio::spawn(async move {
+            settings
+                .update(&store, |i| {
+                    i.ntp_override = Some("ntp.example.org".into());
+                    i.templates = TemplateSource::Local("/srv/t".into());
+                    i.captive_portal_url = Some("https://c.example/x".parse().unwrap());
+                })
+                .await
+                .unwrap();
+        })
+    };
+    let mut seen_new = false;
+    for _ in 0..200 {
+        let cur = st.settings.current();
+        let is_old = *cur == *old;
+        let is_new = cur.ntp_override.as_deref() == Some("ntp.example.org")
+            && cur.templates == TemplateSource::Local("/srv/t".into())
+            && cur.captive_portal_url.as_ref().map(url::Url::as_str) == Some("https://c.example/x");
+        assert!(is_old || is_new, "mixed snapshot: {cur:?}");
+        seen_new |= is_new;
+        tokio::task::yield_now().await;
+    }
+    writer.await.unwrap();
+    for _ in 0..1000 {
+        if *st.settings.current() != *old {
+            seen_new = true;
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(seen_new, "the new value was never observed");
+}
+
+#[tokio::test]
+async fn failed_update_leaves_the_snapshot() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    st.settings.update(&st.store, |i| i.ntp_override = Some("a.example".into())).await.unwrap();
+    st.store.pool().close().await;
+    let r = st.settings.update(&st.store, |i| i.ntp_override = Some("b.example".into())).await;
+    assert!(r.is_err());
+    assert_eq!(st.settings.current().ntp_override.as_deref(), Some("a.example"));
+}
+
+#[test]
+fn old_config_keys_are_refused_with_a_pointer() {
+    for key in
+        ["templates_dir = \"/srv/t\"", "ntp_hosts = [\"a.example\"]", "captive_portal_url = \"https://a.example/\""]
+    {
+        let d = tempfile::tempdir().unwrap();
+        let path = write_config(d.path(), key);
+        let err = libreboox::config::load_for_check(&path).unwrap_err().to_string();
+        assert!(err.contains("Integrations"), "{key}: {err}");
+        assert!(err.contains(key.split(' ').next().unwrap()), "{key}: {err}");
+    }
+}
+
+type Edit = Box<dyn Fn(&mut libreboox::settings::Integrations)>;
+
+#[tokio::test]
+async fn invalid_values_are_refused_and_change_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let nc = |id: &str, url: &str| libreboox::settings::NextcloudAccount {
+        id: id.into(),
+        label: id.into(),
+        url: url.parse().unwrap(),
+        user: "u".into(),
+    };
+    let cases: Vec<Edit> = vec![
+        Box::new(|i| i.ntp_override = Some(String::new())),
+        Box::new(|i| i.ntp_override = Some("a/b".into())),
+        Box::new(|i| i.ntp_override = Some("a b".into())),
+        Box::new(|i| i.captive_portal_url = Some("ftp://x.example/".parse().unwrap())),
+        Box::new(move |i| i.nextcloud.push(nc("a", "file:///etc"))),
+        Box::new(|i| i.templates = TemplateSource::Local("relative/dir".into())),
+        Box::new(|i| i.templates = TemplateSource::Nextcloud { account: "missing".into(), dir: "/t".into() }),
+    ];
+    for (n, f) in cases.into_iter().enumerate() {
+        assert!(st.settings.update(&st.store, f).await.is_err(), "case {n} was accepted");
+    }
+    assert_eq!(*st.settings.current(), libreboox::settings::Integrations::default());
+    let rows = sqlx::query_scalar!("SELECT COUNT(*) FROM setting").fetch_one(st.store.pool()).await.unwrap();
+    assert_eq!(rows, 0);
+    // A valid Nextcloud source with its account is accepted.
+    st.settings
+        .update(&st.store, |i| {
+            i.nextcloud.push(nc("a", "https://cloud.example/"));
+            i.templates = TemplateSource::Nextcloud { account: "a".into(), dir: "/t".into() };
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_unreadable_row_falls_back_and_stays_until_saved() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    st.settings.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+    sqlx::query("INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES ('templates', '{\"Old\":1}', 0)")
+        .execute(st.store.pool())
+        .await
+        .unwrap();
+    let again = Settings::load(&st.store).await.unwrap();
+    let cur = again.current();
+    assert_eq!(cur.templates, TemplateSource::None);
+    assert_eq!(cur.ntp_override.as_deref(), Some("ntp.example.org"));
+    // Saving another key leaves the bad row alone; saving that key replaces it.
+    again.update(&st.store, |i| i.captive_portal_url = Some("https://c.example/".parse().unwrap())).await.unwrap();
+    let raw = |k: &'static str| {
+        let pool = st.store.pool().clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT value FROM setting WHERE key = ?")
+                .bind(k)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(raw("templates").await, "{\"Old\":1}");
+    again.update(&st.store, |i| i.templates = TemplateSource::Local("/srv/t".into())).await.unwrap();
+    assert_ne!(raw("templates").await, "{\"Old\":1}");
+}
+
+/// The NTP override is a host name or IP literal, with an optional port in 1..=65535.
+#[tokio::test]
+async fn ntp_override_is_a_host_with_an_optional_port() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    for bad in ["a;b", ":::", "x:99999", "x:0", "x:", "-a.example", "a..example", "[2001:db8::1", "host_name"] {
+        let r = st.settings.update(&st.store, |i| i.ntp_override = Some(bad.into())).await;
+        assert!(r.is_err(), "{bad:?} was accepted");
+    }
+    for good in [
+        "ntp.example.org",
+        "ntp.example.org:123",
+        "192.0.2.1",
+        "192.0.2.1:123",
+        "2001:db8::1",
+        "[2001:db8::1]:123",
+        "localhost",
+    ] {
+        let r = st.settings.update(&st.store, |i| i.ntp_override = Some(good.into())).await;
+        assert!(r.is_ok(), "{good:?} was refused: {r:?}");
+    }
+}
+
+/// Basic auth with the app password crosses the network in clear over http: only addresses on the
+/// owner's own network may use it.
+#[tokio::test]
+async fn nextcloud_over_http_only_on_the_local_network() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let nc = |url: &str| libreboox::settings::NextcloudAccount {
+        id: "a".into(),
+        label: "a".into(),
+        url: url.parse().unwrap(),
+        user: "u".into(),
+    };
+    for bad in ["http://cloud.example/", "http://203.0.113.5/", "http://[2001:db8::1]/", "http://8.8.8.8:8080/"] {
+        let a = nc(bad);
+        let r = st.settings.update(&st.store, move |i| i.nextcloud = vec![a]).await;
+        assert!(r.is_err(), "{bad} was accepted");
+    }
+    for good in [
+        "https://cloud.example/",
+        "http://127.0.0.1:8080/",
+        "http://localhost/",
+        "http://192.168.1.5/",
+        "http://10.0.0.2/",
+        "http://172.16.4.4/",
+        "http://[::1]/",
+        "http://[fd00::5]/",
+        "http://nextcloud.lan/",
+        "http://nas.local/",
+        "http://cloud.home.arpa/",
+        "http://nas/",
+    ] {
+        let a = nc(good);
+        let r = st.settings.update(&st.store, move |i| i.nextcloud = vec![a]).await;
+        assert!(r.is_ok(), "{good} was refused: {r:?}");
+    }
+}
+
+/// An unreadable `nextcloud` row falls back to no accounts; the start must not take that as "every
+/// account was removed" and delete their app passwords.
+#[tokio::test]
+async fn an_unreadable_nextcloud_row_keeps_the_app_passwords() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let a = libreboox::settings::NextcloudAccount {
+        id: "a1".into(),
+        label: "Home".into(),
+        url: "https://cloud.example/".parse().unwrap(),
+        user: "u".into(),
+    };
+    st.settings.update(&st.store, move |i| i.nextcloud = vec![a]).await.unwrap();
+    st.store.set_secret(&libreboox::webdav::secret_id("a1"), "pw").await.unwrap();
+    sqlx::query("UPDATE setting SET value = '[{\"id\":1}]' WHERE key = 'nextcloud'")
+        .execute(st.store.pool())
+        .await
+        .unwrap();
+    drop(st);
+    let st = state(d.path()).await;
+    assert!(st.settings.current().nextcloud.is_empty());
+    assert!(st.settings.unreadable().contains(&"nextcloud"));
+    assert_eq!(st.store.secret(&libreboox::webdav::secret_id("a1")).await.unwrap().as_deref(), Some("pw"));
+}

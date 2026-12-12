@@ -11,9 +11,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 dir="$root/fixtures/gateway"
-name="${QUIRE_GATEWAY_CONTAINER:-quire-gateway-fixture}"
-volume="${QUIRE_GATEWAY_VOLUME:-quire-gateway-rosmar}"
-image="${QUIRE_GATEWAY_IMAGE:-docker.io/couchbase/sync-gateway:3.2.2-community}"
+name="${LIBREBOOX_GATEWAY_CONTAINER:-libreboox-gateway-fixture}"
+volume="${LIBREBOOX_GATEWAY_VOLUME:-libreboox-gateway-rosmar}"
+image="${LIBREBOOX_GATEWAY_IMAGE:-docker.io/couchbase/sync-gateway:3.2.2-community}"
 
 running() {
   [ "$(podman container inspect -f '{{.State.Running}}' "$name" 2>/dev/null || echo false)" = true ]

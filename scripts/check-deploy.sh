@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Checks a quire deployment. Needs no credentials.
+# Checks a libreboox deployment. Needs no credentials.
 #
 #   check-deploy.sh                    check the deploy files in this repository
 #   check-deploy.sh https://HOST       check a running server through its public address (and, run
 #                                      on that server, that the package's sync_gateway is stopped)
 #
 # Options for the second form:
-#   --plain-http        skip the TLS check, for a local quire without nginx
+#   --plain-http        skip the TLS check, for a local libreboox without nginx
 #   --connect ADDR:PORT connect there instead of resolving HOST; HOST stays the Host header
 #
-# A run records one "refused" row (GET /api/1/apks) in quire's request record.
+# A run records one "refused" row (GET /api/1/apks) in libreboox's request record.
 set -euo pipefail
 
 failed=0
@@ -128,7 +128,7 @@ check_server() {
     "$base/replicate/_blipsync")
   case "$code" in
     401) ok "/replicate without credentials answers 401" ;;
-    502 | 504) fail "/replicate answers $code: nginx does not reach quire" ;;
+    502 | 504) fail "/replicate answers $code: nginx does not reach libreboox" ;;
     *) fail "/replicate without credentials answers $code, not 401" ;;
   esac
 

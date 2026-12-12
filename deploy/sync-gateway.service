@@ -1,16 +1,16 @@
-# Sync Gateway for quire: Couchbase's binary from the couchbase-sync-gateway package, run with
-# quire's config file instead of the package's own sync_gateway service.
+# Sync Gateway for libreboox: Couchbase's binary from the couchbase-sync-gateway package, run with
+# libreboox's config file instead of the package's own sync_gateway service.
 # The admin API (4985) has no authentication on rosmar. Its protection is the loopback binding in
 # the config file, plus the IP filter below; anyone with a shell on this server can reach it.
 
 [Unit]
-Description=Sync Gateway for quire
+Description=Sync Gateway for libreboox
 After=network.target
 
 [Service]
 Type=simple
 # The config is root-only (0600); systemd hands the service a copy it can read.
-LoadCredential=config.json:/etc/sync-gateway/quire.json
+LoadCredential=config.json:/etc/sync-gateway/libreboox.json
 ExecStart=/opt/couchbase-sync-gateway/bin/sync_gateway --disable_persistent_config=true --api.admin_interface_authentication=false --api.metrics_interface_authentication=false %d/config.json
 Restart=on-failure
 TimeoutSec=60

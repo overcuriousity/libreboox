@@ -2,7 +2,7 @@
 # Builds the offline release bundles from the musl binaries in DIST/bin:
 # one archive per target (binary, install files, licences, SHA256SUMS) plus a vendored source archive.
 # Paths can be overridden: INSTALL_SH, SERVICE, NGINX, AIRGAP, CONFIG.
-# quire adds Sync Gateway's unit and config example, the guide and check-deploy.sh, and takes
+# libreboox adds Sync Gateway's unit and config example, the guide and check-deploy.sh, and takes
 # THIRD-PARTY-LICENSES from scripts/third-party-licenses.sh.
 # REPO (owner/name, default $GITHUB_REPOSITORY) is the release install.sh downloads from.
 set -eu
@@ -11,7 +11,7 @@ app=$1
 version=$2
 dist=$3
 install_sh=${INSTALL_SH:-install.sh}
-service=${SERVICE:-deploy/quire.service}
+service=${SERVICE:-deploy/libreboox.service}
 nginx=${NGINX:-deploy/nginx.conf}
 airgap=${AIRGAP:-AIRGAP.md}
 config=${CONFIG:-config.example.toml}

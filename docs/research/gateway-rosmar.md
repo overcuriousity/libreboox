@@ -52,9 +52,9 @@ What works is the 3.2 equivalent: the CLI flag `--disable_persistent_config=true
 plus a legacy-format config file that defines the database (`databases.neocloud` with `server: "rosmar:/rosmar"`, `bucket`, `sync`,
 `users.GUEST.disabled`). In that mode the REST `PUT /<db>/` still works but is not persisted, and a restart reloads only what is in the file.
 
-Consequence for quire: `gateway-configure` cannot rely on Gateway persisting the db. Either it renders the legacy config file
+Consequence for libreboox: `gateway-configure` cannot rely on Gateway persisting the db. Either it renders the legacy config file
 (then restart/reload Gateway), or the service re-PUTs the db config on each start. The fixture takes the file route.
-Since Task A6 `quire gateway-configure` renders that file (`gateway::render_config`, marker `quire-native-v1`);
+Since Task A6 `libreboox gateway-configure` renders that file (`gateway::render_config`, marker `libreboox-native-v1`);
 `fixtures/gateway/config.json` is its output for the container (interfaces on 0.0.0.0), checked by a unit test.
 
 ## Constraint 2: no admin authentication on rosmar
@@ -73,8 +73,8 @@ the image's default CMD is `/etc/sync_gateway/config.json` (a Couchbase Server c
 
 ## Fixture
 
-- `scripts/gateway-fixture.sh up|down|status|restart`: container `quire-gateway-fixture`, volume `quire-gateway-rosmar`, ports
-  `127.0.0.1:19767->4984`, `127.0.0.1:19768->4985`. `down` removes the container and keeps the volume (`podman volume rm quire-gateway-rosmar` to reset).
+- `scripts/gateway-fixture.sh up|down|status|restart`: container `libreboox-gateway-fixture`, volume `libreboox-gateway-rosmar`, ports
+  `127.0.0.1:19767->4984`, `127.0.0.1:19768->4985`. `down` removes the container and keeps the volume (`podman volume rm libreboox-gateway-rosmar` to reset).
 - `fixtures/gateway/config.json`: legacy-format startup file incl. the `neocloud` db and sync function.
 - `fixtures/gateway/smoke.sh`: the go/no-go test above. Re-runnable (new doc id each run).
 
@@ -92,7 +92,7 @@ checked against an rpm, so confirm the rpm name and file name on Couchbase's dow
 - Unit shape (template): `Type=simple`, `User=sync_gateway`, `WorkingDirectory=/home/sync_gateway`, `LimitNOFILE=65535`, `Restart=on-failure`,
   `TimeoutSec=60`, `WantedBy=multi-user.target`, `ExecStartPre` mkdir/chown for logs and `data`,
   `ExecStart=/usr/bin/bash -c '${GATEWAY} --defaultLogFilePath "${LOGS}" ${CONFIG}'`. Service name `sync_gateway`.
-- For quire's rosmar setup the unit must add `--disable_persistent_config=true --api.admin_interface_authentication=false --api.metrics_interface_authentication=false`
+- For libreboox's rosmar setup the unit must add `--disable_persistent_config=true --api.admin_interface_authentication=false --api.metrics_interface_authentication=false`
   and point at a legacy config with `adminInterface: 127.0.0.1:4985` (the container used 0.0.0.0 only because of port publishing).
   deploy/sync-gateway.service in Task A11 should be our own unit based on this template (own user, `ReadWritePaths` for the rosmar dir, hardening)
   rather than running Couchbase's install script.

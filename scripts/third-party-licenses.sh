@@ -12,12 +12,12 @@ cargo about generate --locked about.hbs
 # Headers name each file relative to its crate, so no build path ends up in the file.
 {
   find . -path ./target -prune -o -path ./dist -prune -o -type f \
-    \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' \) -print | sed 's|^\./|quire/|'
+    \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' \) -print | sed 's|^\./|libreboox/|'
   (cd "$kit" && find assets -type f \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' \)) |
     sed 's|^|oc-kit/|'
 } | sort | while read -r name; do
   case "$name" in
-    quire/*) f=${name#quire/} ;;
+    libreboox/*) f=${name#libreboox/} ;;
     *) f=$kit/${name#oc-kit/} ;;
   esac
   printf '\n\n==== %s ====\n\n' "$name"

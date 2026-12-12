@@ -10,7 +10,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   SQLX_OFFLINE: "true"
-  BIN: quire # repo-specific
+  BIN: libreboox # repo-specific
   OC_KIT_TAG: v2026.11.3 # repo-specific
 
 jobs:

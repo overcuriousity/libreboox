@@ -1,13 +1,19 @@
-# quire
+# libreboox
 
-quire answers a BOOX tablet's cloud calls on your own server: sign-in, note sync, note blobs, templates. One owner, one or more tablets. Calls it does not serve (shop, firmware updates, telemetry) get a 404 and show up in a request record.
+> libreboox is an independent project, not affiliated with or endorsed by Onyx International. BOOX is a trademark of Onyx International.
 
-Note sync runs through Couchbase Sync Gateway 3.2.2 Community, next to quire on the same server, reached only over loopback. The tablet side is Quire Companion, in its own repository.
+libreboox answers a BOOX tablet's cloud calls on your own server: sign-in, note sync, note blobs, templates. One owner, one or more tablets. Calls it does not serve (shop, firmware updates, telemetry) get a 404 and show up in a request record.
+
+Note sync runs through Couchbase Sync Gateway 3.2.2 Community, next to libreboox on the same server, reached only over loopback. The tablet side is libreboox Companion, in its own repository.
 
 - Deploy: [docs/guide.md](docs/guide.md)
 - Offline install, update, rollback: [AIRGAP.md](AIRGAP.md)
 - Security reports: [SECURITY.md](SECURITY.md)
 
-quire exposes no DNS service and opens no outbound connection unless configured.
+libreboox exposes no DNS service and opens no outbound connection unless configured.
 
-Build: `cargo build --release`; a static binary: `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --bin quire`.
+Build: `cargo build --release`; a static binary: `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --bin libreboox`.
+
+## Licence
+
+Apache-2.0, see [LICENSE](LICENSE).

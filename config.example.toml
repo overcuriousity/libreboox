@@ -1,13 +1,13 @@
-# quire. Environment variables override any key as QUIRE__SECTION__KEY, for example
-# QUIRE__BIND=127.0.0.1:9000 or QUIRE__APP__GATEWAY__ADMIN_URL=http://127.0.0.1:4985.
-# A key ending in _FILE reads the value from a file: QUIRE__AUTH__OIDC__CLIENT_SECRET_FILE=/run/secrets/oidc.
+# libreboox. Environment variables override any key as LIBREBOOX__SECTION__KEY, for example
+# LIBREBOOX__BIND=127.0.0.1:9000 or LIBREBOOX__APP__GATEWAY__ADMIN_URL=http://127.0.0.1:4985.
+# A key ending in _FILE reads the value from a file: LIBREBOOX__AUTH__OIDC__CLIENT_SECRET_FILE=/run/secrets/oidc.
 
 # The https address the tablet and the browser reach, without a path. Required.
-public_url = "https://quire.example.org"
+public_url = "https://libreboox.example.org"
 
 bind = "127.0.0.1:8080"
 trusted_proxies = ["127.0.0.1/32", "::1/128"]
-# data_dir = "/var/lib/quire"
+# data_dir = "/var/lib/libreboox"
 
 [auth]
 local = true
@@ -15,7 +15,7 @@ passkeys = true
 
 # [auth.oidc]
 # issuer = "https://id.example.org/realms/main"
-# client_id = "quire"
+# client_id = "libreboox"
 # client_secret = "file:///run/secrets/oidc-client-secret"
 # auto_provision = false
 # display_name = "Sign in with SSO"
@@ -31,4 +31,4 @@ public_url = "http://127.0.0.1:4984"
 admin_url = "http://127.0.0.1:4985"
 # database = "neocloud"
 # Basic auth for the admin API, only for a backend that has it (rosmar has none).
-# admin_credential_file = "/run/credentials/quire.service/gateway-admin"
+# admin_credential_file = "/run/credentials/libreboox.service/gateway-admin"

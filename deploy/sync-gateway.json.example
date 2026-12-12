@@ -9,7 +9,7 @@
       "server": "rosmar:/var/lib/sync-gateway/rosmar",
       "session_cookie_http_only": true,
       "session_cookie_secure": true,
-      "sync": "function(doc,oldDoc){ // quire-native-v1\nvar user=doc.user||(oldDoc&&oldDoc.user);var scope=doc.dbId||(oldDoc&&oldDoc.dbId);\nif(typeof user!==\"string\"||!/^[A-Za-z0-9_-]{1,128}$/.test(user)||(oldDoc&&oldDoc.user&&oldDoc.user!==user)||typeof scope!==\"string\"||scope.indexOf(user+\"-\")!==0){throw({forbidden:\"outside native library\"});}\nrequireAccess(user);channel([user,scope]);}",
+      "sync": "function(doc,oldDoc){ // libreboox-native-v1\nvar user=doc.user||(oldDoc&&oldDoc.user);var scope=doc.dbId||(oldDoc&&oldDoc.dbId);\nif(typeof user!==\"string\"||!/^[A-Za-z0-9_-]{1,128}$/.test(user)||(oldDoc&&oldDoc.user&&oldDoc.user!==user)||typeof scope!==\"string\"||scope.indexOf(user+\"-\")!==0){throw({forbidden:\"outside native library\"});}\nrequireAccess(user);channel([user,scope]);}",
       "use_views": true,
       "users": {
         "GUEST": {

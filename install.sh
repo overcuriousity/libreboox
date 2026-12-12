@@ -179,7 +179,7 @@ main() {
     else
       bind="" url="" # set by ask, through eval
       ask bind BIND "Listen address" 127.0.0.1:8080
-      # quire needs an https public_url even on loopback: the tablet reaches it through nginx.
+      # libreboox needs an https public_url even on loopback: the tablet reaches it through nginx.
       ask url PUBLIC_URL "Public URL the tablet and browser use, e.g. https://$app.example.org" ""
       if [ -z "$url" ]; then
         die "public_url is required; set ${envp}_PUBLIC_URL. Nothing was written."
@@ -382,12 +382,12 @@ main() {
   # upgrade, on every interface; this drop-in keeps it from ever starting. Ours is sync-gateway.
   quiet_package_gateway() {
     d=/etc/systemd/system/sync_gateway.service.d
-    [ -f "$d/quire.conf" ] && return 0
+    [ -f "$d/libreboox.conf" ] && return 0
     mkdir -p "$d"
-    printf '%s\n' '# Written by quire install.sh: quire runs Sync Gateway as sync-gateway.service.' '[Unit]' \
-      'ConditionPathExists=/nonexistent-quire-disabled' >"$d/quire.conf"
+    printf '%s\n' '# Written by libreboox install.sh: libreboox runs Sync Gateway as sync-gateway.service.' '[Unit]' \
+      'ConditionPathExists=/nonexistent-libreboox-disabled' >"$d/libreboox.conf"
     systemctl daemon-reload
-    say "Wrote $d/quire.conf: the package's own sync_gateway service never starts."
+    say "Wrote $d/libreboox.conf: the package's own sync_gateway service never starts."
   }
 
   if [ "$system" -eq 1 ]; then

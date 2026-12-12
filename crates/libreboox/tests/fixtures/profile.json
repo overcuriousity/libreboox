@@ -1,0 +1,53 @@
+{
+  "account": {
+    "account": "device-0123456789abcdef0123456789abcdef@libreboox.invalid",
+    "code": "LOGIN_CODE_PLACEHOLDER"
+  },
+  "cluster": {
+    "clusterHost": {
+      "onyxCloudDataHostBaseUrl": "https://libreboox.test/sink/data",
+      "onyxContentHostBaseUrl": "https://libreboox.test",
+      "onyxCouchbaseWSSHost": "wss://libreboox.test/replicate",
+      "onyxHostBaseUrl": "https://libreboox.test",
+      "onyxLogHostBaseUrl": "https://libreboox.test/sink/log",
+      "onyxMaterialHostBaseUrl": "https://libreboox.test/templates/hub",
+      "onyxMessageReplicator": "wss://libreboox.test/replicate",
+      "onyxSend2BooxHostBaseUrl": "https://libreboox.test",
+      "shopBookUrl": "https://libreboox.test/sink/shop"
+    },
+    "clusterId": "libreboox_0011223344556677",
+    "couchbase": {
+      "onyxCouchbaseWSSHost": "wss://libreboox.test/replicate"
+    },
+    "lang": "libreboox_0011223344556677",
+    "messageCouchbase": {
+      "onyxCouchbaseWSSHost": "wss://libreboox.test/replicate"
+    },
+    "name": "libreboox",
+    "ossConfig": {
+      "ossAIBucket": "libreboox-00112233445566778899aabbccddeeff",
+      "ossAIEndPoint": "https://libreboox.test",
+      "ossDeprecatedBucket": "libreboox-00112233445566778899aabbccddeeff",
+      "ossDeprecatedEndPoint": "https://libreboox.test",
+      "ossLogBucket": "libreboox-00112233445566778899aabbccddeeff",
+      "ossLogEndpoint": "https://libreboox.test",
+      "ossNoteBucket": "libreboox-00112233445566778899aabbccddeeff",
+      "ossNoteEndPoint": "https://libreboox.test",
+      "ossTestBucket": "libreboox-00112233445566778899aabbccddeeff",
+      "ossTestEndpoint": "https://libreboox.test"
+    },
+    "region": "self-hosted"
+  },
+  "companionToken": "COMPANION_TOKEN_PLACEHOLDER",
+  "deviceId": "0123456789abcdef0123456789abcdef",
+  "nativeUid": "q_00112233445566778899aabbccddeeff",
+  "settings": {
+    "captivePortal": "https://libreboox.test/generate_204",
+    "ntp": [
+      "ptbtime1.ptb.de",
+      "ptbtime2.ptb.de",
+      "ptbtime3.ptb.de"
+    ]
+  },
+  "version": 1
+}
