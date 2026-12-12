@@ -17,9 +17,6 @@ pub struct Config {
     pub bind: SocketAddr,
     pub data_dir: PathBuf,
     pub gateway: GatewayConfig,
-    pub templates_dir: Option<PathBuf>,
-    pub ntp_hosts: Vec<String>,
-    pub captive_portal_url: Option<Url>,
     pub kit: OcConfig,
 }
 
@@ -39,20 +36,13 @@ pub struct GatewayConfig {
 #[serde(deny_unknown_fields)]
 struct AppSettings {
     gateway: GatewayConfig,
-    #[serde(default)]
-    templates_dir: Option<PathBuf>,
-    #[serde(default = "default_ntp_hosts")]
-    ntp_hosts: Vec<String>,
-    #[serde(default)]
-    captive_portal_url: Option<Url>,
 }
+
+/// `[app]` keys that moved to the web app's Integrations page.
+const RETIRED_KEYS: [&str; 3] = ["templates_dir", "ntp_hosts", "captive_portal_url"];
 
 fn default_database() -> String {
     "neocloud".into()
-}
-
-fn default_ntp_hosts() -> Vec<String> {
-    ["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"].map(String::from).to_vec()
 }
 
 /// Reads the TOML file, then `QUIRE__SECTION__KEY` environment overrides, and validates the result.
@@ -75,6 +65,14 @@ impl Config {
             .public_url
             .clone()
             .ok_or_else(|| Error::Config("Set public_url to the https address the tablet reaches.".into()))?;
+        if let Some(v) = &kit.app
+            && let Ok(keys) = v.deserialize::<std::collections::BTreeMap<String, figment::value::Value>>()
+            && let Some(old) = RETIRED_KEYS.iter().find(|k| keys.contains_key(**k))
+        {
+            return Err(Error::Config(format!(
+                "[app] {old} is no longer a config key: set it on the Integrations page in the web app, and remove it from the config file."
+            )));
+        }
         let app: AppSettings = match &kit.app {
             Some(v) => v.deserialize(),
             None => Err(figment::Error::from("missing field `gateway`".to_owned())),
@@ -82,20 +80,7 @@ impl Config {
         .map_err(|e| {
             Error::Config(format!("Invalid [app] configuration ([app.gateway] needs public_url and admin_url): {e}."))
         })?;
-        let mut cfg = Self {
-            bind: kit.bind,
-            data_dir: kit.data_dir(APP),
-            gateway: app.gateway,
-            templates_dir: app.templates_dir,
-            ntp_hosts: app.ntp_hosts,
-            captive_portal_url: app.captive_portal_url,
-            public_url,
-            kit,
-        };
-        if cfg.captive_portal_url.is_none() {
-            cfg.captive_portal_url = Url::parse(&format!("{}/generate_204", cfg.base())).ok();
-        }
-        Ok(cfg)
+        Ok(Self { bind: kit.bind, data_dir: kit.data_dir(APP), gateway: app.gateway, public_url, kit })
     }
 
     pub fn validate(&self) -> Result<(), Error> {
@@ -120,14 +105,6 @@ impl Config {
             return Err(Error::Config(format!(
                 "[app.gateway] database must be lowercase letters, digits, _ or -, starting with a letter; got {db:?}."
             )));
-        }
-        if let Some(h) = self.ntp_hosts.iter().find(|h| h.is_empty() || h.contains(['/', ' ', '\t'])) {
-            return Err(Error::Config(format!("[app] ntp_hosts entries must be bare host names; got {h:?}.")));
-        }
-        if let Some(u) = &self.captive_portal_url
-            && !matches!(u.scheme(), "http" | "https")
-        {
-            return Err(Error::Config(format!("[app] captive_portal_url must be http or https; got {u}.")));
         }
         Ok(())
     }
@@ -227,13 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn defaults_point_ntp_at_ptb() {
+    fn gateway_defaults() {
         let c = cfg("https://quire.example");
-        assert_eq!(c.ntp_hosts, ["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"]);
         assert_eq!(c.gateway.database, "neocloud");
         assert_eq!(c.gateway.admin_credential_file, None);
-        assert_eq!(c.captive_portal_url.as_ref().map(Url::as_str), Some("https://quire.example/generate_204"));
-        assert_eq!(c.templates_dir, None);
     }
 
     #[test]

@@ -21,9 +21,9 @@ passkeys = true
 # display_name = "Sign in with SSO"
 
 [app]
-# templates_dir = "/var/lib/quire/templates"
-# ntp_hosts = ["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"]
-# captive_portal_url = "https://quire.example.org/generate_204"
+# Template source, NTP host and captive-portal address are not set here: they live in
+# Integrations (web app). A config file that still has templates_dir, ntp_hosts or
+# captive_portal_url is refused.
 
 # Sync Gateway, on loopback only; the admin port is never exposed.
 [app.gateway]

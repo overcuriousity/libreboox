@@ -38,6 +38,8 @@ cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --bin quire
 
 Settings live in `/etc/quire/config.toml`; see `config.example.toml`. The file is world-readable, so it holds no secrets: put a secret in a root-only file and hand it over with `LoadCredential=` (see the comment in `quire.service`).
 
+What the tablet uses (template source, the NTP host, the captive-portal address) is not in this file: set it in Integrations (web app). The old keys `templates_dir`, `ntp_hosts` and `captive_portal_url` are refused by `check-config`. Without a setting, NTP answers `ptbtime1/2/3.ptb.de` and the captive-portal address is `<public_url>/generate_204`.
+
 ## 2. Sync Gateway
 
 quire needs Couchbase Sync Gateway **3.2.2 Community**, on rosmar (SQLite) storage. Other versions are untested.

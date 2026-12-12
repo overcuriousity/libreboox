@@ -21,6 +21,7 @@ struct Harness {
     app: axum::Router,
     store: Store,
     cfg: Config,
+    settings: quire::settings::Settings,
     now: Arc<AtomicI64>,
 }
 
@@ -37,7 +38,8 @@ async fn harness(dir: &std::path::Path) -> Harness {
     let clock = now.clone();
     st.store = st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     let store = st.store.clone();
-    Harness { app: build(st).await.unwrap(), store, cfg, now }
+    let settings = st.settings.clone();
+    Harness { app: build(st).await.unwrap(), store, cfg, settings, now }
 }
 
 async fn call(
@@ -109,7 +111,7 @@ async fn enroll_with_valid_code_returns_profile_without_boox_hosts() {
     assert!(all.iter().all(|s| !s.to_lowercase().contains("boox")), "{all:?}");
     assert_eq!(p["cluster"]["ossConfig"]["ossNoteBucket"], h.store.bucket());
     assert_eq!(p["cluster"]["clusterHost"]["onyxCouchbaseWSSHost"], "wss://quire.test/replicate");
-    assert_eq!(p["settings"], cluster::settings(&h.cfg));
+    assert_eq!(p["settings"], cluster::settings(&h.cfg, &h.settings.current()));
 }
 
 #[tokio::test]
@@ -267,15 +269,15 @@ async fn bad_requests_are_refused() {
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/profile.json");
 const FIXTURE_UID: &str = "q_00112233445566778899aabbccddeeff";
 
-fn fixture_profile(cfg: &Config) -> Value {
+fn fixture_profile(h: &Harness) -> Value {
     cluster::profile(
-        cfg,
+        &h.cfg,
+        &h.settings.current(),
         "0123456789abcdef0123456789abcdef",
         FIXTURE_UID,
         "quire-00112233445566778899aabbccddeeff",
         "COMPANION_TOKEN_PLACEHOLDER",
-        "device-0123456789abcdef0123456789abcdef@quire.invalid",
-        "LOGIN_CODE_PLACEHOLDER",
+        ("device-0123456789abcdef0123456789abcdef@quire.invalid", "LOGIN_CODE_PLACEHOLDER"),
     )
 }
 
@@ -283,7 +285,7 @@ fn fixture_profile(cfg: &Config) -> Value {
 async fn profile_fixture_is_current() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
-    let want = serde_json::to_string_pretty(&fixture_profile(&h.cfg)).unwrap() + "\n";
+    let want = serde_json::to_string_pretty(&fixture_profile(&h)).unwrap() + "\n";
     if std::env::var_os("QUIRE_UPDATE_FIXTURE").is_some() {
         std::fs::write(FIXTURE, &want).unwrap();
     }

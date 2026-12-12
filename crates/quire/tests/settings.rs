@@ -1,0 +1,141 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! The settings store: defaults, live updates, atomic snapshots, and the retired config keys.
+
+use std::path::Path;
+
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use http_body_util::BodyExt;
+use quire::app::{AppState, build};
+use quire::settings::{Settings, TemplateSource};
+use serde_json::Value;
+use tower::ServiceExt;
+
+const HOST: &str = "quire.test";
+const GATEWAY: &str = "[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:4985\"\n";
+
+fn write_config(dir: &Path, extra_app: &str) -> std::path::PathBuf {
+    let path = dir.join("quire.toml");
+    let toml =
+        format!("public_url = \"https://{HOST}\"\ndata_dir = {:?}\n[app]\n{extra_app}\n{GATEWAY}", dir.join("data"));
+    std::fs::write(&path, toml).unwrap();
+    path
+}
+
+async fn state(dir: &Path) -> AppState {
+    AppState::open(quire::config::load(&write_config(dir, "")).unwrap()).await.unwrap()
+}
+
+#[tokio::test]
+async fn defaults_without_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let cur = st.settings.current();
+    assert_eq!(cur.templates, TemplateSource::None);
+    assert_eq!(cur.ntp_override, None);
+    assert_eq!(cur.captive_portal_url, None);
+    assert!(cur.nextcloud.is_empty());
+    let s = quire::boox::cluster::settings(&st.cfg, &cur);
+    assert_eq!(s["ntp"], serde_json::json!(["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"]));
+    assert_eq!(s["captivePortal"], "https://quire.test/generate_204");
+}
+
+#[tokio::test]
+async fn update_is_visible_without_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let store = st.store.clone();
+    let settings = st.settings.clone();
+    let app = build(st.clone()).await.unwrap();
+    let token = {
+        let code = store.issue_enrollment_code().await.unwrap();
+        let body = serde_json::json!({"code": code, "installationId": "3f2b8c1e-0d4a-4b6e-9a57-1c2d3e4f5a6b", "nativeDeviceId": "s", "model": "Go 10.3"});
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/companion/enroll")
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        v["companionToken"].as_str().unwrap().to_owned()
+    };
+    let ask = || async {
+        let req = Request::get("/api/v1/companion/endpoints")
+            .header(header::HOST, HOST)
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let v: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        v["settings"].clone()
+    };
+    assert_eq!(ask().await["ntp"][0], "ptbtime1.ptb.de");
+    settings.update(&store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+    assert_eq!(ask().await["ntp"], serde_json::json!(["ntp.example.org"]));
+    // It survives a restart: a fresh handle reads the rows.
+    let again = Settings::load(&store).await.unwrap();
+    assert_eq!(again.current().ntp_override.as_deref(), Some("ntp.example.org"));
+}
+
+#[tokio::test]
+async fn snapshot_is_never_mixed() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let old = st.settings.current();
+    let writer = {
+        let (settings, store) = (st.settings.clone(), st.store.clone());
+        tokio::spawn(async move {
+            settings
+                .update(&store, |i| {
+                    i.ntp_override = Some("ntp.example.org".into());
+                    i.templates = TemplateSource::Local("/srv/t".into());
+                    i.captive_portal_url = Some("https://c.example/x".parse().unwrap());
+                })
+                .await
+                .unwrap();
+        })
+    };
+    let mut seen_new = false;
+    for _ in 0..200 {
+        let cur = st.settings.current();
+        let is_old = *cur == *old;
+        let is_new = cur.ntp_override.as_deref() == Some("ntp.example.org")
+            && cur.templates == TemplateSource::Local("/srv/t".into())
+            && cur.captive_portal_url.as_ref().map(url::Url::as_str) == Some("https://c.example/x");
+        assert!(is_old || is_new, "mixed snapshot: {cur:?}");
+        seen_new |= is_new;
+        tokio::task::yield_now().await;
+    }
+    writer.await.unwrap();
+    assert!(st.settings.current().ntp_override.is_some());
+    let _ = seen_new;
+}
+
+#[tokio::test]
+async fn failed_update_leaves_the_snapshot() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    st.settings.update(&st.store, |i| i.ntp_override = Some("a.example".into())).await.unwrap();
+    st.store.pool().close().await;
+    let r = st.settings.update(&st.store, |i| i.ntp_override = Some("b.example".into())).await;
+    assert!(r.is_err());
+    assert_eq!(st.settings.current().ntp_override.as_deref(), Some("a.example"));
+}
+
+#[test]
+fn old_config_keys_are_refused_with_a_pointer() {
+    for key in
+        ["templates_dir = \"/srv/t\"", "ntp_hosts = [\"a.example\"]", "captive_portal_url = \"https://a.example/\""]
+    {
+        let d = tempfile::tempdir().unwrap();
+        let path = write_config(d.path(), key);
+        let err = quire::config::load_for_check(&path).unwrap_err().to_string();
+        assert!(err.contains("Integrations"), "{key}: {err}");
+        assert!(err.contains(key.split(' ').next().unwrap()), "{key}: {err}");
+    }
+}

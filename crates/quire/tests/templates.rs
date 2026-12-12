@@ -8,6 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use quire::app::{AppState, build};
+use quire::settings::TemplateSource;
 use tower::ServiceExt;
 
 const HOST: &str = "quire.test";
@@ -16,13 +17,14 @@ const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'";
 async fn app(dir: &Path, templates: Option<&Path>) -> axum::Router {
     let path = dir.join("quire.toml");
     let mut toml = format!("public_url = \"https://{HOST}\"\ndata_dir = {:?}\n", dir.join("data"));
-    if let Some(t) = templates {
-        toml.push_str(&format!("[app]\ntemplates_dir = {t:?}\n"));
-    }
     toml.push_str("[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:4985\"\n");
     std::fs::write(&path, toml).unwrap();
     let cfg = quire::config::load(&path).unwrap();
-    build(AppState::open(cfg).await.unwrap()).await.unwrap()
+    let st = AppState::open(cfg).await.unwrap();
+    if let Some(t) = templates {
+        st.settings.update(&st.store, |i| i.templates = TemplateSource::Local(t.to_path_buf())).await.unwrap();
+    }
+    build(st).await.unwrap()
 }
 
 fn get(path: &str, lang: Option<&str>) -> Request<Body> {

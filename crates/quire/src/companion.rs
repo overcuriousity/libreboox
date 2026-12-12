@@ -49,7 +49,7 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
             "version": 1,
             "nativeUid": st.store.uid(),
             "cluster": cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket()),
-            "settings": cluster::settings(&st.cfg),
+            "settings": cluster::settings(&st.cfg, &st.settings.current()),
         }))
         .into_response(),
         "status" => Json(json!({"deviceId": device, "summary": "connected"})).into_response(),
@@ -105,12 +105,12 @@ async fn enroll(st: &AppState, req: Request) -> Response {
     match st.store.enroll(&body.code, &installation, &body.native_device_id, &body.model).await {
         Ok(Some(e)) => Json(cluster::profile(
             &st.cfg,
+            &st.settings.current(),
             &e.device_id,
             st.store.uid(),
             &st.store.bucket(),
             &e.companion,
-            &e.account,
-            &e.login,
+            (&e.account, &e.login),
         ))
         .into_response(),
         Ok(None) => envelope::fail(StatusCode::UNAUTHORIZED),

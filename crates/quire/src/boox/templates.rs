@@ -2,7 +2,7 @@
 //! it links to. The page has no script (the app hands its web view a token bridge, so none may run)
 //! and sets its own CSP; the stylesheet is an embedded asset served from quire's own origin.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use askama::Template;
 use axum::body::Body;
@@ -12,6 +12,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use tokio_util::io::ReaderStream;
 
 use crate::app::{AppState, assets};
+use crate::settings::TemplateSource;
 
 const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'";
 
@@ -67,6 +68,15 @@ fn content_type(name: &str) -> Option<&'static str> {
     }
 }
 
+/// The owner's local template directory. A Nextcloud source is resolved in a later task and
+/// lists nothing until then, like no source at all.
+fn local_dir(st: &AppState) -> Option<PathBuf> {
+    match &st.settings.current().templates {
+        TemplateSource::Local(dir) => Some(dir.clone()),
+        TemplateSource::None | TemplateSource::Nextcloud { .. } => None,
+    }
+}
+
 /// The regular `.pdf`/`.png` files directly in `dir`, by name. Symlinks are not followed (the file
 /// type comes from the directory entry itself), so nothing outside the directory is listed.
 async fn list(dir: &Path) -> Vec<String> {
@@ -91,8 +101,8 @@ pub async fn hub(st: &AppState, method: &Method, headers: &HeaderMap) -> Respons
         return method_not_allowed();
     }
     let de = german(headers);
-    let names = match &st.cfg.templates_dir {
-        Some(dir) => list(dir).await,
+    let names = match local_dir(st) {
+        Some(dir) => list(&dir).await,
         None => Vec::new(),
     };
     let files = names
@@ -140,10 +150,10 @@ pub async fn file(st: &AppState, method: &Method, raw: &str) -> Response {
         return method_not_allowed();
     }
     let not_found = || StatusCode::NOT_FOUND.into_response();
-    let (Some(dir), Ok(name)) = (&st.cfg.templates_dir, percent_decode_str(raw).decode_utf8()) else {
+    let (Some(dir), Ok(name)) = (local_dir(st), percent_decode_str(raw).decode_utf8()) else {
         return not_found();
     };
-    let (Some(ctype), true) = (content_type(&name), list(dir).await.iter().any(|n| *n == name)) else {
+    let (Some(ctype), true) = (content_type(&name), list(&dir).await.iter().any(|n| *n == name)) else {
         return not_found();
     };
     let Ok(f) = tokio::fs::File::open(dir.join(&*name)).await else {

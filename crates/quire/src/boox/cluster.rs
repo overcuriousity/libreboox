@@ -4,6 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::config::Config;
+use crate::settings::Integrations;
 
 /// The tablet's cluster. `uid` is the installation identity (`q_` + hex), `bucket` the object bucket.
 pub fn cluster(cfg: &Config, uid: &str, bucket: &str) -> Value {
@@ -44,19 +45,28 @@ pub fn cluster(cfg: &Config, uid: &str, bucket: &str) -> Value {
 }
 
 /// Settings the companion applies besides the cluster.
-pub fn settings(cfg: &Config) -> Value {
-    json!({"ntp": cfg.ntp_hosts, "captivePortal": cfg.captive_portal_url.as_ref().map(url::Url::as_str)})
+pub fn settings(cfg: &Config, integ: &Integrations) -> Value {
+    let ntp = match &integ.ntp_override {
+        Some(host) => vec![host.clone()],
+        None => DEFAULT_NTP.map(String::from).to_vec(),
+    };
+    let captive =
+        integ.captive_portal_url.as_ref().map_or_else(|| format!("{}/generate_204", cfg.base()), |u| u.to_string());
+    json!({"ntp": ntp, "captivePortal": captive})
 }
 
-/// The enrollment response. `code` is the account's login secret.
+/// The NTP answer when the owner sets no override.
+pub const DEFAULT_NTP: [&str; 3] = ["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"];
+
+/// The enrollment response. `login` is the account name and its code, the latter the account's login secret.
 pub fn profile(
     cfg: &Config,
+    integ: &Integrations,
     device_id: &str,
     uid: &str,
     bucket: &str,
     companion_token: &str,
-    account: &str,
-    code: &str,
+    (account, code): (&str, &str),
 ) -> Value {
     json!({
         "version": 1,
@@ -65,6 +75,6 @@ pub fn profile(
         "companionToken": companion_token,
         "account": {"account": account, "code": code},
         "cluster": cluster(cfg, uid, bucket),
-        "settings": settings(cfg),
+        "settings": settings(cfg, integ),
     })
 }
