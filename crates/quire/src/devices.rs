@@ -4,12 +4,16 @@ use oc_kit::OcError;
 use rand::RngExt;
 use serde::Serialize;
 
+use crate::app::AppState;
 use crate::error::Error;
+use crate::gateway::principal;
 use crate::store::{Store, token, token_hash};
 
 const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const CODE_LEN: usize = 8;
 const CODE_TTL: i64 = 600;
+/// How long after a revoke [`Store::undo_revoke`] still restores the device.
+pub const UNDO_SECS: i64 = 10;
 
 /// A fresh enrollment: the device and the secrets handed to the companion once.
 pub struct Enrolled {
@@ -26,6 +30,7 @@ pub struct DeviceSummary {
     pub model: Option<String>,
     pub account: String,
     pub created_at: Option<i64>,
+    pub last_signin_at: Option<i64>,
     pub revoked: bool,
 }
 
@@ -170,8 +175,9 @@ impl Store {
 
     /// Marks the device revoked and deletes its grants.
     pub async fn revoke_device(&self, id: &str) -> Result<(), Error> {
+        let now = (self.clock)();
         let mut tx = self.pool().begin().await.map_err(OcError::from)?;
-        sqlx::query!("UPDATE device SET revoked = 1 WHERE id = ?", id)
+        sqlx::query!("UPDATE device SET revoked = 1, revoked_at = ? WHERE id = ?", now, id)
             .execute(&mut *tx)
             .await
             .map_err(OcError::from)?;
@@ -189,10 +195,30 @@ impl Store {
         Ok(())
     }
 
+    /// Undoes a revoke made at most [`UNDO_SECS`] ago. `false` when there is none to undo.
+    pub async fn undo_revoke(&self, id: &str) -> Result<bool, Error> {
+        let since = (self.clock)() - UNDO_SECS;
+        let done = sqlx::query!(
+            "UPDATE device SET revoked = 0, revoked_at = NULL WHERE id = ? AND revoked = 1 AND revoked_at >= ?",
+            id,
+            since
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    /// One device.
+    pub async fn device(&self, id: &str) -> Result<Option<DeviceSummary>, Error> {
+        Ok(self.list_devices().await?.into_iter().find(|d| d.id == id))
+    }
+
     /// Every device, oldest first.
     pub async fn list_devices(&self) -> Result<Vec<DeviceSummary>, Error> {
         let rows = sqlx::query!(
-            r#"SELECT id AS "id!", model, account AS "account!", created_at, revoked AS "revoked!: bool"
+            r#"SELECT id AS "id!", model, account AS "account!", created_at, last_signin_at,
+                      revoked AS "revoked!: bool"
                FROM device ORDER BY created_at, id"#
         )
         .fetch_all(self.pool())
@@ -205,8 +231,21 @@ impl Store {
                 model: r.model,
                 account: r.account,
                 created_at: r.created_at,
+                last_signin_at: r.last_signin_at,
                 revoked: r.revoked,
             })
             .collect())
     }
+}
+
+/// Revokes the device at once, then ends its Sync Gateway sessions. The Gateway part is best effort:
+/// a revoked device's front session ids no longer resolve anyway, so a failure is logged, not
+/// returned. Used by the companion's own revoke and by the owner's.
+pub async fn revoke(st: &AppState, id: &str) -> Result<(), Error> {
+    st.store.revoke_device(id).await?;
+    let _users = st.gateway.lock_users().await;
+    if let Err(e) = st.gateway.delete_sessions(&principal(id)).await {
+        tracing::warn!("Sync Gateway session cleanup failed: {e}");
+    }
+    Ok(())
 }

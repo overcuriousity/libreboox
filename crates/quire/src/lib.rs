@@ -6,3 +6,4 @@ pub mod devices;
 pub mod error;
 pub mod gateway;
 pub mod store;
+pub mod web;

@@ -11,7 +11,6 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::boox::{cluster, envelope};
-use crate::gateway::principal;
 
 const BODY_MAX: usize = 64 * 1024;
 
@@ -58,17 +57,11 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
     }
 }
 
-/// Revokes the device, then ends its Sync Gateway sessions. The Gateway part is best effort: a
-/// revoked device's front session ids no longer resolve anyway, so a failure is logged, not answered.
 async fn revoke(st: &AppState, device: &str) -> Response {
-    let _users = st.gateway.lock_users().await;
-    if let Err(e) = st.store.revoke_device(device).await {
-        return internal(&e);
+    match crate::devices::revoke(st, device).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => internal(&e),
     }
-    if let Err(e) = st.gateway.delete_sessions(&principal(device)).await {
-        tracing::warn!(route = "companion/revoke", "Sync Gateway session cleanup failed: {e}");
-    }
-    StatusCode::NO_CONTENT.into_response()
 }
 
 fn internal(e: &crate::error::Error) -> Response {

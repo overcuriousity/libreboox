@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"objects!: i64\", COALESCE(SUM(size), 0) AS \"bytes!: i64\" FROM blob",
+  "describe": {
+    "columns": [
+      {
+        "name": "objects!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "bytes!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "257b23373b8de228227a15e026a6b1c8cc7e7bc248b4d63c0c6beb45929c6274"
+}

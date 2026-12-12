@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO unknown_request (method, template, category, count, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "f95be99e22031da74a79df5bb23b24c12cdf89e10085bbc4db30d0bdcf2732b0"
+}

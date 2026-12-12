@@ -48,6 +48,7 @@ impl FakeGateway {
     pub async fn start(db: &str) -> Self {
         let state = Arc::new(Mutex::new(FakeState { sync: MARKER_SYNC.into(), ..FakeState::default() }));
         let app = Router::new()
+            .route("/", get(root))
             .route("/{db}/_config", get(config))
             .route("/{db}/_user/{name}", get(get_user).put(put_user))
             .route("/{db}/_user/{name}/_session", delete(delete_user_sessions))
@@ -90,6 +91,15 @@ fn enter(st: &(String, Arc<Mutex<FakeState>>), db: &str, call: String) -> Option
         return Some((StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response());
     }
     None
+}
+
+async fn root(State(st): St) -> Response {
+    let mut s = st.1.lock().unwrap();
+    s.calls.push("GET /".into());
+    if s.fail {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(json!({"couchdb": "Welcome", "vendor": {"name": "Couchbase Sync Gateway"}})).into_response()
 }
 
 async fn config(State(st): St, Path(db): Path<String>) -> Response {

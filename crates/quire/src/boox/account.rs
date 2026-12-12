@@ -54,13 +54,15 @@ impl Store {
     /// fingerprint is bound (or the device was revoked meanwhile).
     async fn issue_bearer(&self, id: &str, fingerprint: &str, bearer: &str, expires: i64) -> Result<bool, Error> {
         let hash = token_hash(bearer);
+        let now = (self.clock)();
         let done = sqlx::query!(
-            "UPDATE device SET fingerprint = ?1, bearer_hash = ?2, bearer_expires = ?3
+            "UPDATE device SET fingerprint = ?1, bearer_hash = ?2, bearer_expires = ?3, last_signin_at = ?5
              WHERE id = ?4 AND revoked = 0 AND (fingerprint IS NULL OR fingerprint = ?1)",
             fingerprint,
             hash,
             expires,
-            id
+            id,
+            now
         )
         .execute(self.pool())
         .await

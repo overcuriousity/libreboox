@@ -1,0 +1,8 @@
+<div class="oc-columns oc-stack">
+  <div class="oc-page-head"><h1 class="oc-text-page">Devices</h1></div>
+  <div class="oc-row">
+    <button type="button" class="oc-btn oc-btn--primary" hx-post="/devices/code" hx-target="#enroll-code" hx-swap="innerHTML">{{ oc_kit::ui::Icon::New }}<span>New enrollment code</span></button>
+  </div>
+  <div id="enroll-code"></div>
+  {{ list }}
+</div>

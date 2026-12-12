@@ -4,13 +4,10 @@ use axum::Router;
 use axum::extract::{FromRef, State};
 use axum::http::{Method, StatusCode, Uri};
 use axum::middleware::from_fn_with_state;
-use axum::response::Response;
 use axum::routing::get;
 use oc_kit::assets::{AssetSet, app_assets, asset_router};
-use oc_kit::auth::{AuthState, Branding, CurrentUser, resource_metadata_router};
-use oc_kit::prefs::PagePrefs;
+use oc_kit::auth::{AuthState, Branding, resource_metadata_router};
 use oc_kit::security::{Limits, secure};
-use oc_kit::ui::{Html, Page, Profile, TopBar};
 use rust_embed::RustEmbed;
 
 use crate::boox::sinks::{self, Category};
@@ -66,7 +63,7 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let sessions = oc_kit::session::session_layer(st.store.pool(), APP, &dep).await?;
     let auth = st.auth.clone();
     let owner = Router::new()
-        .route("/", get(home))
+        .merge(crate::web::routes())
         .route("/healthz", get(health))
         .nest("/auth", oc_kit::auth::router(auth.clone()).with_state(auth.clone()))
         .nest("/_oc/prefs", oc_kit::prefs::prefs_router().with_state(auth.clone()))
@@ -76,6 +73,7 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let unknown = Router::new().fallback(unknown).with_state(st.clone());
     let ui = owner.merge(asset_router()).merge(assets().1.clone()).merge(unknown);
     let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, Limits::default());
+    // Every owner route is merged above: a route merged after this layer would bypass the dispatch.
     Ok(ui.layer(from_fn_with_state(Boox::new(st, dep), boox::dispatch)))
 }
 
@@ -88,10 +86,4 @@ async fn unknown(State(st): State<AppState>, method: Method, uri: Uri) -> Status
 async fn health(State(st): State<AppState>) -> Result<&'static str, Error> {
     sqlx::query("SELECT 1").execute(st.store.pool()).await.map_err(oc_kit::OcError::from)?;
     Ok("ok")
-}
-
-async fn home(CurrentUser(user): CurrentUser, PagePrefs(prefs, source): PagePrefs) -> Response {
-    use axum::response::IntoResponse;
-    let top = TopBar::new(BRANDING, "/", prefs, Some(user));
-    Page::new("quire", Profile::Everyday, top, Html::default(), source).into_response()
 }

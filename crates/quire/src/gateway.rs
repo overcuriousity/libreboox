@@ -35,6 +35,8 @@ pub const FLAGS: &str = "--disable_persistent_config=true --api.admin_interface_
 pub const CHANNEL_MAX: usize = 256;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// The status page's limit per check, so it never hangs on a stuck Gateway.
+pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_MAX: usize = 1 << 20;
 
 /// Every document names its owner (`user`, the installation uid) and a scope (`dbId`) inside the
@@ -117,6 +119,13 @@ fn socket_addr(u: &Url) -> Result<SocketAddr, Error> {
 /// The Sync Gateway user name of a device: `q_` plus the device id without dashes.
 pub fn principal(device_id: &str) -> String {
     format!("q_{}", device_id.replace('-', ""))
+}
+
+/// The admin API's answer to `GET /`, and [`Client::check_db`].
+#[derive(Debug)]
+pub struct GatewayStatus {
+    pub reachable: bool,
+    pub database: Result<(), Error>,
 }
 
 /// The admin API of one Sync Gateway database.
@@ -203,6 +212,25 @@ impl Client {
             )));
         }
         Ok(())
+    }
+
+    /// What the status page shows. Both checks run at once, each within [`STATUS_TIMEOUT`].
+    pub async fn status(&self) -> GatewayStatus {
+        let reachable = async {
+            let mut req = self.http.get(self.admin.clone()).timeout(STATUS_TIMEOUT);
+            if let Some((user, pass)) = &self.auth {
+                req = req.basic_auth(user, Some(pass));
+            }
+            matches!(req.send().await, Ok(r) if r.status().is_success())
+        };
+        let database = async {
+            match tokio::time::timeout(STATUS_TIMEOUT, self.check_db()).await {
+                Ok(r) => r,
+                Err(_) => Err(Error::Gateway("Sync Gateway did not answer in time.".into())),
+            }
+        };
+        let (reachable, database) = tokio::join!(reachable, database);
+        GatewayStatus { reachable, database }
     }
 
     /// Creates or updates the device's user: `admin_channels` = the uid plus those of `channels`

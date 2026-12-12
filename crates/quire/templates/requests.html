@@ -1,0 +1,28 @@
+<div class="oc-columns oc-stack">
+  <div class="oc-page-head"><h1 class="oc-text-page">Requests</h1></div>
+  <nav class="oc-row" aria-label="Category">{% for (href, label, current) in filters %}<a class="oc-link--data" href="{{ href }}"{% if *current %} aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
+  {%- if rows.is_empty() %}
+  <div class="oc-empty"><p>Nothing recorded yet.</p></div>
+  {%- else %}
+  {%- if self.capped() %}
+  <p class="oc-secondary">Newest {{ self.shown() }} of {{ total }}.</p>
+  {%- endif %}
+  <div class="oc-table-wrap">
+  <table class="oc-table">
+  <thead><tr><th scope="col">Method</th><th scope="col">Path</th><th scope="col">Category</th><th scope="col" class="oc-num">Count</th><th scope="col">Last seen (UTC)</th><th scope="col">First seen (UTC)</th></tr></thead>
+  <tbody>
+  {%- for r in rows %}
+  <tr>
+  <td class="oc-mono">{{ r.method }}</td>
+  <td class="oc-cell-copy oc-wide"><span><span class="oc-truncate oc-mono">{{ r.template }}</span>{{ Self::copy(r) }}</span></td>
+  <td>{{ r.category }}</td>
+  <td class="oc-num">{{ r.count }}</td>
+  <td class="oc-mono">{{ Self::when(r.last_seen) }}</td>
+  <td class="oc-mono">{{ Self::when(r.first_seen) }}</td>
+  </tr>
+  {%- endfor %}
+  </tbody>
+  </table>
+  </div>
+  {%- endif %}
+</div>

@@ -1,0 +1,13 @@
+<div class="oc-columns oc-stack">
+  <div class="oc-page-head"><h1 class="oc-text-page">Status</h1></div>
+  <dl class="oc-facts">
+<dt>Gateway admin</dt>
+<dd>{{ self.gateway() }}</dd>
+<dt>Database configured</dt>
+<dd>{{ self.database() }}{% if let Some(why) = database %}{% if reachable %} <span class="oc-secondary">{{ why }}</span>{% endif %}{% endif %}</dd>
+<dt>Stored objects</dt>
+<dd><span class="oc-value oc-num">{{ objects }}</span></dd>
+<dt>Stored bytes</dt>
+<dd><span class="oc-value oc-num">{{ bytes }}</span></dd>
+  </dl>
+</div>

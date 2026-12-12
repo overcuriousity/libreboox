@@ -38,6 +38,11 @@ enum Command {
         #[arg(long, default_value = quire::gateway::DEFAULT_ROSMAR_DIR)]
         rosmar_dir: PathBuf,
     },
+    /// Give the `owner` account a new password and print it once.
+    OwnerPassword {
+        #[arg(long)]
+        config: PathBuf,
+    },
     /// Validate the config without touching data; prints bind and public_url.
     CheckConfig {
         #[arg(long)]
@@ -73,6 +78,13 @@ async fn run(cli: Cli) -> Result<(), Error> {
             println!("{}", store.issue_enrollment_code().await?);
             Ok(())
         }
+        Command::OwnerPassword { config } => {
+            let cfg = config::load(&config)?;
+            let store = quire::store::Store::open(&cfg.data_dir).await?;
+            let pw = quire::web::reset_owner_password(store.pool()).await?;
+            println!("New password for {} (shown once): {pw}", quire::web::OWNER);
+            Ok(())
+        }
         Command::GatewayConfigure { config, out, rosmar_dir } => {
             let cfg = config::load_for_check(&config)?;
             quire::gateway::write_config(&cfg.gateway, &out, &rosmar_dir)?;
@@ -91,6 +103,9 @@ async fn run(cli: Cli) -> Result<(), Error> {
 async fn serve(cfg: config::Config) -> Result<(), Error> {
     let bind = cfg.bind;
     let st = app::AppState::open(cfg).await?;
+    if let Some(pw) = quire::web::ensure_owner(st.store.pool()).await? {
+        tracing::warn!("Created user {} with password {pw} (shown once)", quire::web::OWNER);
+    }
     let gateway = st.gateway.clone();
     tokio::spawn(async move {
         // Sync Gateway may start after quire; sync answers 503 until it is there.

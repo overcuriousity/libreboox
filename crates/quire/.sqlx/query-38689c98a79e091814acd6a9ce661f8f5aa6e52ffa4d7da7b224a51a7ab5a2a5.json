@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", model, account AS \"account!\", created_at, revoked AS \"revoked!: bool\"\n               FROM device ORDER BY created_at, id",
+  "query": "SELECT id AS \"id!\", model, account AS \"account!\", created_at, last_signin_at,\n                      revoked AS \"revoked!: bool\"\n               FROM device ORDER BY created_at, id",
   "describe": {
     "columns": [
       {
@@ -48,8 +48,19 @@
         }
       },
       {
-        "name": "revoked!: bool",
+        "name": "last_signin_at",
         "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device",
+            "name": "last_signin_at"
+          }
+        }
+      },
+      {
+        "name": "revoked!: bool",
+        "ordinal": 5,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -67,8 +78,9 @@
       true,
       true,
       true,
+      true,
       false
     ]
   },
-  "hash": "8d6a3ac6c62dad35bf82525bdae6aa51283c7203de33e1a7751c781590abc875"
+  "hash": "38689c98a79e091814acd6a9ce661f8f5aa6e52ffa4d7da7b224a51a7ab5a2a5"
 }

@@ -1,0 +1,86 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT method AS \"method!\", template AS \"template!\", category AS \"category!\", count AS \"count!\",\n                      first_seen, last_seen\n               FROM unknown_request WHERE ?1 IS NULL OR category = ?1\n               ORDER BY last_seen DESC, method, template LIMIT ?2",
+  "describe": {
+    "columns": [
+      {
+        "name": "method!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "method"
+          }
+        }
+      },
+      {
+        "name": "template!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "template"
+          }
+        }
+      },
+      {
+        "name": "category!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "category"
+          }
+        }
+      },
+      {
+        "name": "count!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "count"
+          }
+        }
+      },
+      {
+        "name": "first_seen",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "first_seen"
+          }
+        }
+      },
+      {
+        "name": "last_seen",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "last_seen"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "0b28a93d2a65dce77bc88cf33c41e756855129bcf119aa7d9cfef74bf7c252ab"
+}
