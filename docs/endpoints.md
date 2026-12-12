@@ -4,10 +4,10 @@ What a BOOX tablet calls, what libreboox answers, and what it leaves alone. Ever
 
 ## What this is
 
-- The tablet's vendor apps call Onyx's cloud ("BOOX cloud") and some third parties. libreboox answers the Onyx calls on the owner's server, refuses the ones it does not replace, and leaves third-party calls to the tablet's DNS filter.
+- The tablet's vendor apps call Onyx's cloud ("BOOX cloud") and some third parties. libreboox answers the Onyx calls on the owner's server, refuses the ones it does not replace, and leaves third-party calls to your firewall or DNS blocker ([block list](blocklist/libreboox-blocklist.txt)).
 - Gathered by static analysis of the network interfaces in the vendor's system apps (firmware for the BOOX Go 10.3, Android 13): the Retrofit annotations in every dex file (HTTP method and path), plus host names from the apps' strings. Nothing ran on the network; this shows what the firmware *can* call. What the tablet really calls shows up in libreboox's request record (web app, **Requests**).
 - Endpoint names only: interface names, HTTP methods, paths and method names. No vendor code is included.
-- "Done" means libreboox's code answers it today. "Planned" means the design has it in a later phase; until then libreboox refuses it as listed. Phases are those of the design: 2 tablet settings and DNS filter, 3 AI endpoints, 3c cloud library from WebDAV directories, 5 research on engines the firmware calls directly.
+- "Done" means libreboox's code answers it today. "Planned" means the design has it in a later phase; until then libreboox refuses it as listed. Phases are those of the design: 2 companion tablet settings and the block list, 3 AI endpoints, 3c cloud library from WebDAV directories, 5 research on engines the firmware calls directly.
 
 ## How to read it
 
@@ -24,32 +24,34 @@ What a BOOX tablet calls, what libreboox answers, and what it leaves alone. Ever
 
 ## Hosts
 
-Every vendor host in the firmware's strings, and the third parties its apps call directly. The cluster entry is the host table the companion installs on the tablet; DNS filter means RethinkDNS on the tablet (installed and made the always-on VPN by setup; the owner imports the block list, guide section 9).
+Every vendor host in the firmware's strings, and the third parties its apps call directly. The cluster entry is the host table the companion installs on the tablet: it points every Onyx service at libreboox's own address, so the tablet never needs an Onyx host to reach libreboox. "Your blocker" means the firewall or DNS blocker of your choice on the tablet or your network; libreboox ships none (guide, Blocking BOOX hosts).
 
-| Host | For | libreboox | State |
-|---|---|---|---|
-| `data.boox.com`, `en-data.boox.com`, `eur.boox.com`, `en-lon.boox.com` | Main REST API (account, sync control, AI, telemetry) | cluster entry → libreboox's base URL; routed by path | done |
-| `en-client.boox.com`, `eu-client.boox.com`, `client.send2boox.com`, `send2boox.com` | Content host, Send2Boox | cluster entry → libreboox's base URL | done |
-| material host (cluster field only) | Template Hub page | cluster entry → `/templates/hub` | done |
-| `cb.boox.com`, `eurcb.boox.com`, `cb.send2boox.com` (`wss://…/neocloud`) | Couchbase replication (notes, reader data, messages) | cluster entry → `wss://<libreboox>/replicate`, tunnelled to Sync Gateway | done |
-| `push.boox.com` | Shop | cluster entry → `/sink/shop`: 404, refused | done |
-| `log.boox.com`, `en-log.boox.com` | Log and report upload | cluster entry → `/sink/log`: 204, body discarded unread, not recorded | done |
-| cloud-data host (cluster field only) | Cloud-storage provider list, misc. | cluster entry → `/sink/data`: 404, refused, except the provider list | done |
-| `oss-*.aliyuncs.com` (note, backup, AI, log, test buckets) | Note blobs and other files | cluster entry: every OSS endpoint → libreboox's base URL, every bucket → libreboox's own | done |
-| `onyx-static.oss-cn-shenzhen.aliyuncs.com` | Static files (cloud fonts) | not in the cluster entry; DNS filter (exact host, never all of `aliyuncs.com`) | blocked |
-| `index1`–`index5.boox.com`, `index1`–`index5.send2boox.com` | Server discovery (`serverInfos`) | built into the apps; DNS filter | blocked |
-| `ntp1.boox.com`, `ntp2.boox.com`, `en-ntp.boox.com`, `eu-ntp.boox.com` | NTP (Android setting `ntp_server`) | libreboox hands the companion PTB's hosts (`ptbtime1`–`3.ptb.de`) or the owner's override; the companion writing the setting is planned | planned, phase 2 |
-| `en-ntp.boox.com/generate_204` | Connectivity check on every network connect (Android captive-portal settings) | libreboox serves `/generate_204` (204, nothing recorded); the companion writing the settings is planned | server done; setting planned, phase 2 |
-| `test.boox.com`, `dev.send2boox.com`, `cb-dev.send2boox.com`, `oa.o-in.me`, `cloud.o-in.me`, two bare IP addresses | Onyx development, test and factory servers | not used by release builds as far as the strings show; DNS filter by suffix. Bare IP addresses need no lookup, so a DNS filter cannot block them | blocked (names only) |
-| `openspeech.bytedance.com` | ByteDance speech SDK (live dictation, TTS) | never reaches libreboox; DNS filter | not replaceable |
-| `tsn.baidu.com`, `tts.baidu.com`, `upl.baidu.com` | Baidu text-to-speech and its statistics | never reaches libreboox; DNS filter | not replaceable |
-| `aip.baidubce.com`, `api.fanyi.baidu.com` | Baidu OCR, Baidu translation | never reaches libreboox; DNS filter | not replaceable |
-| Google Vision and Translate, Microsoft Translator (`api.cognitive.microsofttranslator.com`), Tencent (`api.ai.qq.com`) | OCR and translation engines, called only when chosen in an app | never reaches libreboox; not on the design's block list | not replaceable |
-| `open.weixin.qq.com` and WeChat's API | WeChat login, share, transfer | never reaches libreboox; only on user action | not replaceable |
-| Cloud-storage and calendar providers (OneDrive, Google Drive, Dropbox, Notion, OneNote, Readwise, Zotero, Evernote, Youdao Note, Baidu Pan, Aliyun Drive, Outlook, Google Calendar) | Only after the owner signs in in that app | never reaches libreboox; untouched | not replaced (owner's choice) |
-| Book-store operators (JD, YueWen, ZhiShu, iGet), Bugly and iFlytek (iGet shop app only) | Stores | never reaches libreboox; the shop app is disabled by setup | not replaceable |
+The **Block list** column decides what is on libreboox's block list ([`blocklist/libreboox-blocklist.txt`](blocklist/libreboox-blocklist.txt), one host per line; [`blocklist/libreboox-hosts.txt`](blocklist/libreboox-hosts.txt), hosts-file format; both also served by libreboox at `/blocklist.txt` and `/blocklist-hosts.txt`). `yes`: every host named in the row is listed. `not yet`: named in the list's header but not listed, because blocking would break something until phase 2. `no`: not listed. A test (`crates/libreboox/tests/blocklist.rs`) regenerates both files from this table and fails when they differ.
 
-Planned, phase 2: a ready-made block-list file (suffixes `boox.com`, `send2boox.com`, `o-in.me`, the exact Aliyun bucket hosts, the ByteDance and Baidu hosts above) and the companion's "BOOX blocked" status. Neither exists yet.
+| Host | For | libreboox | State | Block list |
+|---|---|---|---|---|
+| `data.boox.com`, `en-data.boox.com`, `eur.boox.com`, `en-lon.boox.com` | Main REST API (account, sync control, AI, telemetry) | cluster entry → libreboox's base URL; routed by path | done | yes |
+| `en-client.boox.com`, `eu-client.boox.com`, `client.send2boox.com`, `send2boox.com` | Content host, Send2Boox | cluster entry → libreboox's base URL | done | yes |
+| material host (cluster field only) | Template Hub page | cluster entry → `/templates/hub` | done | no: no host name of its own |
+| `cb.boox.com`, `eurcb.boox.com`, `cb.send2boox.com` (`wss://…/neocloud`) | Couchbase replication (notes, reader data, messages) | cluster entry → `wss://<libreboox>/replicate`, tunnelled to Sync Gateway | done | yes |
+| `push.boox.com` | Shop | cluster entry → `/sink/shop`: 404, refused | done | yes |
+| `log.boox.com`, `en-log.boox.com` | Log and report upload | cluster entry → `/sink/log`: 204, body discarded unread, not recorded | done | yes |
+| cloud-data host (cluster field only) | Cloud-storage provider list, misc. | cluster entry → `/sink/data`: 404, refused, except the provider list | done | no: no host name of its own |
+| `oss-*.aliyuncs.com` (note, backup, AI, log, test buckets) | Note blobs and other files | cluster entry: every OSS endpoint → libreboox's base URL, every bucket → libreboox's own | done | no: shared by every Aliyun customer (never block all of `aliyuncs.com`) |
+| `onyx-static.oss-cn-shenzhen.aliyuncs.com` | Static files (cloud fonts) | not in the cluster entry; your blocker (exact host) | blocked | yes |
+| `index1`–`index5.boox.com`, `index1`–`index5.send2boox.com` | Server discovery (`serverInfos`) | built into the apps; your blocker | blocked | yes |
+| `ntp1.boox.com`, `ntp2.boox.com`, `en-ntp.boox.com`, `eu-ntp.boox.com` | NTP (Android setting `ntp_server`) | libreboox hands the companion PTB's hosts (`ptbtime1`–`3.ptb.de`) or the owner's override; the companion writing the setting is planned | planned, phase 2 | not yet: the tablet's clock (and with it TLS and libreboox's signed blob requests) depends on it until phase 2 |
+| `en-ntp.boox.com/generate_204` | Connectivity check on every network connect (Android captive-portal settings) | libreboox serves `/generate_204` (204, nothing recorded); the companion writing the settings is planned | server done; setting planned, phase 2 | not yet: blocked, Android marks every network as without internet until phase 2 |
+| `test.boox.com`, `dev.send2boox.com`, `cb-dev.send2boox.com`, `oa.o-in.me`, `cloud.o-in.me`, `59.41.197.202`, `119.23.143.188` | Onyx development, test and factory servers | not used by release builds as far as the strings show; your blocker. The two IP addresses need no lookup, so only a firewall rule blocks them | blocked (names only) | yes (the IP addresses as firewall rules only) |
+| `openspeech.bytedance.com` | ByteDance speech SDK (live dictation, TTS) | never reaches libreboox; your blocker | not replaceable | yes |
+| `tsn.baidu.com`, `tts.baidu.com`, `upl.baidu.com` | Baidu text-to-speech and its statistics | never reaches libreboox; your blocker | not replaceable | yes |
+| `aip.baidubce.com`, `api.fanyi.baidu.com` | Baidu OCR, Baidu translation | never reaches libreboox; your blocker | not replaceable | yes |
+| Google Vision and Translate, Microsoft Translator (`api.cognitive.microsofttranslator.com`), Tencent (`api.ai.qq.com`) | OCR and translation engines, called only when chosen in an app | never reaches libreboox | not replaceable | no: general-purpose hosts, called only when chosen; add them yourself if wanted |
+| `open.weixin.qq.com` and WeChat's API | WeChat login, share, transfer | never reaches libreboox; only on user action | not replaceable | no: only on user action |
+| Cloud-storage and calendar providers (OneDrive, Google Drive, Dropbox, Notion, OneNote, Readwise, Zotero, Evernote, Youdao Note, Baidu Pan, Aliyun Drive, Outlook, Google Calendar) | Only after the owner signs in in that app | never reaches libreboox; untouched | not replaced (owner's choice) | no: the owner's choice |
+| Book-store operators (JD, YueWen, ZhiShu, iGet), Bugly and iFlytek (iGet shop app only) | Stores | never reaches libreboox; the shop app is disabled by setup | not replaceable | no: the shop app is disabled |
+
+Blocking the Onyx hosts above is safe for libreboox: the tablet reaches libreboox only at its own address (the companion refuses any Onyx host as libreboox's address or in the cluster entry), and libreboox itself calls no Onyx host. Never block your libreboox host. Before you return the tablet to stock (companion, **Return**) or update its firmware on stock, switch the blocking off for the tablet: stock BOOX needs these hosts.
 
 ## Protocol endpoints outside the inventory
 
@@ -155,7 +157,7 @@ Push, Send2Boox, backup, updates, dictionaries, fonts, stores, holidays and RSS 
 
 ## Not replaced: blocked
 
-Onyx's own services that libreboox refuses. The call reaches libreboox (the cluster entry points every Onyx host there) and gets the answer shown; nothing goes on to Onyx. Hosts built into the apps instead are cut off by the DNS filter (Hosts, above).
+Onyx's own services that libreboox refuses. The call reaches libreboox (the cluster entry points every Onyx host there) and gets the answer shown; nothing goes on to Onyx. Hosts built into the apps instead are cut off by your firewall or DNS blocker (Hosts, above).
 
 | Area | Interface | Endpoints | libreboox answers | Effect on the tablet |
 |---|---|---|---|---|
@@ -192,11 +194,11 @@ These reach libreboox (cluster entry) and get the answer shown. The function its
 
 | What | Endpoints | libreboox answers | Why it can't be replaced | Owner's options |
 |---|---|---|---|---|
-| Firmware updates (OTA, touch-panel firmware, beta groups) | `GET firmware/update` (×2), `POST betaGroups/applyBeta`, `POST betaGroups/cancelBeta`, `POST betaGroups/queryBeta`, `POST firmware/downloadFirmware`, `POST TpFirmwares/getUpdate` | 404, recorded as refused | Firmware images are built and signed by Onyx; only Onyx can provide them. | Update deliberately: in the companion, **Return** (stock settings back), update on stock, set up again (guide section 10). |
+| Firmware updates (OTA, touch-panel firmware, beta groups) | `GET firmware/update` (×2), `POST betaGroups/applyBeta`, `POST betaGroups/cancelBeta`, `POST betaGroups/queryBeta`, `POST firmware/downloadFirmware`, `POST TpFirmwares/getUpdate` | 404, recorded as refused | Firmware images are built and signed by Onyx; only Onyx can provide them. | Update deliberately: in the companion, **Return** (stock settings back), update on stock, set up again (guide section 11). |
 | BOOX system app updates outside firmware | `GET app/batchUpdate`, `GET app`, `GET app/list`, `GET appVersions/android/version` | 404, recorded as refused (`appVersions/…`: 501, recorded as unknown) | The apps are signed by Onyx. | As firmware updates. |
 | Handwriting recognition licence and models (MyScript) | `GET /api/myscripts`, `POST /api/myScriptActives`, `POST /api/myScriptModels/check` | 404, recorded as refused | A licence for a commercial engine, issued through Onyx; libreboox cannot issue one. Recognition itself runs on the tablet. | Use recognition once on stock before setup (guide section 6). If it ever asks to activate again, Return, activate, set up again. |
 | Dictionaries, keyboard dictionaries, word lists | `GET api/dictionary/query`, `GET dictionary/{id}`, `GET dictionary/{id}/{format}/data`, `GET dictionary/{id}/{type}/cover`, `GET dictionary/list`, `GET api/dictionary/online/query`, `GET api/{version}/dictionaries`, `GET api/{version}/dictionary/{guid}`, `GET api/{version}/keyboard`, `GET api/1/stardicts/devices/cateItemList`, `GET api/1/stardicts/devices/cateList` | 404, recorded as refused | Onyx's licensed content. Serving own dictionaries is a later wish, not planned. | Download wanted dictionaries on stock first. Local dictionary files work without a server. |
-| Cloud fonts | `GET fonts` | 404, recorded as refused | Onyx's licensed content (files on Onyx's static host, DNS filter). | Download on stock first, or copy font files to the tablet. |
+| Cloud fonts | `GET fonts` | 404, recorded as refused | Onyx's licensed content (files on Onyx's static host, on the block list). | Download on stock first, or copy font files to the tablet. |
 | Screensavers, mottos, poems | `GET api/1/mottos/devices/cateItemList`, `GET api/1/mottos/devices/cateList`, `GET api/1/poetries/devices/cateItemList`, `GET api/1/poetries/devices/cateList`, `GET api/1/screenSavers`, `GET api/1/screenSavers/old/list` | 404, recorded as refused | Onyx's content. | Local screensavers work. |
 
 ### Engines and SDKs that call third parties directly
@@ -205,10 +207,10 @@ These never reach libreboox.
 
 | What | Interface | Endpoints | Why it can't be changed | Owner's options |
 |---|---|---|---|---|
-| ByteDance speech (live dictation, text-to-speech) and its network stack | `SpeechNetworkAPI`, `INetworkApi` | 12 calls, all with the URL set at call time | A closed SDK inside Onyx-signed apps; its hosts and protocol are its own. Phase 5 checks whether its address or credentials come from the server; if not, it cannot be redirected. | DNS filter blocks `openspeech.bytedance.com`; live dictation and cloud TTS stop. Use Android's system TTS or a keyboard with its own voice input. |
-| OCR engines | `BaiduOCRService`, `GoogleOCRService`, `TencentOCRService` | `GET oauth/2.0/token`, `POST rest/2.0/ocr/v1/accurate`, `POST images\:annotate`, `POST ocr_generalocr` | Hosts are fixed in the apps, not taken from the cluster entry. | Baidu: DNS filter. Google and Tencent are not on the design's list; leave them unselected or add their hosts to RethinkDNS. |
+| ByteDance speech (live dictation, text-to-speech) and its network stack | `SpeechNetworkAPI`, `INetworkApi` | 12 calls, all with the URL set at call time | A closed SDK inside Onyx-signed apps; its hosts and protocol are its own. Phase 5 checks whether its address or credentials come from the server; if not, it cannot be redirected. | Block `openspeech.bytedance.com` (on the block list); live dictation and cloud TTS stop. Use Android's system TTS or a keyboard with its own voice input. |
+| OCR engines | `BaiduOCRService`, `GoogleOCRService`, `TencentOCRService` | `GET oauth/2.0/token`, `POST rest/2.0/ocr/v1/accurate`, `POST images\:annotate`, `POST ocr_generalocr` | Hosts are fixed in the apps, not taken from the cluster entry. | Baidu: on the block list. Google and Tencent are not on it; leave them unselected or add their hosts to your blocker. |
 | Translation engines | `translate.baidu.BaiduService`, `BingService`, `translate.google.GoogleService` | `POST translate`, `POST translate`, `POST v2` | As OCR. | As OCR (Baidu blocked; Bing and Google not on the list). Translation through libreboox is planned (phase 3). |
-| WeChat API | `WeChatAPIService` | `GET cgi-bin/token`, `POST ilink/api/cloud_register_device`, `POST ilink/api/mmiot/get_device_qrcode` | Tencent's service; only on user action. | Don't use WeChat transfer, or block WeChat's hosts in RethinkDNS. |
+| WeChat API | `WeChatAPIService` | `GET cgi-bin/token`, `POST ilink/api/cloud_register_device`, `POST ilink/api/mmiot/get_device_qrcode` | Tencent's service; only on user action. | Don't use WeChat transfer, or block WeChat's hosts in your blocker. |
 
 ### Book stores
 

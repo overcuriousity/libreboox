@@ -172,7 +172,11 @@ impl Env {
     }
 
     fn tablet_copy(&self) -> String {
-        read(&self.tablet.join("record"))
+        read(&self.tablet_copy_path())
+    }
+
+    fn tablet_copy_path(&self) -> PathBuf {
+        self.tablet.join("record")
     }
 }
 
@@ -193,8 +197,7 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
     v.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect()
 }
 
-/// What setup records on a stock tablet. libreboox serves no RethinkDNS APK, so its steps are left
-/// out of the list and record nothing.
+/// What setup records on a stock tablet: the two apps it disables, nothing else.
 const STOCK_ENTRIES: [(&str, &str); 2] = [("pkg:com.onyx.igetshop", "0"), ("pkg:com.onyx.appmarket", "0")];
 
 /// Runs a function of the script (sourced with `LIBREBOOX_SETUP_LIB=1`, so `main` does not run).
@@ -230,7 +233,7 @@ fn the_scripts_copies_of_the_contract_match_the_server() {
     // The Undo step list the script falls back to when libreboox cannot be reached.
     let o = call("undo_lines", &[]);
     assert!(o.status.success(), "{}", out(&o));
-    let ctx = steps::Ctx { public_url: "https://libreboox.example.org".into(), rethinkdns: true };
+    let ctx = steps::Ctx { public_url: "https://libreboox.example.org".into() };
     assert_eq!(String::from_utf8(o.stdout).unwrap(), steps::encode_lines(&steps::list(Mode::Undo, &ctx)));
 
     let o = call("printf '%s' \"$PATTERN\"; :", &[]);
@@ -315,7 +318,7 @@ async fn setup_runs_every_step_in_order_and_records_before_acting() {
     assert!(o.status.success(), "{text}");
 
     // Every step, in order, numbered.
-    let ctx = steps::Ctx { public_url: e.url.replace("http:", "https:"), rethinkdns: false };
+    let ctx = steps::Ctx { public_url: e.url.replace("http:", "https:") };
     let list = steps::list(Mode::Setup, &ctx);
     let n = list.steps.len();
     let mut pos = 0;
@@ -474,6 +477,51 @@ async fn undo_restores_both_copies_merged_in_the_contracts_order() {
     let calls = read(&e.tablet.join("calls"));
     assert_eq!(calls.lines().last().unwrap(), "finish", "{calls}");
     assert!(log.lines().last().unwrap().ends_with("svc power reboot"));
+}
+
+/// Keys an earlier version's RethinkDNS steps recorded on a stock tablet, and what those steps
+/// left on the tablet (file under the fake tablet, content).
+const OLD_RETHINK: [(&str, &str, &str, &str); 4] = [
+    ("rethinkdns-vpn", "appop:com.celzero.bravedns:ACTIVATE_VPN", "default", "op/com.celzero.bravedns/ACTIVATE_VPN"),
+    ("always-on-vpn", "setting:secure:always_on_vpn_app", "absent", "set/secure/always_on_vpn_app"),
+    ("always-on-vpn", "setting:secure:always_on_vpn_lockdown", "absent", "set/secure/always_on_vpn_lockdown"),
+    ("private-dns", "setting:global:private_dns_mode", "null", "set/global/private_dns_mode"),
+];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undo_restores_the_rethinkdns_keys_of_an_old_record_online_and_offline() {
+    for offline in [false, true] {
+        let e = env().await;
+        assert!(e.setup().await.status.success());
+        // What an earlier version's RethinkDNS steps added to both copies and changed on the tablet.
+        for (step, key, before, _) in OLD_RETHINK {
+            let change = record::Change { step, ok: None, before: vec![(key.into(), before.into())], companion: None };
+            e.store.apply_report(INSTALL, change).await.unwrap().unwrap();
+        }
+        write(&e.tablet_copy_path(), &record::canonical(&e.record().await.unwrap()));
+        write(&e.tablet.join("pkg/com.celzero.bravedns"), "1\n");
+        write(&e.tablet.join("op/com.celzero.bravedns/ACTIVATE_VPN"), "allow\n");
+        write(&e.tablet.join("set/secure/always_on_vpn_app"), "=com.celzero.bravedns\n");
+        write(&e.tablet.join("set/secure/always_on_vpn_lockdown"), "=0\n");
+        write(&e.tablet.join("set/global/private_dns_mode"), "=opportunistic\n");
+        e.replug();
+
+        let o =
+            if offline { e.run(&[&e.url, "undo"], &[]).await } else { e.run(&[&e.url, &e.code, "undo"], &[]).await };
+        let text = out(&o);
+        assert!(o.status.success(), "offline={offline}: {text}");
+        assert_eq!(e.state("pkg/com.onyx.igetshop"), "0");
+        assert_eq!(e.state("pkg/com.onyx.appmarket"), "0");
+        for (_, key, _, file) in OLD_RETHINK.iter().take(3) {
+            assert!(!e.tablet.join(file).exists(), "offline={offline}: {key}\n{}", e.log());
+        }
+        assert_eq!(e.state("set/global/private_dns_mode"), "NULL", "offline={offline}");
+        // RethinkDNS itself stays installed: setup never recorded its install, so Undo leaves it.
+        assert_eq!(e.state("pkg/com.celzero.bravedns"), "1");
+        let left = e.record().await.unwrap().entries.len();
+        assert_eq!(left, if offline { 6 } else { 0 }, "offline={offline}");
+        assert!(record::parse_tablet_copy(&e.tablet_copy(), INSTALL).unwrap().entries.len() == left);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

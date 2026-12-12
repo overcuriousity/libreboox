@@ -2,6 +2,7 @@
 //! sign-in and uses the everyday profile.
 
 mod account;
+mod blocklist;
 mod devices;
 mod integrations;
 mod requests;
@@ -104,6 +105,7 @@ pub fn routes() -> Router<AppState> {
         .merge(integrations::routes())
         .merge(tablet_apps::routes())
         .merge(setup::routes())
+        .merge(blocklist::routes())
         .merge(requests::routes())
         .merge(status::routes())
         .merge(account::routes())

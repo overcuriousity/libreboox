@@ -56,7 +56,6 @@ pm() {
         fi
         case ${f##*/} in
         libreboox-companion.apk) p=$COMPANION ;;
-        libreboox-rethinkdns.apk) p=com.celzero.bravedns ;;
         *) p=unknown.app ;;
         esac
         # A fresh install is frozen by the BOOX launcher (S0 §1); an update is not.

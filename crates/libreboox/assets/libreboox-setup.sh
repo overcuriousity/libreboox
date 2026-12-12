@@ -396,7 +396,7 @@ provider() {
 
 # Action `install`: download, check the SHA-256 libreboox names, push, install.
 install_app() {
-    case $1 in companion | rethinkdns) ;; *) fail_run "The step list names an unknown app." ;; esac
+    case $1 in companion) ;; *) fail_run "The step list names an unknown app." ;; esac
     apk=$T/$1.apk
     http GET "/api/v1/setup/apk/$1" "$apk" || fail_run "libreboox cannot be reached to download the APK."
     [ "$HTTP_CODE" = 200 ] || fail_run "libreboox did not hand out the APK: $(error_of "$apk")"

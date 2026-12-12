@@ -158,7 +158,7 @@ export function restorePlan(server, tablet) {
 // ---- running a list ------------------------------------------------------------------------------
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const APPS = ["companion", "rethinkdns"];
+const APPS = ["companion"];
 const METHOD = /^[a-z-]+$/;
 /** Errors that are bugs, never a tablet's or a cable's doing: they are not turned into a step failure. */
 const BUGS = [TypeError, ReferenceError, SyntaxError, RangeError];

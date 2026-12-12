@@ -95,7 +95,7 @@
 //! | 1 | `id` |
 //! | 2 | `title` |
 //! | 3 | action kind: `shell` `install` `provider` `reboot` `restore` `guard` |
-//! | 4 | action arg: shell → cmd; install → app (`companion`/`rethinkdns`); provider → method; reboot → `wait`/`nowait`; restore, guard → empty |
+//! | 4 | action arg: shell → cmd; install → app (`companion`, the only one); provider → method; reboot → `wait`/`nowait`; restore, guard → empty |
 //! | 5 | action arg2: install → cmd; reboot → cmd; else empty |
 //! | 6 | `doneIf` |
 //! | 7 | check cmd |
@@ -114,7 +114,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::tablet_apps::{AppKind, COMPANION_PACKAGE, RETHINKDNS_PACKAGE};
+use crate::tablet_apps::{AppKind, COMPANION_PACKAGE};
 
 /// The `lines` and JSON format version.
 pub const VERSION: u32 = 1;
@@ -289,8 +289,6 @@ mod app_kind {
 pub struct Ctx {
     /// libreboox's public origin, e.g. `https://libreboox.example.org`.
     pub public_url: String,
-    /// Whether a RethinkDNS APK is stored.
-    pub rethinkdns: bool,
 }
 
 // ---- device-shell building blocks -------------------------------------------------------------
@@ -306,34 +304,11 @@ pub(crate) fn pkg_probe(pkg: &str) -> String {
     format!("{}; case $v in [0-4]) echo $v;; *) echo absent;; esac", state(pkg))
 }
 
-/// Prints `absent` (no row), `null` (a row whose value is NULL) or `=<value>`.
-///
-/// The row reads `Row: 0 _id=370, name=private_dns_mode, value=NULL, is_preserved_in_restore=true`
-/// on the Go 10.3: the value is cut after `, value=` and before the first following `, <name>=`
-/// column (repeatedly, from the end). A value outside the grammar of `setup::record` prints
-/// `unknown`, which libreboox refuses. In theory a value that itself contains `, <word>=` would be
-/// cut there; accepted, the recorded settings (VPN app, lockdown, Private DNS mode) never have
-/// such values.
-pub fn setting_probe(table: &str, name: &str) -> String {
-    format!(
-        "o=$(content query --uri content://settings/{table}/{name}); case $o in *'No result found'*) echo absent;; \
-*', value='*) v=${{o#*, value=}}; while :; do w=${{v%, [a-z_]*=*}}; [ \"$w\" = \"$v\" ] && break; v=$w; done; \
-case $v in NULL) echo null;; *[!A-Za-z0-9._@+/:-]*) echo unknown;; *) echo =$v;; esac;; *) echo unknown;; esac"
-    )
-}
-
 /// One provider extra as the device shell must see it: `:` in the value escaped as `\:` for
 /// `content call`, then the whole `key:type:value` single-quoted (`'` as `'\''`).
 pub fn quote_extra(key: &str, ty: &str, value: &str) -> String {
     let raw = format!("{key}:{ty}:{}", value.replace(':', "\\:"));
     format!("'{}'", raw.replace('\'', "'\\''"))
-}
-
-/// Prints the app op's mode (`allow`, `ignore`, …) or `default`.
-pub(crate) fn appop_probe(pkg: &str, op: &str) -> String {
-    format!(
-        "o=$(appops get {pkg} {op}); case $o in *'{op}: '*) m=${{o##*'{op}: '}}; echo ${{m%%[;, ]*}};; *'No operations'*) echo default;; *) echo unknown;; esac"
-    )
 }
 
 /// Runs `pm enable --user 0` once BOOX's launcher has frozen a fresh install (it does so about 1 s
@@ -433,15 +408,15 @@ fn output_line_ok() -> Check {
 fn install(app: AppKind) -> Step {
     let (id, title, who) = match app {
         AppKind::Companion => ("install-companion", "Install libreboox Companion", "libreboox Companion"),
-        AppKind::Rethinkdns => ("install-rethinkdns", "Install RethinkDNS", "RethinkDNS"),
     };
     let mut s = step(id, title, Action::Install { app, cmd: install_cmd(app) }, output_contains("Success"));
     let incompatible = match app {
-        AppKind::Companion => "The tablet has libreboox Companion signed with a different key. Run Undo first, then use Return to stock in the companion, uninstall it, and set up again.".to_owned(),
-        AppKind::Rethinkdns => "The tablet has RethinkDNS signed with a different key. Uninstall RethinkDNS on the tablet, then set up again.".to_owned(),
+        AppKind::Companion => {
+            "The tablet has libreboox Companion signed with a different key. Run Undo first, then use Return to stock in the companion, uninstall it, and set up again."
+        }
     };
     s.hints = vec![
-        hint("INSTALL_FAILED_UPDATE_INCOMPATIBLE", &incompatible),
+        hint("INSTALL_FAILED_UPDATE_INCOMPATIBLE", incompatible),
         hint(
             "INSTALL_FAILED_VERSION_DOWNGRADE",
             &format!(
@@ -458,7 +433,6 @@ fn install(app: AppKind) -> Step {
 fn enable(app: AppKind) -> Step {
     let (id, title) = match app {
         AppKind::Companion => ("enable-companion", "Make sure BOOX has not frozen libreboox Companion"),
-        AppKind::Rethinkdns => ("enable-rethinkdns", "Make sure BOOX has not frozen RethinkDNS"),
     };
     let pkg = app.package();
     let mut s = step(id, title, shell(unfreeze(pkg)), line_ok(enabled_check(pkg)));
@@ -538,51 +512,6 @@ fn disable(pkg: &str, what: &str) -> Step {
     s
 }
 
-fn rethinkdns_vpn() -> Step {
-    let r = RETHINKDNS_PACKAGE;
-    let check = format!("appops get {r} ACTIVATE_VPN | grep -q 'ACTIVATE_VPN: allow' && echo {OK}");
-    let mut s = step(
-        "rethinkdns-vpn",
-        "Allow RethinkDNS to run a VPN",
-        shell(format!("appops set {r} ACTIVATE_VPN allow")),
-        line_ok(check),
-    );
-    s.record = vec![Record { key: format!("appop:{r}:ACTIVATE_VPN"), probe: appop_probe(r, "ACTIVATE_VPN") }];
-    s
-}
-
-fn always_on_vpn() -> Step {
-    let r = RETHINKDNS_PACKAGE;
-    let cmd = format!("settings put secure always_on_vpn_app {r}; settings put secure always_on_vpn_lockdown 0");
-    let check = format!(
-        "case x$(settings get secure always_on_vpn_app):$(settings get secure always_on_vpn_lockdown) in x{r}:0) echo {OK};; esac"
-    );
-    let mut s = step("always-on-vpn", "Make RethinkDNS the always-on VPN, lockdown off", shell(cmd), line_ok(check));
-    s.record = vec![
-        Record { key: "setting:secure:always_on_vpn_app".into(), probe: setting_probe("secure", "always_on_vpn_app") },
-        Record {
-            key: "setting:secure:always_on_vpn_lockdown".into(),
-            probe: setting_probe("secure", "always_on_vpn_lockdown"),
-        },
-    ];
-    s
-}
-
-fn private_dns() -> Step {
-    let check = format!("case x$(settings get global private_dns_mode) in xopportunistic) echo {OK};; esac");
-    let mut s = step(
-        "private-dns",
-        "Set Private DNS to Automatic",
-        shell("settings put global private_dns_mode opportunistic"),
-        line_ok(check),
-    );
-    s.record = vec![Record {
-        key: "setting:global:private_dns_mode".into(),
-        probe: setting_probe("global", "private_dns_mode"),
-    }];
-    s
-}
-
 fn save_record() -> Step {
     let extras = vec![Extra { key: "record".into(), ty: "s".into(), value: RECORD.into() }];
     let mut s = step(
@@ -620,8 +549,10 @@ fn record_guard() -> Step {
 }
 
 /// The steps of `mode` (spec §6.3). Setup: 1 check, 2 install and unfreeze, whoami, the record
-/// guard, 3 grant, 4 provision, 5 disable, 6 RethinkDNS (only with its APK), the tablet's record
-/// copy, 7 finish and restart. Update: 1, 2, whoami, guard, 3, 7. Undo: whoami, restore from the
+/// guard, 3 grant, 4 provision, 5 disable, the tablet's record copy, 7 finish and restart. Step 6
+/// (a VPN/DNS app with its app op and settings) was dropped on 2026-12-12: setup installs no app
+/// but the companion and changes no network setting; Undo still restores the `setting:` and
+/// `appop:` keys earlier versions recorded (`setup::record`). Update: 1, 2, whoami, guard, 3, 7. Undo: whoami, restore from the
 /// record, its copy, 7.
 /// `finish` is always the last provider call: any other provider call cancels it (U3).
 pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
@@ -638,15 +569,6 @@ pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
                 provision(&ctx.public_url),
             ]);
             steps.extend(DISABLE.iter().map(|(p, w)| disable(p, w)));
-            if ctx.rethinkdns {
-                steps.extend([
-                    install(AppKind::Rethinkdns),
-                    enable(AppKind::Rethinkdns),
-                    rethinkdns_vpn(),
-                    always_on_vpn(),
-                    private_dns(),
-                ]);
-            }
             steps.extend([save_record(), finish(), reboot(true)]);
         }
         Mode::Update => steps.extend([
@@ -664,9 +586,9 @@ pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
     StepList { version: VERSION, mode, steps }
 }
 
-/// Every step of every mode, RethinkDNS included: what a report may name.
+/// Every step of every mode: what a report may name.
 pub fn all_steps(public_url: &str) -> Vec<Step> {
-    let ctx = Ctx { public_url: public_url.into(), rethinkdns: true };
+    let ctx = Ctx { public_url: public_url.into() };
     let mut out: Vec<Step> = Vec::new();
     for m in Mode::ALL {
         for s in list(m, &ctx).steps {

@@ -8,6 +8,7 @@ Note sync runs through Couchbase Sync Gateway 3.2.2 Community, next to libreboox
 
 - Deploy: [docs/guide.md](docs/guide.md)
 - What the tablet calls, what libreboox replaces and what it cannot: [docs/endpoints.md](docs/endpoints.md)
+- Hosts to block in your firewall or DNS blocker: [docs/blocklist/](docs/blocklist/) (also served by libreboox at `/blocklist.txt`), see the guide's "Blocking BOOX hosts"
 - Offline install, update, rollback: [AIRGAP.md](AIRGAP.md)
 - Security reports: [SECURITY.md](SECURITY.md)
 

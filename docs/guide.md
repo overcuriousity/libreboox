@@ -16,7 +16,7 @@ Which BOOX endpoints libreboox answers, blocks or leaves to BOOX: [endpoints.md]
 
 Open only 443 in the firewall. Port 80 is needed only if your certificate is issued over http (ACME http-01); otherwise keep it closed too.
 
-No DNS service runs here: no port 53, no port 853, no resolver in libreboox. Blocking BOOX's own hosts is done on the tablet (RethinkDNS), as the companion's guide describes. The server needs only an ordinary DNS name (an A/AAAA record) for its host name.
+No DNS service runs here: no port 53, no port 853, no resolver in libreboox. Blocking BOOX's own hosts is up to you, with the firewall or DNS blocker of your choice (section 10); libreboox only publishes the list. The server needs only an ordinary DNS name (an A/AAAA record) for its host name.
 
 The tablet reaches Sync Gateway only through libreboox's `/replicate`. nginx never proxies 4984 or 4985.
 
@@ -258,7 +258,7 @@ sh libreboox-setup.sh https://libreboox.example.org undo
 
 The script then does not contact libreboox at all and restores from the tablet's copy only (it says so); libreboox still lists the setup until you run Undo again with a code. With a setup code it also asks libreboox, and carries on from the tablet's copy if libreboox cannot be reached: `LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org undo`. Where the two copies differ, the tablet's copy wins and the script says so. The companion stays installed. The tablet restarts afterwards.
 
-**Return to stock** stays in the companion (Return restores the BOOX settings); do it before a firmware update (section 10).
+**Return to stock** stays in the companion (Return restores the BOOX settings); do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
 
 **If the tablet does not connect:**
 
@@ -282,11 +282,34 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 The manual way, typing libreboox's address and an enrollment code into the companion, still works as a fallback: **New enrollment code** on the Devices page shows a single-use code valid for 10 minutes; `libreboox enroll-code` prints one too (run it like `owner-password` above). Re-enrolling after a wipe adds a new device row; revoke the old one on the Devices page.
 
-## 10. Firmware updates
+## 10. Blocking BOOX hosts
+
+**Why.** Once the companion is connected, the BOOX apps reach libreboox through the cluster entry, not BOOX's servers. Some hosts are built into the apps instead (server discovery, Onyx's static files, test servers) and some engines call third parties directly (ByteDance speech, Baidu speech, OCR and translation). Blocking them makes sure nothing leaves the tablet for BOOX or those engines, also if an app ignores the cluster entry. libreboox sets up nothing for this on the tablet and changes no network setting: you block the hosts with the firewall or DNS blocker of your choice, on the tablet or for your whole network.
+
+**What.** libreboox publishes the list in two formats, the same for every libreboox:
+
+- `https://<your libreboox>/blocklist.txt`: one host per line (for DNS blockers and firewalls that take a domain list).
+- `https://<your libreboox>/blocklist-hosts.txt`: hosts-file format, `0.0.0.0 <host>` per line.
+
+Both are linked on **Set up tablet** and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. Each file's header names two IP addresses of Onyx test servers, which only a firewall rule can block, and the NTP and connectivity-check hosts that are deliberately not listed yet (below).
+
+**How, with any firewall or DNS blocker:**
+
+1. Add the list as a block list or subscription. If the app only imports files, download `blocklist.txt` (or `blocklist-hosts.txt` if it wants a hosts file) and import it.
+2. Block exactly these host names. Do not widen them to whole domains such as `aliyuncs.com`: other services share those.
+3. Never block your libreboox host, and do not add the NTP and connectivity-check hosts (`ntp1.boox.com`, `ntp2.boox.com`, `en-ntp.boox.com`, `eu-ntp.boox.com`) yet: Android uses them for the clock and to see whether a network has internet. A wrong clock breaks https and libreboox's signed note uploads (more than 15 minutes off), and a failed connectivity check marks every network as without internet. They become safe to block once the companion points those settings elsewhere (planned, phase 2).
+4. If the blocker can, block the two IP addresses from the header with a firewall rule.
+5. Check: open **Requests** in libreboox after a sync. Calls that should reach libreboox still do; a blocked host shows up in your blocker's log, not in libreboox.
+
+If the blocker runs on the tablet in Android's VPN slot, choose "always-on VPN" without "block connections without VPN" unless you accept losing all traffic while it is not running. That is a trade-off for you to decide; libreboox does not set it.
+
+**Before going back to stock.** Stock BOOX needs these hosts. Switch the blocking off for the tablet before **Return** in the companion or a firmware update on stock (section 11), and on again after setting up.
+
+## 11. Firmware updates
 
 libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Return** (the stock BOOX settings come back), update the firmware, then set the tablet up again from section 9 (or reconnect with a new enrollment code). The companion's guide has the steps.
 
-## 11. Backup and restore
+## 12. Backup and restore
 
 libreboox's data (`/var/lib/libreboox`: SQLite database and note blobs) and Sync Gateway's data (`/var/lib/sync-gateway/rosmar`) belong together: copy both, with both services stopped. Both units use a dynamic user, so the real directories are under `/var/lib/private/`.
 

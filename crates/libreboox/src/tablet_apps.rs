@@ -7,7 +7,6 @@
 use std::path::Path;
 
 pub const COMPANION_PACKAGE: &str = "dev.overcuriousity.libreboox.companion";
-pub const RETHINKDNS_PACKAGE: &str = "com.celzero.bravedns";
 
 /// The folder in the data directory that held uploaded APKs.
 pub const DIR: &str = "apks";
@@ -15,17 +14,15 @@ pub const DIR: &str = "apks";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AppKind {
     Companion,
-    Rethinkdns,
 }
 
 impl AppKind {
-    pub const ALL: [Self; 2] = [Self::Companion, Self::Rethinkdns];
+    pub const ALL: [Self; 1] = [Self::Companion];
 
     /// The `tablet_app.kind` value and the URL segment.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Companion => "companion",
-            Self::Rethinkdns => "rethinkdns",
         }
     }
 
@@ -37,14 +34,12 @@ impl AppKind {
     pub fn package(self) -> &'static str {
         match self {
             Self::Companion => COMPANION_PACKAGE,
-            Self::Rethinkdns => RETHINKDNS_PACKAGE,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Companion => "Companion",
-            Self::Rethinkdns => "RethinkDNS",
         }
     }
 }

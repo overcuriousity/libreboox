@@ -29,6 +29,8 @@
     {%- endfor %}
   </ul>
   <p class="oc-secondary">Each previous value is recorded first, so Undo can restore it.</p>
+  <h2 class="oc-text-section">Blocking BOOX hosts</h2>
+  <p>Setup changes no network setting. Block these hosts in your firewall or DNS blocker, on the tablet or your network: <a href="{{ blocklist }}">block list</a> (one host per line) or <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this libreboox's own host, and switch the blocking off before you return the tablet to stock.</p>
   {%- endif %}
   <form class="oc-row" hx-post="/setup/session" hx-target="#setup-session" hx-swap="innerHTML">
     <input type="hidden" name="mode" value="{{ mode }}">

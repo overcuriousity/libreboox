@@ -147,7 +147,7 @@ async fn step_list(State(st): State<AppState>, _a: SetupAuth, Query(q): Query<Fo
     {
         return fail(StatusCode::CONFLICT, &problem);
     }
-    let list = steps::list(mode, &steps::Ctx { public_url: origin(&st), rethinkdns: false });
+    let list = steps::list(mode, &steps::Ctx { public_url: origin(&st) });
     match enc {
         Encoding::Json => Json(list).into_response(),
         Encoding::Lines => lines(steps::encode_lines(&list)),
@@ -354,6 +354,8 @@ struct SetupPage {
     companion_version: Option<String>,
     disable: Vec<(&'static str, &'static str)>,
     start: &'static str,
+    blocklist: &'static str,
+    blocklist_hosts: &'static str,
 }
 
 #[derive(Template)]
@@ -407,6 +409,8 @@ async fn page(State(st): State<AppState>, ctx: Ctx, Query(q): Query<ModeForm>) -
             Mode::Update => "Update the companion",
             Mode::Undo => "Undo setup",
         },
+        blocklist: super::blocklist::LIST,
+        blocklist_hosts: super::blocklist::HOSTS,
     };
     Ok(everyday(&ctx, "/devices", "Set up tablet", Html::render(&view)).into_response())
 }

@@ -24,7 +24,6 @@ import { COMPANION, Server, Tablet } from "./fake-tablet.mjs";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
 const SETUP = fixture("steps-setup.json");
-const PLAIN = fixture("steps-setup-plain.json");
 const UPDATE = fixture("steps-update.json");
 const UNDO = fixture("steps-undo.json");
 const ALL_STEPS = [...SETUP.steps, ...UNDO.steps];
@@ -60,6 +59,9 @@ const tabletRecord = (tablet) => JSON.parse(tablet.record);
 const STOCK = {
   "pkg:com.onyx.igetshop": "0",
   "pkg:com.onyx.appmarket": "0",
+};
+/** What an earlier version's RethinkDNS steps recorded on a stock tablet (still undone today). */
+const OLD_RETHINK = {
   "appop:com.celzero.bravedns:ACTIVATE_VPN": "default",
   "setting:secure:always_on_vpn_app": "absent",
   "setting:secure:always_on_vpn_lockdown": "absent",
@@ -214,12 +216,6 @@ test("setup runs every step in order, records before acting, finishes last and w
   assert.deepEqual(reportsOf(w.server), expected);
   assert.equal(w.server.reports[0].installationId, undefined, "the id is not known before whoami");
   assert.ok(w.server.reports.slice(SETUP_IDS.indexOf("whoami")).every((r) => r.installationId === ID));
-  const probe = w.server.reports.find((r) => r.step === "always-on-vpn" && !("ok" in r));
-  assert.deepEqual(probe.before, {
-    "setting:secure:always_on_vpn_app": "absent",
-    "setting:secure:always_on_vpn_lockdown": "absent",
-  });
-
   // Record before act: after each before report, record-put, then the step's action.
   const log = w.tablet.log;
   for (const s of SETUP.steps.filter((x) => x.record.length)) {
@@ -238,15 +234,10 @@ test("setup runs every step in order, records before acting, finishes last and w
   assert.equal(log.at(-1), "svc power reboot");
   assert.equal(w.tablet.finishArmed, true);
   assert.equal(w.tablet.pkg(COMPANION), "1");
-  assert.equal(w.tablet.setting("global", "private_dns_mode"), "opportunistic");
-});
-
-test("setup without RethinkDNS leaves its steps out", async () => {
-  const w = world();
-  const { result } = await run(w, PLAIN);
-  assert.equal(result.ok, true);
-  assert.ok(!w.tablet.log.some((c) => c.includes("bravedns")));
-  assert.deepEqual(Object.keys(before(record(w.server))), ["pkg:com.onyx.igetshop", "pkg:com.onyx.appmarket"]);
+  // No VPN, DNS or other app: the owner blocks BOOX hosts with a firewall or DNS blocker of their choice.
+  assert.deepEqual(stockState(w.tablet), { ...STOCK_STATE, igetshop: "3", appmarket: "3" });
+  assert.ok(!log.some((c) => /bravedns|vpn|private_dns/.test(c)), log.join("\n"));
+  assert.ok(!SETUP.steps.some((s) => s.action.kind === "install" && s.action.app !== "companion"));
 });
 
 test("CRLF output from the tablet works the same", async () => {
@@ -448,6 +439,38 @@ test("undo restores every recorded value in record order and clears both copies"
   assert.deepEqual(w.server.reports[1].failed, []);
   assert.deepEqual(tabletRecord(w.tablet).entries, [], "save-record put the cleared record on the tablet");
   assert.equal(result.signedIn, null);
+});
+
+/** An earlier version's setup: today's record plus its RethinkDNS keys in both copies, and the
+ * tablet as those steps left it. */
+async function setUpOld(w) {
+  await setUp(w);
+  const r = w.server.records.get(ID);
+  for (const [key, b] of Object.entries(OLD_RETHINK)) r.entries.push({ key, before: b });
+  w.tablet.record = w.server.canonical(r);
+  w.tablet.pkgs.set("com.celzero.bravedns", "1");
+  w.tablet.appops.set("com.celzero.bravedns:ACTIVATE_VPN", "allow");
+  w.tablet.settings.set("secure:always_on_vpn_app", "com.celzero.bravedns");
+  w.tablet.settings.set("secure:always_on_vpn_lockdown", "0");
+  w.tablet.settings.set("global:private_dns_mode", "opportunistic");
+}
+
+test("undo restores the RethinkDNS keys an old record holds, online and offline", async () => {
+  for (const down of [false, true]) {
+    const w = world();
+    await setUpOld(w);
+    w.server.down = down;
+    const { result } = await run(w, UNDO, { again: "Undo" });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.serverUpdated, !down);
+    assert.deepEqual(stockState(w.tablet), STOCK_STATE, `down=${down}`);
+    const all = { ...STOCK, ...OLD_RETHINK };
+    const undos = w.tablet.log.filter((c) => !c.startsWith("content call") && c !== "svc power reboot");
+    // Online: libreboox's record order; offline: the tablet's copy alone, sorted by key.
+    const keys = down ? Object.keys(all).sort() : Object.keys(all);
+    assert.deepEqual(undos, keys.map((k) => undoFor(k, all[k])), `down=${down}`);
+    assert.equal(w.tablet.pkg("com.celzero.bravedns"), "1", "the app itself was never recorded: it stays");
+  }
 });
 
 test("undo with libreboox unreachable restores from the tablet's copy and says libreboox was not updated", async () => {
@@ -698,7 +721,7 @@ test("record-put after a before report puts that answer's record; a null record 
     if (b.before) seen.push(text.slice('{"record":'.length, -1));
     return text;
   };
-  const { result } = await run(w, PLAIN);
+  const { result } = await run(w, SETUP);
   assert.equal(result.ok, true);
   const puts = w.tablet.log.filter((c) => c.includes("--method record-put"));
   assert.equal(puts.length, 3, "two before reports and save-record");
@@ -753,10 +776,12 @@ test("a provider method or app outside the known sets stops the run before the t
   for (const change of [
     (s) => (s.id === "whoami" ? { ...s, action: { ...s.action, method: "whoami;reboot" } } : s),
     (s) => (s.id === "install-companion" ? { ...s, action: { ...s.action, app: "../evil" } } : s),
+    // No app but the companion is installed any more.
+    (s) => (s.id === "install-companion" ? { ...s, action: { ...s.action, app: "rethinkdns" } } : s),
   ]) {
     const w = world();
     const { result } = await run(w, { ...SETUP, steps: SETUP.steps.map(change) });
     assert.equal(result.ok, false);
-    assert.ok(!w.tablet.log.some((c) => c.includes(";reboot") || c.includes("evil")));
+    assert.ok(!w.tablet.log.some((c) => c.includes(";reboot") || c.includes("evil") || c.includes("rethinkdns")));
   }
 });

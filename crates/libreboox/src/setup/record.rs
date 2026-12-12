@@ -38,6 +38,13 @@
 //! | `setting:<T>:<N>` | `absent` (no row), `null` (a row whose value is NULL), `=<V>` |
 //! | `appop:<P>:<OP>` | `allow` `ignore` `deny` `default` `foreground` `errored` |
 //!
+//! Today's Setup records `pkg:` keys only. `setting:` and `appop:` keys are in records earlier
+//! versions wrote (their VPN/DNS app step, dropped on 2026-12-12, recorded
+//! `appop:com.celzero.bravedns:ACTIVATE_VPN`, `setting:secure:always_on_vpn_app`,
+//! `setting:secure:always_on_vpn_lockdown` and `setting:global:private_dns_mode`). They stay in the
+//! grammar, the pattern and the undo templates, and both runners keep every template, so Undo
+//! (offline too, from the tablet's copy alone) restores an old record in full.
+//!
 //! # Undo templates (the contract for both runners; `undo_for` builds the same strings)
 //!
 //! Run in the device shell; the entry is restored when a stdout line is `LBX_OK`.
@@ -461,5 +468,39 @@ mod tests {
             let u = undo_for(k, b).unwrap();
             assert!(!u.contains('"') && !u.contains('\\'), "{u}");
         }
+    }
+
+    /// A record an earlier version wrote, with its VPN/DNS app step's keys: still accepted as the
+    /// tablet's copy and undone key by key.
+    #[test]
+    fn an_old_record_with_vpn_and_dns_keys_is_restored_in_full() {
+        let id = "3f2b8c1e-0d4a-4b6e-9a57-1c2d3e4f5a6b";
+        let old = format!(
+            r#"{{"version":1,"installationId":"{id}","companion":"0.1.0 (1)","createdAt":1800000000,"updatedAt":1800000100,"entries":[{{"key":"pkg:com.onyx.igetshop","before":"0"}},{{"key":"pkg:com.onyx.appmarket","before":"1"}},{{"key":"appop:com.celzero.bravedns:ACTIVATE_VPN","before":"default"}},{{"key":"setting:secure:always_on_vpn_app","before":"absent"}},{{"key":"setting:secure:always_on_vpn_lockdown","before":"=0"}},{{"key":"setting:global:private_dns_mode","before":"null"}}],"steps":[{{"id":"rethinkdns-vpn","ok":true,"at":1800000050}},{{"id":"always-on-vpn","ok":true,"at":1800000060}}]}}"#
+        );
+        let r = parse_tablet_copy(&old, id).unwrap();
+        // As libreboox's copy (record order) and offline as the tablet's alone (sorted by key).
+        assert_eq!(restore_plan(Some(&r), None).unwrap(), r.entries);
+        let plan = restore_plan(None, Some(&r)).unwrap();
+        assert_eq!(plan.len(), 6);
+        let cmds: Vec<String> = r.entries.iter().map(|e| undo_for(&e.key, &e.before).unwrap()).collect();
+        assert_eq!(
+            cmds[2],
+            "appops set com.celzero.bravedns ACTIVATE_VPN default; o=$(appops get com.celzero.bravedns ACTIVATE_VPN); case $o in *'ACTIVATE_VPN: default'*|*'No operations'*) echo LBX_OK;; esac"
+        );
+        assert_eq!(
+            cmds[3],
+            "settings delete secure always_on_vpn_app >/dev/null; case $(settings get secure always_on_vpn_app) in null) echo LBX_OK;; esac"
+        );
+        assert_eq!(
+            cmds[4],
+            "settings put secure always_on_vpn_lockdown 0 >/dev/null; case x$(settings get secure always_on_vpn_lockdown) in x0) echo LBX_OK;; esac"
+        );
+        assert_eq!(
+            cmds[5],
+            "settings put global private_dns_mode null >/dev/null; case $(settings get global private_dns_mode) in null) echo LBX_OK;; esac"
+        );
+        assert_eq!((r.disabled(), r.settings()), (2, 4));
+        assert!(plan.iter().all(|e| valid_key(&e.key)));
     }
 }

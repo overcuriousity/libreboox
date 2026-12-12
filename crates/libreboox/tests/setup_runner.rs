@@ -43,15 +43,15 @@ fn fixture(name: &str, text: &str) {
 
 #[test]
 fn js_fixtures_are_the_served_step_lists() {
-    for (name, mode, rethinkdns) in [
-        ("steps-setup.json", Mode::Setup, true),
-        ("steps-setup-plain.json", Mode::Setup, false),
-        ("steps-update.json", Mode::Update, true),
-        ("steps-undo.json", Mode::Undo, true),
-    ] {
-        let list = steps::list(mode, &Ctx { public_url: FIXTURE_ORIGIN.into(), rethinkdns });
+    for (name, mode) in
+        [("steps-setup.json", Mode::Setup), ("steps-update.json", Mode::Update), ("steps-undo.json", Mode::Undo)]
+    {
+        let list = steps::list(mode, &Ctx { public_url: FIXTURE_ORIGIN.into() });
         fixture(name, &(serde_json::to_string_pretty(&list).unwrap() + "\n"));
     }
+    // Earlier versions also had `steps-setup-plain.json` (Setup without RethinkDNS); there is one
+    // Setup list now.
+    assert!(!crate_dir().join("tests/js/fixtures/steps-setup-plain.json").exists());
 }
 
 /// Entries the JS runner must turn into exactly the server's undo command, or refuse (`null`).

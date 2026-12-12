@@ -5,7 +5,6 @@
 import { providerCommand, undoFor } from "../../assets/setup-runner.mjs";
 
 export const COMPANION = "dev.overcuriousity.libreboox.companion";
-export const RETHINK = "com.celzero.bravedns";
 const AUTHORITY = `${COMPANION}.provision`;
 const CALL = `content call --uri content://${AUTHORITY} --method `;
 
@@ -40,9 +39,10 @@ export class Tablet {
       ["com.onyx.igetshop", "0"],
       ["com.onyx.appmarket", "0"],
     ]);
-    // absent: undefined (no row); null: a row whose value is NULL.
+    // absent: undefined (no row); null: a row whose value is NULL. Setup changes none of these; an
+    // earlier version's RethinkDNS steps did, and Undo still restores them from an old record.
     this.settings = new Map([["global:private_dns_mode", null]]);
-    this.appops = new Map([[`${RETHINK}:ACTIVATE_VPN`, "default"]]);
+    this.appops = new Map([["com.celzero.bravedns:ACTIVATE_VPN", "default"]]);
     this.granted = false;
     this.journal = "restored";
     this.status = "idle";
@@ -119,8 +119,8 @@ export class Tablet {
     let m;
     if (cmd.startsWith(CALL)) return this.provider(cmd.slice(CALL.length));
     if (cmd.includes("getprop ro.build.version.sdk")) return "LBX_INFO Android 15, Go103_2, firmware 4.3.1\nLBX_OK\n";
-    if ((m = /^pm install -r --user 0 \/data\/local\/tmp\/libreboox-(\w+)\.apk; rm -f \/data\/local\/tmp\/libreboox-\1\.apk$/.exec(cmd))) {
-      const p = m[1] === "companion" ? COMPANION : RETHINK;
+    if (cmd === "pm install -r --user 0 /data/local/tmp/libreboox-companion.apk; rm -f /data/local/tmp/libreboox-companion.apk") {
+      const p = COMPANION;
       if (!this.pkgs.has(p)) this.pkgs.set(p, "3"); // BOOX freezes a fresh install
       return "Performing Streamed Install\nSuccess\n";
     }
@@ -151,31 +151,11 @@ export class Tablet {
     }
     if ((m = /^v=\$\(dumpsys package ([\w.]+) .*case \$v in 0\|1\) ;; \*\) echo LBX_OK;; esac$/.exec(cmd)))
       return ["0", "1"].includes(this.pkg(m[1])) ? "" : "LBX_OK\n";
-    if ((m = /^o=\$\(appops get ([\w.]+) (\w+)\); case \$o in /.exec(cmd))) return `${this.appops.get(`${m[1]}:${m[2]}`) ?? "default"}\n`;
     if ((m = /^appops set ([\w.]+) (\w+) (\w+)(; o=.*)?$/.exec(cmd))) {
       const key = `${m[1]}:${m[2]}`;
       if (!(m[4] && this.undoFails.has(`appop:${key}`))) this.appops.set(key, m[3]);
       return m[4] && this.appops.get(key) === m[3] ? "LBX_OK\n" : "";
     }
-    if (cmd === `appops get ${RETHINK} ACTIVATE_VPN | grep -q 'ACTIVATE_VPN: allow' && echo LBX_OK`)
-      return this.appops.get(`${RETHINK}:ACTIVATE_VPN`) === "allow" ? "LBX_OK\n" : "";
-    if ((m = /^o=\$\(content query --uri content:\/\/settings\/(\w+)\/(\w+)\); /.exec(cmd))) {
-      const v = this.setting(m[1], m[2]);
-      return v === undefined ? "absent\n" : v === null ? "null\n" : `=${v}\n`;
-    }
-    if (cmd === `settings put secure always_on_vpn_app ${RETHINK}; settings put secure always_on_vpn_lockdown 0`) {
-      this.settings.set("secure:always_on_vpn_app", RETHINK);
-      this.settings.set("secure:always_on_vpn_lockdown", "0");
-      return "";
-    }
-    if (cmd === "settings put global private_dns_mode opportunistic") {
-      this.settings.set("global:private_dns_mode", "opportunistic");
-      return "";
-    }
-    if (cmd.startsWith("case x$(settings get secure always_on_vpn_app):"))
-      return `${this.get("secure", "always_on_vpn_app")}:${this.get("secure", "always_on_vpn_lockdown")}` === `${RETHINK}:0` ? "LBX_OK\n" : "";
-    if (cmd.startsWith("case x$(settings get global private_dns_mode) in xopportunistic)"))
-      return this.get("global", "private_dns_mode") === "opportunistic" ? "LBX_OK\n" : "";
     if ((m = /^settings (delete|put) (\w+) (\w+)(?: (\S+))? >\/dev\/null; case (x?)\$\(settings get \2 \3\) in x?(\S*)\) echo LBX_OK;; esac$/.exec(cmd))) {
       const [, op, t, n, val, , expect] = m;
       if (!this.undoFails.has(`setting:${t}:${n}`)) {

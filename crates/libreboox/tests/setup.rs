@@ -194,8 +194,23 @@ async fn steps_per_mode_match_the_spec() {
     want.extend(DISABLE);
     want.extend(["save-record", "finish", "reboot"]);
     assert_eq!(ids(&setup), want);
-    // Nothing but the companion is installed: libreboox serves no other APK.
-    assert!(ids(&setup).iter().all(|id| !RETHINK.contains(&id.as_str())));
+    // Nothing but the companion is installed, and no step sets up a VPN or DNS app (owner decision
+    // 2026-12-12: the owner blocks BOOX hosts with a firewall or DNS blocker of their choice).
+    let every = steps::all_steps(ORIGIN);
+    assert!(
+        every.iter().all(|s| !RETHINK.contains(&s.id.as_str())),
+        "{:?}",
+        every.iter().map(|s| &s.id).collect::<Vec<_>>()
+    );
+    for s in &every {
+        assert!(!s.title.to_ascii_lowercase().contains("rethink"), "{}", s.id);
+        for cmd in steps::commands(s) {
+            for word in ["bravedns", "vpn", "private_dns"] {
+                assert!(!cmd.contains(word), "{}: {cmd}", s.id);
+            }
+        }
+        assert!(!matches!(s.action, Action::Install { app, .. } if app != AppKind::Companion), "{}", s.id);
+    }
 
     let update = h.steps("update", Auth::Cookie).await;
     assert_eq!(
@@ -303,7 +318,7 @@ async fn lines_and_json_decode_to_the_same_steps() {
 
 #[test]
 fn lines_escape_tabs_newlines_and_backslashes() {
-    let l = steps::list(Mode::Setup, &steps::Ctx { public_url: "https://x.test".into(), rethinkdns: true });
+    let l = steps::list(Mode::Setup, &steps::Ctx { public_url: "https://x.test".into() });
     let mut odd = l.clone();
     odd.steps[0].title = "a\tb\nc\\d\\t".into();
     let enc = steps::encode_lines(&odd);
@@ -518,30 +533,24 @@ async fn reports_record_before_values_once() {
     // Entries are {key, before} only: no command travels from the tablet's copy to a runner.
     assert_eq!(entry, json!({"key": key, "before": "0"}));
 
-    // Settings: absent, NULL and a value are told apart and restored differently.
-    let (s, v) = h
-        .report(
-            &code,
-            json!({"installationId": INSTALL, "step": "always-on-vpn", "before": {
-                "setting:secure:always_on_vpn_app": "absent", "setting:secure:always_on_vpn_lockdown": "=1"}}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (_, v) = h
-        .report(&code, json!({"installationId": INSTALL, "step": "private-dns", "before": {"setting:global:private_dns_mode": "null"}}))
-        .await;
-    let undo = |k: &str| record::undo_for(k, &before_of(&v["record"], k).unwrap()).unwrap();
-    assert!(undo("setting:secure:always_on_vpn_app").starts_with("settings delete secure always_on_vpn_app"));
-    assert!(undo("setting:secure:always_on_vpn_lockdown").starts_with("settings put secure always_on_vpn_lockdown 1"));
-    assert!(undo("setting:global:private_dns_mode").starts_with("settings put global private_dns_mode null"));
-
+    // The RethinkDNS steps of earlier versions are gone: a report naming one is refused.
+    for (step, before) in [
+        ("always-on-vpn", json!({"setting:secure:always_on_vpn_app": "absent"})),
+        ("private-dns", json!({"setting:global:private_dns_mode": "null"})),
+        ("rethinkdns-vpn", json!({"appop:com.celzero.bravedns:ACTIVATE_VPN": "default"})),
+        ("install-rethinkdns", json!({})),
+    ] {
+        let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "before": before})).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{step}: {v}");
+    }
+    let (_, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
     // GET record answers the same record, as JSON and as lines.
     let (s, rec) = h.json(Method::GET, &format!("/api/v1/setup/record/{INSTALL}"), Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(rec, v["record"]);
     let res = h.get(&format!("/api/v1/setup/record/{INSTALL}?format=lines"), Auth::Cookie).await;
     let lines = text(res).await;
-    assert!(lines.starts_with(&format!("libreboox-record\t1\t{INSTALL}\t4\n")), "{lines}");
+    assert!(lines.starts_with(&format!("libreboox-record\t1\t{INSTALL}\t1\n")), "{lines}");
     assert!(lines.contains("\npkg:com.onyx.igetshop\t0\n"), "{lines}");
     let (s, _) =
         h.json(Method::GET, "/api/v1/setup/record/7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c", Auth::Code(&code), None).await;
@@ -558,8 +567,8 @@ async fn reports_are_validated() {
         json!({"installationId": INSTALL, "step": "nope", "ok": true}),
         json!({"installationId": INSTALL, "step": "grant", "before": {"pkg:com.onyx.igetshop": "0"}}),
         json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "?"}}),
-        json!({"installationId": INSTALL, "step": "private-dns", "before": {"setting:global:private_dns_mode": "=a\"b"}}),
-        json!({"installationId": INSTALL, "step": "private-dns", "before": {"setting:global:private_dns_mode": "opportunistic"}}),
+        json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "0\"b"}}),
+        json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"setting:global:private_dns_mode": "null"}}),
         json!({"installationId": "serial-123", "step": "grant", "ok": true}),
         json!({"step": "grant", "before": {"pkg:com.onyx.igetshop": "0"}}),
         json!({"installationId": INSTALL, "step": "grant", "ok": true, "serial": "x"}),
@@ -678,38 +687,6 @@ async fn signed_in_turns_true_after_a_sign_in_since_finish() {
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.0, StatusCode::UNAUTHORIZED);
 }
 
-/// Runs `script` in the local POSIX shell with `content` answering `answer`.
-fn sh_with_content(answer: &str, script: &str) -> String {
-    let full = format!("content() {{ printf '%s\\n' '{answer}'; }}; {script}");
-    let out = std::process::Command::new("sh").arg("-c").arg(full).output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).unwrap().trim_end().to_owned()
-}
-
-#[test]
-fn setting_probe_reads_this_firmwares_content_query_rows() {
-    let probe = steps::setting_probe("global", "private_dns_mode");
-    let cases = [
-        ("Row: 0 _id=370, name=private_dns_mode, value=NULL, is_preserved_in_restore=true", "null"),
-        ("Row: 0 _id=370, name=private_dns_mode, value=opportunistic, is_preserved_in_restore=true", "=opportunistic"),
-        (
-            "Row: 0 _id=12, name=private_dns_specifier, value=dns.example:853, is_preserved_in_restore=true",
-            "=dns.example:853",
-        ),
-        ("Row: 0 _id=12, name=private_dns_mode, value=hostname", "=hostname"),
-        ("Row: 0 _id=12, name=private_dns_mode, value=NULL", "null"),
-        ("Row: 0 _id=12, name=x, value=a b, is_preserved_in_restore=true", "unknown"),
-        ("No result found.", "absent"),
-        ("Error while accessing provider", "unknown"),
-    ];
-    for (line, want) in cases {
-        let got = sh_with_content(line, &probe);
-        assert_eq!(got, want, "{line}");
-        // Whatever the probe prints, the server either accepts it as a valid before value or refuses it.
-        assert_eq!(record::undo_for("setting:global:private_dns_mode", &got).is_some(), want != "unknown", "{got}");
-    }
-}
-
 #[test]
 fn provider_extras_survive_the_device_shell() {
     // The runner's quoting: `:` → `\:`, then `'` → `'\''`, then the whole `key:type:value` in single quotes.
@@ -725,14 +702,23 @@ fn provider_extras_survive_the_device_shell() {
     }
 }
 
+/// The keys an earlier version's RethinkDNS steps recorded (`rethinkdns-vpn`, `always-on-vpn`,
+/// `private-dns`), as a stock tablet had them.
+const OLD_RETHINK_ENTRIES: [(&str, &str, &str); 4] = [
+    ("rethinkdns-vpn", "appop:com.celzero.bravedns:ACTIVATE_VPN", "default"),
+    ("always-on-vpn", "setting:secure:always_on_vpn_app", "absent"),
+    ("always-on-vpn", "setting:secure:always_on_vpn_lockdown", "absent"),
+    ("private-dns", "setting:global:private_dns_mode", "null"),
+];
+
 #[tokio::test]
-async fn undo_after_a_cut_second_run_restores_every_key() {
+async fn an_old_record_with_rethinkdns_keys_is_still_undone_in_full() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
     let code = h.new_code().await;
     let id = INSTALL;
-    // First run, completed, without RethinkDNS: the record's copy goes to the tablet at save-record.
+    // Today's steps: the record's copy goes to the tablet at save-record.
     h.report(&code, json!({"installationId": id, "step": "provision", "ok": true})).await;
     for p in ["com.onyx.igetshop", "com.onyx.appmarket"] {
         let k = format!("pkg:{p}");
@@ -741,46 +727,43 @@ async fn undo_after_a_cut_second_run_restores_every_key() {
     }
     let (_, first) = h.json(Method::GET, &format!("/api/v1/setup/record/{id}"), Auth::Code(&code), None).await;
     let stale: record::SetupRecord = serde_json::from_value(first).unwrap();
-    // Second run with RethinkDNS, cable pulled after the VPN and DNS steps (before save-record).
-    let mut latest = Value::Null;
-    for (step, before) in [
-        ("rethinkdns-vpn", json!({"appop:com.celzero.bravedns:ACTIVATE_VPN": "default"})),
-        (
-            "always-on-vpn",
-            json!({"setting:secure:always_on_vpn_app": "absent", "setting:secure:always_on_vpn_lockdown": "absent"}),
-        ),
-        ("private-dns", json!({"setting:global:private_dns_mode": "null"})),
-    ] {
-        let (s, v) = h.report(&code, json!({"installationId": id, "step": step, "before": before})).await;
-        assert_eq!(s, StatusCode::OK, "{v}");
-        latest = v["record"].clone();
+    // An earlier version's RethinkDNS steps wrote more keys into the stored record (and the run
+    // was cut before save-record). libreboox no longer accepts such reports, so they go to the store.
+    for (step, key, before) in OLD_RETHINK_ENTRIES {
+        let change = record::Change { step, ok: None, before: vec![(key.into(), before.into())], companion: None };
+        h.store.apply_report(id, change).await.unwrap().unwrap();
     }
-    let (_, server) = h.json(Method::GET, &format!("/api/v1/setup/record/{id}"), Auth::Code(&code), None).await;
+    let (s, server) = h.json(Method::GET, &format!("/api/v1/setup/record/{id}"), Auth::Code(&code), None).await;
+    assert_eq!(s, StatusCode::OK);
     let server: record::SetupRecord = serde_json::from_value(server).unwrap();
-    // The runner puts every report answer with before values on the tablet before acting.
-    let fresh: record::SetupRecord = serde_json::from_value(latest).unwrap();
+    assert_eq!(server.entries.len(), 6);
+    // Its canonical form is still a valid tablet copy (the runners accept it offline).
+    let fresh = record::parse_tablet_copy(&record::canonical(&server), id).unwrap();
+    assert!(ere_matches(&record::canonical(&fresh)));
     for tablet in [Some(&stale), Some(&fresh), None] {
-        let merged = record::merge(Some(&server), tablet);
-        let keys: Vec<&str> = merged.iter().map(|e| e.key.as_str()).collect();
-        assert_eq!(keys.len(), 6, "{keys:?}");
-        for e in &merged {
-            assert!(record::undo_for(&e.key, &e.before).is_some(), "{e:?}");
-        }
+        let plan = record::restore_plan(Some(&server), tablet).unwrap();
+        assert_eq!(plan.len(), 6, "{plan:?}");
     }
-    // Offline: the tablet's copy alone; and where both have a key, the tablet's value wins.
-    assert_eq!(record::merge(None, Some(&fresh)).len(), 6);
-    let mut differs = fresh.clone();
-    differs.entries[0].before = "1".into();
-    let merged = record::merge(Some(&server), Some(&differs));
-    assert_eq!(merged.iter().find(|e| e.key == differs.entries[0].key).unwrap().before, "1");
+    let plan = record::restore_plan(None, Some(&fresh)).unwrap();
+    let undo = |k: &str| {
+        let e = plan.iter().find(|e| e.key == k).unwrap();
+        record::undo_for(&e.key, &e.before).unwrap()
+    };
+    assert_eq!(
+        undo("appop:com.celzero.bravedns:ACTIVATE_VPN"),
+        "appops set com.celzero.bravedns ACTIVATE_VPN default; o=$(appops get com.celzero.bravedns ACTIVATE_VPN); case $o in *'ACTIVATE_VPN: default'*|*'No operations'*) echo LBX_OK;; esac"
+    );
+    assert!(undo("setting:secure:always_on_vpn_app").starts_with("settings delete secure always_on_vpn_app"));
+    assert!(undo("setting:secure:always_on_vpn_lockdown").starts_with("settings delete secure always_on_vpn_lockdown"));
+    assert!(undo("setting:global:private_dns_mode").starts_with("settings put global private_dns_mode null"));
 
-    // A successful restore clears the entries: the Devices page and a later setup see stock.
-    let (_, v) = h.report(&code, json!({"installationId": id, "step": "restore", "ok": false})).await;
+    // A restore report may name those keys; a successful one clears them all.
+    let failed = json!(["appop:com.celzero.bravedns:ACTIVATE_VPN", "setting:secure:always_on_vpn_app"]);
+    let (s, v) = h.report(&code, json!({"installationId": id, "step": "restore", "ok": false, "failed": failed})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["record"]["entries"].as_array().unwrap().len(), 6, "a failed restore keeps them");
     let (_, v) = h.report(&code, json!({"installationId": id, "step": "restore", "ok": true})).await;
     assert_eq!(v["record"]["entries"], json!([]));
-    let page = h.page("/devices").await;
-    assert!(!page.contains("2 apps disabled"), "{page}");
 }
 
 #[tokio::test]
@@ -819,6 +802,9 @@ async fn setup_page_shows_code_command_and_runner_slot() {
     assert!(page.contains("com.onyx.igetshop") && page.contains("com.onyx.appmarket"), "list shown before running");
     assert!(page.contains("This libreboox has no companion bundled"), "no companion bundled yet: {page}");
     assert!(!page.contains("RethinkDNS"), "{page}");
+    // One short paragraph points at the block list, served by libreboox in both formats.
+    assert!(page.contains("Block these hosts in your firewall or DNS blocker"), "{page}");
+    assert!(page.contains("href=\"/blocklist.txt\"") && page.contains("href=\"/blocklist-hosts.txt\""), "{page}");
     let undo = h.page("/setup?mode=undo").await;
     assert!(undo.contains("data-mode=\"undo\""));
     assert!(!undo.contains("no companion bundled"), "Undo needs no companion");
