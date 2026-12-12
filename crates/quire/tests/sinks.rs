@@ -159,14 +159,9 @@ async fn a_recording_failure_does_not_change_the_answer() {
 }
 
 #[tokio::test]
-async fn routes_of_later_tasks_answer_501_in_the_envelope_unrecorded() {
+async fn oss_on_the_root_is_answered_by_the_boox_side_unrecorded() {
     let dir = tempfile::tempdir().unwrap();
     let (app, store) = app(dir.path()).await;
-    for (m, p) in [(Method::PUT, "/templates/hub"), (Method::GET, "/templates/files/a.pdf")] {
-        let res = app.clone().oneshot(req(m.clone(), p).body(Body::empty()).unwrap()).await.unwrap();
-        assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED, "{m} {p}");
-        assert_eq!(json_body(res).await, json!({"code": -1, "result_code": -1, "error": "Not Implemented"}));
-    }
     // `/` is also an owner page (GET only); OSS on it, with any method, is still the BOOX side's: an
     // unknown access key is refused in OSS XML.
     for m in [Method::GET, Method::PUT, Method::DELETE] {

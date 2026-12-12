@@ -2971,6 +2971,7 @@ name = "quire"
 version = "2026.12.0"
 dependencies = [
  "aes",
+ "askama",
  "axum",
  "base64 0.23.1",
  "clap",

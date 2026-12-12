@@ -11,6 +11,7 @@ pub mod envelope;
 pub mod oss;
 pub mod sinks;
 pub mod sync;
+pub mod templates;
 
 use std::sync::Arc;
 
@@ -391,18 +392,14 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::Account(path) => account::handle(st, &path, req).await,
         Route::Blip => blip::handle(st, req).await,
         Route::Oss => oss::handle(st, req).await,
-        Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
+        Route::TemplateHub => templates::hub(st, req.method(), req.headers()).await,
+        Route::TemplateFile(name) => templates::file(st, req.method(), &name).await,
         Route::CloudCertificates => match sinks::cloud_certificates(req.uri().query()) {
             Some(res) => res,
             None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
         },
         Route::Unknown => envelope::fail(StatusCode::NOT_FOUND),
     }
-}
-
-/// Placeholder for the routes later tasks implement (templates A9). Recorded nowhere.
-fn not_implemented() -> Response {
-    envelope::fail(StatusCode::NOT_IMPLEMENTED)
 }
 
 /// The BOOX side's own small header set, in place of oc-kit's: no CSP (JSON and XML; the Template Hub

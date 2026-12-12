@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 oc-kit = { git = "https://github.com/overcuriousity/overcuriousity-dev-manifest", tag = "v2026.11.3" }
+askama = "0.16"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 figment = { version = "0.10", features = ["toml", "env"] }

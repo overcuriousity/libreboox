@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ heading }}</title>
+<link rel="stylesheet" href="{{ css }}">
+</head>
+<body>
+<main>
+<h1>{{ heading }}</h1>
+<p>{{ intro }}</p>
+{% if files.is_empty() %}
+<p>{{ empty }}</p>
+{% else %}
+<ul>
+{% for f in files %}<li><a href="{{ f.href }}">{{ f.name }}</a></li>
+{% endfor %}</ul>
+{% endif %}
+</main>
+</body>
+</html>

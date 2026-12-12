@@ -54,7 +54,7 @@ struct QuireFiles;
 
 static ASSETS: OnceLock<(&'static AssetSet, Router)> = OnceLock::new();
 
-fn assets() -> &'static (&'static AssetSet, Router) {
+pub(crate) fn assets() -> &'static (&'static AssetSet, Router) {
     ASSETS.get_or_init(|| app_assets::<QuireFiles>("_quire"))
 }
 

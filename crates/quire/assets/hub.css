@@ -1,0 +1,53 @@
+/* The Template Hub page, read on an e-ink tablet: system colours (black on white), large type, big
+   tap targets, and links told apart by underline and weight, never by colour. */
+html {
+  font-size: 100%;
+}
+
+body {
+  margin: 0;
+  padding: 2rem 1.5rem;
+  background: Canvas;
+  color: CanvasText;
+  font-family: system-ui, sans-serif;
+  font-size: 1.5rem;
+  line-height: 1.5;
+}
+
+main {
+  max-width: 34rem;
+  margin: 0 auto;
+}
+
+h1 {
+  margin: 0 0 1rem;
+  font-size: 2.25rem;
+  line-height: 1.25;
+}
+
+p {
+  margin: 0 0 1.5rem;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  border-top: 2px solid CanvasText;
+}
+
+li:last-child {
+  border-bottom: 2px solid CanvasText;
+}
+
+a {
+  display: block;
+  padding: 1rem 0.5rem;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
