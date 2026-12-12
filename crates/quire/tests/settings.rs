@@ -146,6 +146,8 @@ fn old_config_keys_are_refused_with_a_pointer() {
     }
 }
 
+type Edit = Box<dyn Fn(&mut quire::settings::Integrations)>;
+
 #[tokio::test]
 async fn invalid_values_are_refused_and_change_nothing() {
     let d = tempfile::tempdir().unwrap();
@@ -156,7 +158,7 @@ async fn invalid_values_are_refused_and_change_nothing() {
         url: url.parse().unwrap(),
         user: "u".into(),
     };
-    let cases: Vec<Box<dyn Fn(&mut quire::settings::Integrations)>> = vec![
+    let cases: Vec<Edit> = vec![
         Box::new(|i| i.ntp_override = Some(String::new())),
         Box::new(|i| i.ntp_override = Some("a/b".into())),
         Box::new(|i| i.ntp_override = Some("a b".into())),
