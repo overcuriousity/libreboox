@@ -48,6 +48,10 @@ impl AppState {
         if pruned > 0 {
             tracing::info!("Deleted {pruned} app password(s) of removed Nextcloud accounts");
         }
+        let scrubbed = sinks::scrub(&store).await?;
+        if scrubbed > 0 {
+            tracing::info!("Rewrote {scrubbed} request record row(s) that held identifiers");
+        }
         let accounts = crate::web::Accounts::default();
         let template_cache = crate::boox::template_source::TemplateCache::default();
         Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache })

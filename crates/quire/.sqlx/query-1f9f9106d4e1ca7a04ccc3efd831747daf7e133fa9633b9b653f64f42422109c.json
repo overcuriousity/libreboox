@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT method AS \"method!\", template AS \"template!\" FROM unknown_request\n           WHERE NOT (method = ?1 AND template = ?2)",
+  "describe": {
+    "columns": [
+      {
+        "name": "method!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "method"
+          }
+        }
+      },
+      {
+        "name": "template!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "unknown_request",
+            "name": "template"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      true,
+      true
+    ]
+  },
+  "hash": "1f9f9106d4e1ca7a04ccc3efd831747daf7e133fa9633b9b653f64f42422109c"
+}

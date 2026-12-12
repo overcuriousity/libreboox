@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM unknown_request WHERE method = ? AND template = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "8f74eadbf21a53e2b2ca78f5576cfb4dec2ce8bf66972c48e1206690cdc1bb98"
+}

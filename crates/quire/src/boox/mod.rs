@@ -303,15 +303,38 @@ pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> R
 
 /// Longest template stored, in bytes.
 const TEMPLATE_MAX: usize = 512;
+/// What an identifier segment becomes.
+const ID: &str = "{id}";
+/// What everything below a table rule's prefix becomes.
+const BELOW: &str = "{\u{2026}}";
 
-/// A segment that names one thing among many: all digits, at least 8 hex characters, a UUID, or at
-/// least 20 characters of `[A-Za-z0-9_-]`.
+/// A segment that names one thing, or may carry a device identifier: all digits, at least 8 hex
+/// characters (also split by `-`, `.` or `:`), a UUID, at least 20 characters of `[A-Za-z0-9_-]`, at least 6 such characters with
+/// both a digit and a letter (serials, short hex ids), or anything with a character outside
+/// `[A-Za-z0-9._~-]` (MACs with `:`, percent-encoded bytes, addresses, mail addresses). Placeholders
+/// already in a template (`{id}`, `{…}`) are kept, so collapsing a template again changes nothing.
 fn is_id(seg: &str) -> bool {
+    if seg == ID || seg == BELOW {
+        return false;
+    }
     let all = |f: fn(char) -> bool| !seg.is_empty() && seg.chars().all(f);
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     all(|c| c.is_ascii_digit())
         || (seg.len() >= 8 && all(|c| c.is_ascii_hexdigit()))
+        || is_separated_hex(seg)
         || is_uuid(seg)
-        || (seg.len() >= 20 && all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        || (seg.len() >= 20 && all(word))
+        || (seg.len() >= 6
+            && all(word)
+            && seg.chars().any(|c| c.is_ascii_digit())
+            && seg.chars().any(|c| c.is_ascii_alphabetic()))
+        || seg.chars().any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '~' | '-')))
+}
+
+/// At least 8 hex digits split by `-`, `.` or `:` (MACs as `AA-BB-…` or `aabb.ccdd.eeff`).
+fn is_separated_hex(seg: &str) -> bool {
+    seg.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, '-' | '.' | ':'))
+        && seg.chars().filter(char::is_ascii_hexdigit).count() >= 8
 }
 
 fn is_uuid(seg: &str) -> bool {
@@ -330,7 +353,7 @@ pub fn template(path: &str) -> String {
             out.push('/');
         }
         let version = prev == "api" && seg.chars().all(|c| c.is_ascii_digit());
-        out.push_str(if is_id(seg) && !version { "{id}" } else { seg });
+        out.push_str(if is_id(seg) && !version { ID } else { seg });
         prev = seg;
         if out.len() > TEMPLATE_MAX {
             break;
@@ -344,6 +367,39 @@ pub fn template(path: &str) -> String {
         out.truncate(end);
     }
     out
+}
+
+/// The path as the request record stores it. A request the table lists is recorded as the table's
+/// rule, after the API prefixes it came with; below a telemetry `Under` prefix everything becomes
+/// `/{…}`, below a refused one the rest is [`template`]d. Any other path is [`template`]d.
+pub fn recorded(path: &str) -> String {
+    listed_rule(path).unwrap_or_else(|| template(path))
+}
+
+fn listed_rule(path: &str) -> Option<String> {
+    let api = api_key(path);
+    let trimmed = if path.len() > 1 { path.strip_suffix('/').unwrap_or(path) } else { path };
+    TABLE.iter().find_map(|(scope, m, cat)| {
+        let (prefix, key) = match scope {
+            // `api_key` strips API prefixes from the front and one slash from the end, so the key
+            // is a suffix of `trimmed` and what precedes it is only `/api`, `/api/1` and `/api/v2`.
+            Scope::Api => {
+                let key = api?;
+                (trimmed.get(..trimmed.len().checked_sub(key.len())?)?, key)
+            }
+            Scope::Root => ("", trimmed),
+        };
+        match m {
+            Match::Is(p) => (key == *p).then(|| format!("{prefix}{p}")),
+            Match::Under(p) if key == *p => Some(format!("{prefix}{p}")),
+            // Telemetry carries device data: nothing below the rule is kept. Elsewhere the rest is
+            // collapsed like any path, so the record still says what was asked for.
+            Match::Under(p) => strip_segments(key, p).map(|rest| match cat {
+                Category::Telemetry => format!("{prefix}{p}/{BELOW}"),
+                _ => format!("{prefix}{p}{}", template(rest)),
+            }),
+        }
+    })
 }
 
 /// What `dispatch` needs: the app, the identifiers it classifies OSS paths by, and the deployment
@@ -521,12 +577,59 @@ mod tests {
     #[test]
     fn template_keeps_short_words_and_the_api_version() {
         assert_eq!(template("/api/v2/users/me"), "/api/v2/users/me");
-        assert_eq!(template("/a/0f3c9a7"), "/a/0f3c9a7");
+        assert_eq!(template("/a/abcdef"), "/a/abcdef");
+        assert_eq!(template("/a/wp-login.php"), "/a/wp-login.php");
+        assert_eq!(template("/a/dots.pdf"), "/a/dots.pdf");
         assert_eq!(template("/a/1"), "/a/{id}");
         assert_eq!(template("/a/deadbeef/"), "/a/{id}/");
         assert_eq!(template("/a/abcdefghijklmnopqrs"), "/a/abcdefghijklmnopqrs");
         assert_eq!(template("/a/abc.def.ghi.jkl.mno.pqr"), "/a/abc.def.ghi.jkl.mno.pqr");
         assert_eq!(template("/"), "/");
+    }
+
+    /// No device identifier survives: MACs in any spelling, serials, IMEIs, addresses, and any
+    /// segment with characters outside a plain word.
+    #[test]
+    fn template_drops_device_identifiers() {
+        for seg in [
+            "aa:bb:cc:dd:ee:ff",
+            "AA:BB:CC:DD:EE:FF",
+            "AA-BB-CC-DD-EE-FF",
+            "aabb.ccdd.eeff",
+            "aa%3Abb%3Acc%3Add%3Aee%3Aff",
+            "aabbccddeeff",
+            "aa:bb:cc",
+            "5e3a91c0",
+            "0f3c9a7",
+            "NX3A1B2C3D",
+            "Go103_2a1b",
+            "356938035643809",
+            "192.168.1.20",
+            "fe80::1",
+            "owner@example.org",
+            "a+b=c",
+        ] {
+            assert_eq!(template(&format!("/api/1/x/{seg}/y")), "/api/1/x/{id}/y", "{seg}");
+        }
+    }
+
+    /// A request the table lists is recorded as the table's rule, whatever follows it.
+    #[test]
+    fn recorded_uses_the_table_rule() {
+        assert_eq!(recorded("/api/1/statistics/person/AA:BB:CC:DD:EE:FF"), "/api/1/statistics/person/{\u{2026}}");
+        assert_eq!(recorded("/api/1/statistics/person/aa:bb/x/"), "/api/1/statistics/person/{\u{2026}}");
+        assert_eq!(recorded("/api/v2/statistics/person"), "/api/v2/statistics/person");
+        assert_eq!(recorded("/api/1/statistics/update/"), "/api/1/statistics/update");
+        assert_eq!(recorded("/api/1/api/1/device/detail/activate"), "/api/1/api/1/device/detail/activate");
+        assert_eq!(recorded("/sink/shop/book/NX3A1B2C3D"), "/sink/shop/book/{id}");
+        assert_eq!(recorded("/api/1/apks/12345678/"), "/api/1/apks/{id}");
+        assert_eq!(recorded("/api/1/faqs/category/list"), "/api/1/faqs/{\u{2026}}");
+        // Not listed: the collapsed path.
+        assert_eq!(recorded("/wp/aa:bb:cc:dd:ee:ff/x"), "/wp/{id}/x");
+        // Recording a recorded template again changes nothing.
+        for t in ["/api/1/statistics/person/{\u{2026}}", "/wp/{id}/x", "/api/1/apks/{id}", "/sink/data/api/x"] {
+            assert_eq!(recorded(t), t);
+        }
     }
 
     #[test]

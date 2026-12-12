@@ -1,6 +1,6 @@
 //! Answers that keep the tablet quiet, and the record of what it asked for.
 //!
-//! The record holds the method, the path template (see [`super::template`]), a category, a count and
+//! The record holds the method, the path template (see [`super::recorded`]), a category, a count and
 //! two times. It never reads the body, the query, a header or the client address.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,7 +14,7 @@ use md5::{Digest, Md5};
 use oc_kit::OcError;
 use serde_json::json;
 
-use super::{envelope, template};
+use super::{envelope, recorded};
 use crate::error::Error;
 use crate::store::Store;
 
@@ -60,7 +60,7 @@ pub async fn refuse(store: &Store, method: &Method, path: &str, category: Catego
 
 async fn try_record(store: &Store, method: &Method, path: &str, category: Category) -> Result<(), Error> {
     let method = truncate(method.as_str(), METHOD_MAX);
-    let tpl = template(path);
+    let tpl = recorded(path);
     let cat = category.as_str();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     // One statement, so the count and the insert see the same table (SQLite serialises writers).
@@ -96,6 +96,55 @@ async fn try_record(store: &Store, method: &Method, path: &str, category: Catego
         .map_err(OcError::from)?;
     }
     Ok(())
+}
+
+/// Rewrites stored rows whose template the current collapse would record differently (rows from
+/// before it dropped device identifiers): each merges into its new template, counts added, the
+/// earliest first and latest last seen kept. Runs at every start; the table holds at most 2001 rows.
+pub async fn scrub(store: &Store) -> Result<usize, Error> {
+    let rows = sqlx::query!(
+        r#"SELECT method AS "method!", template AS "template!" FROM unknown_request
+           WHERE NOT (method = ?1 AND template = ?2)"#,
+        OVERFLOW_METHOD,
+        OVERFLOW_TEMPLATE,
+    )
+    .fetch_all(store.pool())
+    .await
+    .map_err(OcError::from)?;
+    let stale: Vec<(String, String, String)> = rows
+        .into_iter()
+        .filter_map(|r| {
+            let fresh = recorded(&r.template);
+            (fresh != r.template).then_some((r.method, r.template, fresh))
+        })
+        .collect();
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let mut tx = store.pool().begin().await.map_err(OcError::from)?;
+    for (method, old, fresh) in &stale {
+        sqlx::query!(
+            r#"INSERT INTO unknown_request (method, template, category, count, first_seen, last_seen)
+               SELECT method, ?3, category, count, first_seen, last_seen FROM unknown_request
+               WHERE method = ?1 AND template = ?2
+               ON CONFLICT (method, template) DO UPDATE SET
+                   count = count + excluded.count,
+                   first_seen = MIN(first_seen, excluded.first_seen),
+                   last_seen = MAX(last_seen, excluded.last_seen)"#,
+            method,
+            old,
+            fresh,
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM unknown_request WHERE method = ? AND template = ?", method, old)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+    }
+    tx.commit().await.map_err(OcError::from)?;
+    Ok(stale.len())
 }
 
 pub const CLOUD_CERTIFICATES_KEY: &str = "quire-cloud-storage";

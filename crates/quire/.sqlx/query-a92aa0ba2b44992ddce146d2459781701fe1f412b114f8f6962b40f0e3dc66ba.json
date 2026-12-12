@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO unknown_request (method, template, category, count, first_seen, last_seen)\n               SELECT method, ?3, category, count, first_seen, last_seen FROM unknown_request\n               WHERE method = ?1 AND template = ?2\n               ON CONFLICT (method, template) DO UPDATE SET\n                   count = count + excluded.count,\n                   first_seen = MIN(first_seen, excluded.first_seen),\n                   last_seen = MAX(last_seen, excluded.last_seen)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a92aa0ba2b44992ddce146d2459781701fe1f412b114f8f6962b40f0e3dc66ba"
+}

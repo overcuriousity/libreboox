@@ -146,6 +146,76 @@ async fn telemetry_and_refused_answer_404_in_the_envelope_and_are_recorded() {
     );
 }
 
+/// `OnyxStatisticsService GET statistics/person/{mac}`: Retrofit leaves the colons as they are.
+#[tokio::test]
+async fn a_mac_in_the_path_is_never_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, store) = app(dir.path()).await;
+    for p in [
+        "/api/1/statistics/person/AA:BB:CC:DD:EE:FF",
+        "/api/1/statistics/person/aa%3Abb%3Acc%3Add%3Aee%3Aff",
+        "/api/1/devices/findByMac/AA-BB-CC-DD-EE-FF",
+        "/api/1/somethingNew/AA:BB:CC:DD:EE:FF",
+        "/elsewhere/AA:BB:CC:DD:EE:FF/x",
+    ] {
+        let res = app.clone().oneshot(req(Method::GET, p).body(Body::empty()).unwrap()).await.unwrap();
+        assert!(res.status().is_client_error() || res.status().is_server_error(), "{p}");
+    }
+    let all = rows(&store).await;
+    for r in &all {
+        let t = r.1.to_ascii_lowercase();
+        assert!(!t.contains("aa") && !t.contains("ff") && !t.contains(':'), "a MAC was recorded: {all:?}");
+    }
+    assert!(all.iter().any(|r| r.1 == "/api/1/statistics/person/{\u{2026}}" && r.3 == 2), "{all:?}");
+}
+
+/// Rows recorded before the collapse knew device identifiers are rewritten on the next start: merged
+/// into their new template, counts added, first and last seen kept.
+#[tokio::test]
+async fn stored_identifiers_are_scrubbed_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_app, store) = app(dir.path()).await;
+    for (m, t, c, n, first, last) in [
+        ("GET", "/api/1/statistics/person/aa:bb:cc:dd:ee:ff", "telemetry", 3, 10, 20),
+        ("GET", "/api/1/statistics/person/11:22:33:44:55:66", "telemetry", 2, 5, 30),
+        ("GET", "/api/1/statistics/person/{\u{2026}}", "telemetry", 1, 7, 8),
+        ("POST", "/x/NX3A1B2C3D/y", "unknown", 4, 1, 2),
+        ("GET", "/wp/{id}/x", "unknown", 6, 1, 2),
+        ("*", "{overflow}", "overflow", 9, 1, 2),
+    ] {
+        sqlx::query(
+            "INSERT INTO unknown_request (method, template, category, count, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(m)
+        .bind(t)
+        .bind(c)
+        .bind(n)
+        .bind(first)
+        .bind(last)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    drop(_app);
+    drop(store);
+    let (_app, store) = app(dir.path()).await;
+    let all: Vec<(String, String, String, i64, i64, i64)> = sqlx::query_as(
+        "SELECT method, template, category, count, first_seen, last_seen FROM unknown_request ORDER BY method, template",
+    )
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        all,
+        vec![
+            ("*".into(), "{overflow}".into(), "overflow".into(), 9, 1, 2),
+            ("GET".into(), "/api/1/statistics/person/{\u{2026}}".into(), "telemetry".into(), 6, 5, 30),
+            ("GET".into(), "/wp/{id}/x".into(), "unknown".into(), 6, 1, 2),
+            ("POST".into(), "/x/{id}/y".into(), "unknown".into(), 4, 1, 2),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_recording_failure_does_not_change_the_answer() {
     let dir = tempfile::tempdir().unwrap();
