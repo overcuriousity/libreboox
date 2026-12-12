@@ -16,7 +16,7 @@
   {%- else %}
   <td colspan="3" class="oc-secondary">Not uploaded</td>
   {%- endif %}
-  <td class="oc-col-actions"><form class="oc-row" method="post" action="/integrations/apps/upload/{{ r.kind }}" enctype="multipart/form-data"><input class="oc-input" type="file" name="apk" accept=".apk,application/vnd.android.package-archive" required aria-label="{{ r.label }} APK"><button type="submit" class="oc-btn">{% if r.stored.is_some() %}Replace{% else %}Upload{% endif %}</button>{% if r.stored.is_some() %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/apps/{{ r.kind }}/remove" hx-target="#tablet-apps" hx-swap="outerHTML">Remove</button>{% endif %}</form></td>
+  <td class="oc-col-actions"><div class="oc-row"><form class="oc-row" method="post" action="/integrations/apps/upload/{{ r.kind }}" enctype="multipart/form-data"><input class="oc-input" type="file" name="apk" accept=".apk,application/vnd.android.package-archive" required aria-label="{{ r.label }} APK"><button type="submit" class="oc-btn">{% if r.stored.is_some() %}Replace{% else %}Upload{% endif %}</button></form>{% if r.stored.is_some() %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/apps/{{ r.kind }}/remove" hx-target="#tablet-apps" hx-swap="outerHTML">Remove</button>{% endif %}</div></td>
   </tr>
   {%- endfor %}
   </tbody>

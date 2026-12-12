@@ -175,6 +175,11 @@ async fn upload_stores_by_sha256_and_shows_version_and_certificate() {
     let html = h.page().await;
     assert!(html.contains("0.1.0") && html.contains(&hash) && html.contains(DEBUG_CERT), "{html}");
     assert!(!html.contains("evil name"), "{html}");
+    // Remove sits outside the upload form, so htmx never sends the chosen file with it.
+    let remove = html.find("hx-post=\"/integrations/apps/companion/remove\"").expect("a Remove button");
+    let form_end = html[..remove].rfind("</form>").expect("the upload form ends before Remove");
+    assert!(html[..form_end].rfind("<form").is_some());
+    assert!(html[form_end..remove].find("<form").is_none(), "Remove inside a form: {html}");
 }
 
 #[tokio::test]
