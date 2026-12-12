@@ -8,3 +8,4 @@ pub mod gateway;
 pub mod settings;
 pub mod store;
 pub mod web;
+pub mod webdav;

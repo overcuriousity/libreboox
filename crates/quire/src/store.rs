@@ -84,6 +84,32 @@ impl Store {
         &self.pool
     }
 
+    /// Stores (or replaces) a secret. The value is never logged.
+    pub async fn set_secret(&self, id: &str, value: &str) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO secret (id, value) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value",
+            id,
+            value
+        )
+        .execute(&self.pool)
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn secret(&self, id: &str) -> Result<Option<String>, Error> {
+        let row = sqlx::query!(r#"SELECT value AS "value!" FROM secret WHERE id = ?"#, id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(OcError::from)?;
+        Ok(row.map(|r| r.value))
+    }
+
+    pub async fn delete_secret(&self, id: &str) -> Result<(), Error> {
+        sqlx::query!("DELETE FROM secret WHERE id = ?", id).execute(&self.pool).await.map_err(OcError::from)?;
+        Ok(())
+    }
+
     /// The installation identity, `q_` plus 32 lowercase hex characters.
     pub fn uid(&self) -> &str {
         &self.uid
