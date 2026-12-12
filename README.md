@@ -10,6 +10,16 @@ Note sync runs through Couchbase Sync Gateway 3.2.2 Community, next to libreboox
 - Offline install, update, rollback: [AIRGAP.md](AIRGAP.md)
 - Security reports: [SECURITY.md](SECURITY.md)
 
+## Install
+
+On a machine that can reach GitHub, as a system service:
+
+```sh
+curl -fsSL https://github.com/overcuriousity/libreboox/releases/latest/download/install.sh | sudo sh -s -- --system
+```
+
+For your user only, leave out `sudo` and `--system`. For offline install (`--archive`), update and rollback, see [AIRGAP.md](AIRGAP.md).
+
 libreboox exposes no DNS service and opens no outbound connection unless configured.
 
 Build: `cargo build --release`; a static binary: `cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --bin libreboox`.

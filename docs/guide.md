@@ -20,7 +20,13 @@ The tablet reaches Sync Gateway only through libreboox's `/replicate`. nginx nev
 
 ## 1. libreboox
 
-From a release bundle, as root:
+Online, as a system service (the installer downloads the release and checks it against `SHA256SUMS`):
+
+```sh
+curl -fsSL https://github.com/overcuriousity/libreboox/releases/latest/download/install.sh | sudo sh -s -- --system
+```
+
+For your user only, leave out `sudo` and `--system`. Offline, from a release bundle, as root:
 
 ```sh
 LIBREBOOX_PUBLIC_URL=https://libreboox.example.org sh install.sh --archive libreboox-<version>-x86_64-unknown-linux-musl-offline.tar.gz --system

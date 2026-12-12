@@ -15,6 +15,7 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 sdk="${ANDROID_HOME:-$HOME/Android/Sdk}"
+# shellcheck disable=SC2012
 bt="$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)"
 export JAVA_HOME="${JAVA_HOME:-$HOME/.local/share/jdks/jdk-17.0.21.1+2}"
 tmp="$(mktemp -d)"

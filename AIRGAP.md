@@ -19,7 +19,7 @@ Check the downloads before you carry them across:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-The release also carries build-provenance attestations. On a connected machine, check them with `gh attestation verify <file> --repo OWNER/libreboox`, where `OWNER/libreboox` is the repository the release came from.
+The release also carries build-provenance attestations. On a connected machine, check them with `gh attestation verify <file> --repo overcuriousity/libreboox`, where `overcuriousity/libreboox` is the repository the release came from.
 
 ## Install
 
@@ -44,10 +44,10 @@ The installer checks every file against the bundle's `SHA256SUMS`. If any file h
 On a machine that can reach GitHub, the installer downloads the bundle itself and checks it against the release's `SHA256SUMS`. For one release:
 
 ```sh
-curl -fsSL https://github.com/OWNER/libreboox/releases/download/v<version>/install.sh | sudo sh -s -- --system
+curl -fsSL https://github.com/overcuriousity/libreboox/releases/download/v<version>/install.sh | sudo sh -s -- --system
 ```
 
-For the latest release, use `https://github.com/OWNER/libreboox/releases/latest/download/install.sh`. Leave out `sudo` and `--system` for a user install. Run the same command again to update: the latest URL moves to each new release.
+For the latest release, use `https://github.com/overcuriousity/libreboox/releases/latest/download/install.sh`. Leave out `sudo` and `--system` for a user install. Run the same command again to update: the latest URL moves to each new release.
 
 ## Update and rollback
 
