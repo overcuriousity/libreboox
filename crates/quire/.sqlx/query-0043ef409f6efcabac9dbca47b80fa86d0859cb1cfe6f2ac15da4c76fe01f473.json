@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT uid AS \"uid!\" FROM identity WHERE id = 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "uid!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "identity",
+            "name": "uid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "0043ef409f6efcabac9dbca47b80fa86d0859cb1cfe6f2ac15da4c76fe01f473"
+}

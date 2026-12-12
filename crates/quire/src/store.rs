@@ -1,27 +1,119 @@
 use std::path::Path;
+use std::sync::Arc;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oc_kit::OcError;
+use rand::RngExt;
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use crate::error::Error;
 
+/// A fresh secret: 32 random bytes as base64url without padding (43 characters).
+pub fn token() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rng().fill(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// SHA-256 of `s`, lowercase hex. Secrets are stored only in this form.
+pub fn token_hash(s: &str) -> String {
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+fn new_uid() -> String {
+    let mut bytes = [0u8; 16];
+    rand::rng().fill(&mut bytes);
+    format!("q_{}", hex::encode(bytes))
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    uid: Arc<str>,
 }
 
 impl Store {
-    /// Opens `quire.sqlite` in `data_dir` and runs the kit's migrations, then quire's.
+    /// Opens `quire.sqlite` in `data_dir`, runs the kit's migrations, then quire's,
+    /// and creates the installation identity on first start.
     pub async fn open(data_dir: &Path) -> Result<Self, Error> {
         let pool = oc_kit::db::connect(data_dir, "quire.sqlite").await?;
         oc_kit::db::migrate_kit(&pool).await?;
         let mut m = sqlx::migrate!("./migrations");
         m.set_ignore_missing(true);
         m.run(&pool).await.map_err(OcError::internal)?;
-        Ok(Self { pool })
+        let uid = Self::ensure_identity(&pool).await?;
+        Ok(Self { pool, uid: uid.into() })
+    }
+
+    /// Inserts the identity row if absent (a concurrent first start cannot create two) and reads it back.
+    async fn ensure_identity(pool: &SqlitePool) -> Result<String, Error> {
+        let fresh = new_uid();
+        sqlx::query!("INSERT OR IGNORE INTO identity (id, uid) VALUES (1, ?)", fresh)
+            .execute(pool)
+            .await
+            .map_err(OcError::from)?;
+        let row = sqlx::query!(r#"SELECT uid AS "uid!" FROM identity WHERE id = 1"#)
+            .fetch_one(pool)
+            .await
+            .map_err(OcError::from)?;
+        Ok(row.uid)
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// The installation identity, `q_` plus 32 lowercase hex characters.
+    pub fn uid(&self) -> &str {
+        &self.uid
+    }
+
+    /// The object-store bucket name: `quire-` plus the uid without its prefix.
+    pub fn bucket(&self) -> String {
+        format!("quire-{}", self.uid.trim_start_matches("q_"))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_is_43_url_safe_chars() {
+        let t = token();
+        assert_eq!(t.len(), 43);
+        assert!(t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert_ne!(t, token());
+    }
+
+    #[test]
+    fn token_hash_is_sha256_hex() {
+        assert_eq!(token_hash("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[tokio::test]
+    async fn uid_is_created_once_and_stable_across_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = Store::open(dir.path()).await.unwrap();
+        let uid = first.uid().to_owned();
+        assert!(uid.starts_with("q_"));
+        assert_eq!(uid.len(), 34);
+        assert!(uid[2..].chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        drop(first);
+        let second = Store::open(dir.path()).await.unwrap();
+        assert_eq!(second.uid(), uid);
+        let rows = sqlx::query_scalar!("SELECT COUNT(*) FROM identity").fetch_one(second.pool()).await.unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[tokio::test]
+    async fn bucket_derives_from_uid() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(dir.path()).await.unwrap();
+        assert_eq!(s.bucket(), format!("quire-{}", &s.uid()[2..]));
+        assert_eq!(s.bucket().len(), 6 + 32);
     }
 }

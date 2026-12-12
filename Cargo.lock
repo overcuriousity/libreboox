@@ -2971,14 +2971,18 @@ name = "quire"
 version = "2026.12.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "clap",
  "figment",
+ "hex",
  "http-body-util",
  "oc-check",
  "oc-kit",
+ "rand 0.10.5",
  "rust-embed",
  "sd-notify",
  "serde",
+ "sha2 0.11.3",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",
