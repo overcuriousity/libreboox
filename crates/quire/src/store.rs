@@ -110,6 +110,20 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes every secret whose id starts with `prefix` and is not in `keep`; how many went.
+    pub async fn prune_secrets(&self, prefix: &str, keep: &[String]) -> Result<usize, Error> {
+        let ids = sqlx::query_scalar!(r#"SELECT id AS "id!" FROM secret"#)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(OcError::from)?;
+        let mut n = 0;
+        for id in ids.into_iter().filter(|id| id.starts_with(prefix) && !keep.contains(id)) {
+            self.delete_secret(&id).await?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
     /// The installation identity, `q_` plus 32 lowercase hex characters.
     pub fn uid(&self) -> &str {
         &self.uid

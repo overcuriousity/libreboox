@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT value AS \"v!\" FROM setting",
+  "describe": {
+    "columns": [
+      {
+        "name": "v!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "setting",
+            "name": "value"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "b1e22a80094fe2b1634c9f3193297d9b6fc3aa148049a9f2294cc86ec61068ef"
+}

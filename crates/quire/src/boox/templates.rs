@@ -79,7 +79,7 @@ fn local_dir(st: &AppState) -> Option<PathBuf> {
 
 /// The regular `.pdf`/`.png` files directly in `dir`, by name. Symlinks are not followed (the file
 /// type comes from the directory entry itself), so nothing outside the directory is listed.
-async fn list(dir: &Path) -> Vec<String> {
+pub(crate) async fn list(dir: &Path) -> Vec<String> {
     let mut names = Vec::new();
     let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
         return names;

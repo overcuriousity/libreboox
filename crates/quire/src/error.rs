@@ -11,6 +11,10 @@ pub enum Error {
     /// session id, password or URL path.
     #[error("{0}")]
     Gateway(String),
+    /// An owner-entered setting that [`crate::settings::Integrations::validate`] refused; `field`
+    /// lets the form show the message at the right input.
+    #[error("{msg}")]
+    Invalid { field: crate::settings::Field, msg: String },
     #[error(transparent)]
     Kit(#[from] OcError),
 }
@@ -20,6 +24,7 @@ impl Error {
         match self {
             Self::Config(_) => StatusCode::INTERNAL_SERVER_ERROR,
             Self::Gateway(_) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Invalid { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Kit(e) => e.status(),
         }
     }

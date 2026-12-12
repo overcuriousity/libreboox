@@ -1,0 +1,70 @@
+<div id="integrations" class="oc-columns oc-stack">
+  <div class="oc-page-head"><h1 class="oc-text-page">Integrations</h1></div>
+  <section class="oc-stack" aria-labelledby="nextcloud">
+    <h2 class="oc-text-section" id="nextcloud">Nextcloud</h2>
+    {%- if let Some(e) = self.err("remove") %}{{ e }}{% endif %}
+    {%- if accounts.is_empty() %}
+    <div class="oc-empty"><p>No accounts yet. Add one below.</p></div>
+    {%- else %}
+    <div class="oc-table-wrap">
+    <table class="oc-table">
+    <thead><tr><th scope="col">Label</th><th scope="col">Address</th><th scope="col">User</th><th scope="col">Status</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {%- for a in accounts %}
+    <tr>
+    <td>{{ a.label }}</td>
+    <td><span class="oc-truncate oc-mono">{{ a.url }}</span></td>
+    <td class="oc-mono">{{ a.user }}</td>
+    <td>{{ a.status }}{% if let Some(d) = a.detail %} <span class="oc-secondary">{{ d }}</span>{% endif %}</td>
+    <td class="oc-col-actions"><span class="oc-row"><button type="button" class="oc-btn" hx-post="/integrations/nextcloud/{{ a.id }}/test" hx-target="#integrations" hx-swap="outerHTML">Test</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/nextcloud/{{ a.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></span></td>
+    </tr>
+    {%- endfor %}
+    </tbody>
+    </table>
+    </div>
+    {%- endif %}
+    <form class="oc-form" hx-post="/integrations/nextcloud" hx-target="#integrations" hx-swap="outerHTML">
+      <div class="oc-field"><label for="nc-label">Label</label><input class="oc-input" id="nc-label" name="label" value="{{ add.label }}" maxlength="80" required autocomplete="off"></div>
+      {%- if let Some(e) = self.err("label") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="nc-url">WebDAV address</label><input class="oc-input oc-mono" id="nc-url" name="url" type="url" inputmode="url" value="{{ add_url }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      {%- if let Some(e) = self.err("url") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="nc-user">User</label><input class="oc-input" id="nc-user" name="user" value="{{ add.user }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      {%- if let Some(e) = self.err("user") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="nc-password">App password</label><input class="oc-input" id="nc-password" name="password" type="password" required autocomplete="new-password"></div>
+      {%- if let Some(e) = self.err("password") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
+    </form>
+    {%- if let Some(s) = password_account %}
+    <form class="oc-form" hx-post="/integrations/nextcloud/password" hx-target="#integrations" hx-swap="outerHTML">
+      {{ s }}
+      <div class="oc-field"><label for="nc-new-password">New app password</label><input class="oc-input" id="nc-new-password" name="password" type="password" required autocomplete="new-password"></div>
+      {%- if let Some(e) = self.err("new-password") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Replace password</button></div>
+    </form>
+    {%- endif %}
+  </section>
+  <section class="oc-stack" aria-labelledby="templates">
+    <h2 class="oc-text-section" id="templates">Templates</h2>
+    <form class="oc-form" id="templates-form" hx-post="/integrations/templates" hx-target="#integrations" hx-swap="outerHTML">
+      {{ source }}
+      {%- if let Some(e) = self.err("source") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="tpl-path">Folder on this server</label><input class="oc-input oc-mono" id="tpl-path" name="path" value="{{ path }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      {%- if let Some(e) = self.err("path") %}{{ e }}{% endif %}
+      {%- if let Some(s) = template_account %}{{ s }}{% endif %}
+      {%- if let Some(e) = self.err("account") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="tpl-dir">Nextcloud folder</label><input class="oc-input oc-mono" id="tpl-dir" name="dir" value="{{ dir }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button><button type="button" class="oc-btn" hx-post="/integrations/templates/test" hx-include="#templates-form" hx-target="#templates-result" hx-swap="innerHTML">Test</button></div>
+      <div id="templates-result"></div>
+    </form>
+  </section>
+  <section class="oc-stack" aria-labelledby="tablet">
+    <h2 class="oc-text-section" id="tablet">Tablet</h2>
+    <form class="oc-form" hx-post="/integrations/tablet" hx-target="#integrations" hx-swap="outerHTML">
+      <div class="oc-field"><label for="tab-captive">Captive portal check</label><input class="oc-input oc-mono" id="tab-captive" name="captive" type="url" inputmode="url" value="{{ captive }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="tab-captive-default"><span class="oc-secondary" id="tab-captive-default">Empty: <span class="oc-mono">{{ captive_default }}</span></span></div>
+      {%- if let Some(e) = self.err("captive") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="tab-ntp">Time server</label><input class="oc-input oc-mono" id="tab-ntp" name="ntp" value="{{ ntp }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="tab-ntp-default"><span class="oc-secondary" id="tab-ntp-default">Empty: <span class="oc-mono">{{ ntp_default }}</span></span></div>
+      {%- if let Some(e) = self.err("ntp") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button></div>
+    </form>
+  </section>
+</div>

@@ -29,6 +29,7 @@ const INSTALL: &str = "3f2b8c1e-0d4a-4b6e-9a57-1c2d3e4f5a6b";
 struct Harness {
     app: axum::Router,
     store: Store,
+    settings: quire::settings::Settings,
     now: Arc<AtomicI64>,
     cookie: String,
 }
@@ -42,6 +43,16 @@ fn closed_port() -> String {
 
 /// Signed in as the owner unless `signed_in` is false; Sync Gateway's admin API at `admin`.
 async fn harness(dir: &std::path::Path, admin: &str, signed_in: bool) -> Harness {
+    harness_with(dir, admin, signed_in, |_| {}).await
+}
+
+/// As [`harness`], with a chance to adjust the state before the app is built.
+async fn harness_with(
+    dir: &std::path::Path,
+    admin: &str,
+    signed_in: bool,
+    tweak: impl FnOnce(&mut AppState),
+) -> Harness {
     let path = dir.join("quire.toml");
     let toml = format!(
         "public_url = \"{ORIGIN}\"\ndata_dir = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"{admin}\"\n",
@@ -53,10 +64,12 @@ async fn harness(dir: &std::path::Path, admin: &str, signed_in: bool) -> Harness
     let now = Arc::new(AtomicI64::new(1_800_000_000));
     let clock = now.clone();
     st.store = st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+    tweak(&mut st);
     let store = st.store.clone();
+    let settings = st.settings.clone();
     let password = quire::web::ensure_owner(store.pool()).await.unwrap().expect("first start creates the owner");
     let app = build(st).await.unwrap().layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
-    let mut h = Harness { app, store, now, cookie: String::new() };
+    let mut h = Harness { app, store, settings, now, cookie: String::new() };
     if signed_in {
         let form = format!("username=owner&password={}&next=/", urlencode(&password));
         let res = h.post("/auth/sign-in", &form).await;
@@ -154,7 +167,7 @@ async fn first_start_creates_the_owner_once() {
 async fn pages_require_sign_in() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), false).await;
-    for uri in ["/", "/devices", "/requests", "/status", "/account"] {
+    for uri in ["/", "/devices", "/requests", "/status", "/account", "/integrations"] {
         let res = h.get(uri).await;
         assert!(res.status().is_redirection(), "{uri}: {}", res.status());
         let to = res.headers()[header::LOCATION].to_str().unwrap();
@@ -174,11 +187,11 @@ async fn every_page_renders_under_the_everyday_profile_with_a_labelled_tab_bar()
     let h = harness(dir.path(), &closed_port(), true).await;
     let res = h.get("/").await;
     assert_eq!(res.headers()[header::LOCATION], "/devices");
-    for uri in ["/devices", "/requests", "/status", "/account"] {
+    for uri in ["/devices", "/requests", "/status", "/account", "/integrations"] {
         let html = h.page(uri).await;
         assert!(html.contains("oc-app--everyday"), "{uri}");
         assert!(html.contains("class=\"oc-tabbar\""), "{uri}");
-        for label in ["Devices", "Requests", "Status"] {
+        for label in ["Devices", "Requests", "Status", "Integrations"] {
             assert!(html.contains(&format!("<span>{label}</span>")), "{uri}: {label}");
         }
         assert!(html.contains(&format!("href=\"{uri}\" aria-current=\"page\"")), "{uri}");
@@ -464,4 +477,310 @@ async fn boox_routes_still_answer_after_the_owner_routes() {
     let res = h.send(r).await;
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
     assert_eq!(res.headers()["x-oss-request-id"], "quire");
+}
+
+// ---- Integrations ----
+
+const APP_PASSWORD: &str = "Zq7:Wörter-9xPLv";
+
+/// A fake Nextcloud: every request needs `ann` / [`APP_PASSWORD`] (else 401); PROPFIND on
+/// `Templates/` lists two templates, a text file and a folder.
+async fn fake_nextcloud() -> String {
+    use axum::extract::Request as Req;
+    use axum::response::IntoResponse;
+    use base64::Engine;
+    const ROOT: &str = "/remote.php/dav/files/ann/";
+    async fn handle(req: Req) -> Response {
+        let want = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("ann:{APP_PASSWORD}")));
+        if req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(want.as_str()) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let r = |href: &str, props: &str| {
+            format!(
+                "<d:response><d:href>{ROOT}{href}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+        };
+        let file = "<d:resourcetype/><d:getcontentlength>3</d:getcontentlength>";
+        let dir = "<d:resourcetype><d:collection/></d:resourcetype>";
+        let body = [
+            r("Templates/", dir),
+            r("Templates/Lined.pdf", file),
+            r("Templates/Grid.PNG", file),
+            r("Templates/readme.txt", file),
+            r("Templates/Old/", dir),
+        ]
+        .concat();
+        let xml = format!(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">{body}</d:multistatus>"#);
+        (StatusCode::MULTI_STATUS, xml).into_response()
+    }
+    let app = axum::Router::new().fallback(handle);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("http://{addr}{ROOT}")
+}
+
+fn form(pairs: &[(&str, &str)]) -> String {
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        s.append_pair(k, v);
+    }
+    s.finish()
+}
+
+impl Harness {
+    /// Adds a Nextcloud account through the page; its id.
+    async fn add_account(&self, label: &str, url: &str, password: &str) -> String {
+        let res = self
+            .post(
+                "/integrations/nextcloud",
+                &form(&[("label", label), ("url", url), ("user", "ann"), ("password", password)]),
+            )
+            .await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = text(res).await;
+        assert!(html.contains(label), "{html}");
+        let accounts = self.settings.current().nextcloud.clone();
+        accounts.iter().find(|a| a.label == label).expect("account stored").id.clone()
+    }
+
+    async fn fragment(&self, uri: &str, form: &str) -> String {
+        let res = self.post(uri, form).await;
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store", "{uri}");
+        let html = text(res).await;
+        let findings = oc_check::check_html_for(&html, ORIGIN);
+        assert!(findings.is_empty(), "{uri}: {findings:?}");
+        html
+    }
+}
+
+#[tokio::test]
+async fn integrations_requires_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), false).await;
+    let res = h.get("/integrations").await;
+    assert!(res.status().is_redirection());
+    assert!(res.headers()[header::LOCATION].to_str().unwrap().starts_with("/auth/sign-in"));
+    for uri in [
+        "/integrations/nextcloud",
+        "/integrations/nextcloud/x/test",
+        "/integrations/nextcloud/password",
+        "/integrations/nextcloud/x/remove",
+        "/integrations/nextcloud/x/restore",
+        "/integrations/templates",
+        "/integrations/templates/test",
+        "/integrations/tablet",
+    ] {
+        let res = h.post(uri, "label=a&url=http%3A%2F%2Fx%2F&user=u&password=p&ntp=x").await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    assert!(h.settings.current().nextcloud.is_empty());
+    assert_eq!(h.settings.current().ntp_override, None);
+}
+
+#[tokio::test]
+async fn added_account_password_is_never_rendered() {
+    let url = fake_nextcloud().await;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let empty = h.page("/integrations").await;
+    assert!(empty.contains("type=\"password\"") && empty.contains("autocomplete=\"new-password\""), "{empty}");
+
+    let res = h
+        .post(
+            "/integrations/nextcloud",
+            &form(&[("label", "Home"), ("url", &url), ("user", "ann"), ("password", APP_PASSWORD)]),
+        )
+        .await;
+    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
+    let mut seen = vec![text(res).await];
+    let id = h.settings.current().nextcloud[0].id.clone();
+    assert_eq!(h.store.secret(&quire::webdav::secret_id(&id)).await.unwrap().as_deref(), Some(APP_PASSWORD));
+    // The account carries no password; the settings row neither.
+    let rows: Vec<String> =
+        sqlx::query_scalar!(r#"SELECT value AS "v!" FROM setting"#).fetch_all(h.store.pool()).await.unwrap();
+    assert!(rows.iter().all(|r| !r.contains(APP_PASSWORD)), "{rows:?}");
+
+    seen.push(h.page("/integrations").await);
+    seen.push(h.fragment(&format!("/integrations/nextcloud/{id}/test"), "").await);
+    seen.push(h.fragment("/integrations/nextcloud/password", &form(&[("id", &id), ("password", APP_PASSWORD)])).await);
+    seen.push(
+        h.fragment(
+            "/integrations/templates/test",
+            &form(&[("source", "nextcloud"), ("account", &id), ("dir", "Templates")]),
+        )
+        .await,
+    );
+    seen.push(h.page("/integrations").await);
+    // A failed add (bad address) does not echo the password it was given either.
+    seen.push(
+        h.fragment(
+            "/integrations/nextcloud",
+            &form(&[("label", "B"), ("url", "ftp://x/"), ("user", "u"), ("password", "other-Secret-77")]),
+        )
+        .await,
+    );
+    let page = &seen[1];
+    assert!(page.contains("Home") && page.contains("ann"), "{page}");
+    assert!(seen[2].contains("Working"), "{}", seen[2]);
+    assert!(seen[4].contains("2 templates"), "{}", seen[4]);
+    for html in &seen {
+        assert!(!html.contains(APP_PASSWORD) && !html.contains("Zq7"), "{html}");
+        assert!(!html.contains("other-Secret-77"), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn test_button_shows_failing_with_reason() {
+    let url = fake_nextcloud().await;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let wrong = "wrong:Pässword-42";
+    let id = h.add_account("Office", &url, wrong).await;
+    assert!(h.page("/integrations").await.contains("Not tested"));
+
+    let html = h.fragment(&format!("/integrations/nextcloud/{id}/test"), "").await;
+    assert!(html.contains("Failing"), "{html}");
+    assert!(html.contains("Nextcloud refused the user name or app password."), "{html}");
+    assert!(html.contains("2027-01-15 08:00"), "time of the failure: {html}");
+    assert!(html.contains("oc-status--danger"), "{html}");
+    assert!(!html.contains(wrong) && !html.contains("Pässword"), "{html}");
+    // The state survives a reload.
+    let page = h.page("/integrations").await;
+    assert!(page.contains("Failing") && page.contains("refused the user name"), "{page}");
+
+    // Replacing the password resets the state; a new test then works.
+    let html = h.fragment("/integrations/nextcloud/password", &form(&[("id", &id), ("password", APP_PASSWORD)])).await;
+    assert!(html.contains("Not tested"), "{html}");
+    let html = h.fragment(&format!("/integrations/nextcloud/{id}/test"), "").await;
+    assert!(html.contains("Working") && !html.contains("Failing"), "{html}");
+
+    // Unreachable: a clear reason too.
+    let dead = h.add_account("Dead", &format!("{}/remote.php/dav/files/ann/", closed_port()), APP_PASSWORD).await;
+    let html = h.fragment(&format!("/integrations/nextcloud/{dead}/test"), "").await;
+    assert!(html.contains("Nextcloud could not be reached."), "{html}");
+    assert_eq!(h.post("/integrations/nextcloud/nope/test", "").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn remove_then_undo_keeps_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness_with(dir.path(), &closed_port(), true, |st| {
+        st.accounts = quire::web::Accounts::new(Duration::from_millis(400));
+    })
+    .await;
+    let id = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let secret = quire::webdav::secret_id(&id);
+
+    let html = h.fragment(&format!("/integrations/nextcloud/{id}/remove"), "").await;
+    assert!(html.contains("Removed &#39;Home&#39;") && html.contains("Undo"), "{html}");
+    assert!(html.contains(&format!("hx-post=\"/integrations/nextcloud/{id}/restore\"")), "{html}");
+    assert!(h.settings.current().nextcloud.is_empty(), "gone from Settings at once");
+    assert!(h.store.secret(&secret).await.unwrap().is_some(), "secret kept during the window");
+
+    h.fragment(&format!("/integrations/nextcloud/{id}/restore"), "").await;
+    assert_eq!(h.settings.current().nextcloud.len(), 1);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(h.store.secret(&secret).await.unwrap().is_some(), "Undo keeps the secret");
+
+    // Without Undo the secret goes when the window ends, and Undo is then too late.
+    h.fragment(&format!("/integrations/nextcloud/{id}/remove"), "").await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(h.store.secret(&secret).await.unwrap().is_none());
+    let html = h.fragment(&format!("/integrations/nextcloud/{id}/restore"), "").await;
+    assert!(html.contains("Undo is no longer possible"), "{html}");
+    assert!(h.settings.current().nextcloud.is_empty());
+}
+
+#[tokio::test]
+async fn removing_the_template_account_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let id = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.fragment("/integrations/templates", &form(&[("source", "nextcloud"), ("account", &id), ("dir", "Templates")]))
+        .await;
+    let html = h.fragment(&format!("/integrations/nextcloud/{id}/remove"), "").await;
+    assert!(html.contains("Used for templates. Change the template source first."), "{html}");
+    assert_eq!(h.settings.current().nextcloud.len(), 1);
+    // Other settings still save.
+    h.fragment("/integrations/tablet", &form(&[("captive", ""), ("ntp", "ntp.example.org")])).await;
+    assert_eq!(h.settings.current().ntp_override.as_deref(), Some("ntp.example.org"));
+}
+
+#[tokio::test]
+async fn a_restart_during_the_undo_window_leaves_no_orphan_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let keep = h.add_account("Keep", "https://a.example/", APP_PASSWORD).await;
+    let gone = h.add_account("Gone", "https://b.example/", APP_PASSWORD).await;
+    h.fragment(&format!("/integrations/nextcloud/{gone}/remove"), "").await;
+    // "Restart": the window's task never ran; the next start cleans up.
+    let cfg = quire::config::load(&dir.path().join("quire.toml")).unwrap();
+    let st = AppState::open(cfg).await.unwrap();
+    assert!(st.store.secret(&quire::webdav::secret_id(&gone)).await.unwrap().is_none());
+    assert!(st.store.secret(&quire::webdav::secret_id(&keep)).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn template_source_switch_applies_to_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let t = dir.path().join("tpl");
+    std::fs::create_dir(&t).unwrap();
+    std::fs::write(t.join("Weekly.pdf"), b"x").unwrap();
+    std::fs::write(t.join("Dots.png"), b"x").unwrap();
+    std::fs::write(t.join("notes.txt"), b"x").unwrap();
+    let hub = || async {
+        let r = Request::get("/templates/hub").header(header::HOST, HOST).body(Body::empty()).unwrap();
+        text(h.send(r).await).await
+    };
+    assert!(!hub().await.contains("Weekly.pdf"));
+
+    let path = t.to_str().unwrap();
+    let html = h.fragment("/integrations/templates/test", &form(&[("source", "local"), ("path", path)])).await;
+    assert!(html.contains("2 templates"), "{html}");
+    h.fragment("/integrations/templates", &form(&[("source", "local"), ("path", path)])).await;
+    assert!(hub().await.contains("Weekly.pdf"));
+    let page = h.page("/integrations").await;
+    assert!(page.contains(path), "the saved folder is shown: {page}");
+
+    h.fragment("/integrations/templates", &form(&[("source", "none")])).await;
+    assert!(!hub().await.contains("Weekly.pdf"));
+    assert_eq!(h.settings.current().templates, quire::settings::TemplateSource::None);
+}
+
+#[tokio::test]
+async fn invalid_values_are_shown_at_their_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let html = h.fragment("/integrations/tablet", &form(&[("captive", "ftp://x.example/"), ("ntp", "")])).await;
+    assert!(html.contains("Use an http or https address."), "{html}");
+    let html = h.fragment("/integrations/tablet", &form(&[("captive", ""), ("ntp", "ntp.example.org/x")])).await;
+    assert!(html.contains("Enter a host name only"), "{html}");
+    let html = h.fragment("/integrations/templates", &form(&[("source", "local"), ("path", "relative/dir")])).await;
+    assert!(html.contains("Enter an absolute path"), "{html}");
+    let html = h
+        .fragment(
+            "/integrations/nextcloud",
+            &form(&[("label", "X"), ("url", "not a url"), ("user", "u"), ("password", "p")]),
+        )
+        .await;
+    assert!(html.contains("Use an http or https address."), "{html}");
+    assert_eq!(*h.settings.current(), quire::settings::Integrations::default());
+
+    // Valid values are saved and shown; the default is named.
+    let html = h
+        .fragment("/integrations/tablet", &form(&[("captive", "http://portal.example/ok"), ("ntp", "ntp.example.org")]))
+        .await;
+    assert!(html.contains("Saved."), "{html}");
+    let i = h.settings.current();
+    assert_eq!(i.captive_portal_url.as_ref().map(url::Url::as_str), Some("http://portal.example/ok"));
+    assert_eq!(i.ntp_override.as_deref(), Some("ntp.example.org"));
+    let page = h.page("/integrations").await;
+    assert!(page.contains("ntp.example.org") && page.contains("ptbtime1.ptb.de"), "{page}");
+    // An address with user info is stored without it.
+    h.add_account("Info", "https://ann:pw-in-url@cloud.example/dav/", "p").await;
+    let stored = h.settings.current().nextcloud[0].url.to_string();
+    assert_eq!(stored, "https://cloud.example/dav/");
 }

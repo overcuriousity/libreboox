@@ -63,6 +63,20 @@ fn bad(msg: String) -> Error {
     Error::Config(msg)
 }
 
+/// The setting a refused value belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Ntp,
+    CaptivePortal,
+    NextcloudUrl,
+    TemplatePath,
+    TemplateAccount,
+}
+
+fn invalid(field: Field, msg: String) -> Error {
+    Error::Invalid { field, msg }
+}
+
 /// A stored value that does not parse falls back to the default; only the key is logged, never the value.
 fn decode<T: DeserializeOwned>(rows: &[(String, String)], key: &str) -> Option<T> {
     let (_, v) = rows.iter().find(|(k, _)| k == key)?;
@@ -85,25 +99,37 @@ impl Integrations {
         if let Some(h) = &self.ntp_override
             && (h.is_empty() || h.contains(|c: char| c == '/' || c.is_whitespace()))
         {
-            return Err(bad(format!("The NTP host must be a bare host name; got {h:?}.")));
+            return Err(invalid(Field::Ntp, format!("The NTP host must be a bare host name; got {h:?}.")));
         }
         if let Some(u) = &self.captive_portal_url
             && !is_http(u)
         {
-            return Err(bad(format!("The captive portal address must be http or https; got {u}.")));
+            return Err(invalid(
+                Field::CaptivePortal,
+                format!("The captive portal address must be http or https; got {u}."),
+            ));
         }
         if let Some(a) = self.nextcloud.iter().find(|a| !is_http(&a.url)) {
-            return Err(bad(format!("The Nextcloud address of {:?} must be http or https.", a.label)));
+            return Err(invalid(
+                Field::NextcloudUrl,
+                format!("The Nextcloud address of {:?} must be http or https.", a.label),
+            ));
         }
         match &self.templates {
             TemplateSource::None => {}
             TemplateSource::Local(p) if !p.is_absolute() => {
-                return Err(bad(format!("The template folder must be an absolute path; got {}.", p.display())));
+                return Err(invalid(
+                    Field::TemplatePath,
+                    format!("The template folder must be an absolute path; got {}.", p.display()),
+                ));
             }
             TemplateSource::Local(_) => {}
             TemplateSource::Nextcloud { account, .. } => {
                 if !self.nextcloud.iter().any(|a| a.id == *account) {
-                    return Err(bad("The template source names a Nextcloud account that does not exist.".into()));
+                    return Err(invalid(
+                        Field::TemplateAccount,
+                        "The template source names a Nextcloud account that does not exist.".into(),
+                    ));
                 }
             }
         }

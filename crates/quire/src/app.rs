@@ -27,6 +27,8 @@ pub struct AppState {
     pub auth: AuthState,
     pub gateway: Gateway,
     pub settings: Settings,
+    /// Nextcloud account state and pending removals (memory only).
+    pub accounts: crate::web::Accounts,
 }
 
 impl AppState {
@@ -38,7 +40,14 @@ impl AppState {
         let auth = AuthState::new(store.pool().clone(), dep, cfg.kit.auth.clone(), APP, BRANDING, APP).await?;
         let gateway = Gateway::new(&cfg.gateway, store.uid())?;
         let settings = Settings::load(&store).await?;
-        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings })
+        // A restart inside a removal's Undo window would otherwise keep that account's secret forever.
+        let keep: Vec<String> = settings.current().nextcloud.iter().map(|a| crate::webdav::secret_id(&a.id)).collect();
+        let pruned = store.prune_secrets(&crate::webdav::secret_id(""), &keep).await?;
+        if pruned > 0 {
+            tracing::info!("Deleted {pruned} app password(s) of removed Nextcloud accounts");
+        }
+        let accounts = crate::web::Accounts::default();
+        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts })
     }
 }
 

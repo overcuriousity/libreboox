@@ -1,8 +1,9 @@
-//! The owner's web UI: devices, the request record, status and the account. Every page sits behind
+//! The owner's web UI: devices, integrations, the request record, status and the account. Every page sits behind
 //! sign-in and uses the everyday profile.
 
 mod account;
 mod devices;
+mod integrations;
 mod requests;
 mod status;
 
@@ -20,6 +21,8 @@ use time::OffsetDateTime;
 
 use crate::app::{AppState, BRANDING};
 use crate::error::Error;
+
+pub use integrations::Accounts;
 
 /// The one account, created on first start.
 pub const OWNER: &str = "owner";
@@ -47,6 +50,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(home))
         .merge(devices::routes())
+        .merge(integrations::routes())
         .merge(requests::routes())
         .merge(status::routes())
         .merge(account::routes())
@@ -77,8 +81,9 @@ impl FromRequestParts<AppState> for Ctx {
 }
 
 /// The kit's vocabulary has no tablet or pulse icon; these are the nearest meanings.
-const NAV: [(&str, Icon, &str); 4] = [
+const NAV: [(&str, Icon, &str); 5] = [
     ("/devices", Icon::Notes, "Devices"),
+    ("/integrations", Icon::Link, "Integrations"),
     ("/requests", Icon::Timeline, "Requests"),
     ("/status", Icon::Info, "Status"),
     ("/account", Icon::Account, "Account"),

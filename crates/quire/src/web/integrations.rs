@@ -1,0 +1,603 @@
+//! Integrations: Nextcloud accounts, the template source, and the values the tablet is given.
+//!
+//! App passwords are written to the secret table and never rendered, logged or echoed back.
+//! Account state (working, failing) lives in memory only, so it reads "Not tested" after a restart.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use askama::Template;
+use axum::extract::{Path, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use oc_kit::OcError;
+use oc_kit::ui::{Button, Html, HxAttrs, Icon, IconSize, Notice, Select};
+use rand::RngExt;
+use serde::Deserialize;
+use url::Url;
+
+use super::{Ctx, everyday, when};
+use crate::app::AppState;
+use crate::boox::cluster::DEFAULT_NTP;
+use crate::error::Error;
+use crate::settings::{Field, NextcloudAccount, TemplateSource};
+use crate::webdav::{Webdav, secret_id};
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/integrations", get(page))
+        .route("/integrations/nextcloud", post(add))
+        .route("/integrations/nextcloud/password", post(replace_password))
+        .route("/integrations/nextcloud/{id}/test", post(test))
+        .route("/integrations/nextcloud/{id}/remove", post(remove))
+        .route("/integrations/nextcloud/{id}/restore", post(restore))
+        .route("/integrations/templates", post(save_templates))
+        .route("/integrations/templates/test", post(test_templates))
+        .route("/integrations/tablet", post(save_tablet))
+}
+
+/// The last result of a check against one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Health {
+    Working {
+        at: i64,
+    },
+    /// `why` is a `WebdavError` message (or the missing-password sentence): never a secret.
+    Failing {
+        at: i64,
+        why: String,
+    },
+}
+
+struct Removed {
+    account: NextcloudAccount,
+    index: usize,
+    /// Tells this removal's expiry apart from an earlier one of the same account.
+    seq: u64,
+}
+
+struct Inner {
+    undo: Duration,
+    health: Mutex<HashMap<String, Health>>,
+    removed: tokio::sync::Mutex<(u64, HashMap<String, Removed>)>,
+}
+
+/// Account state and removals still inside their Undo window. Cheap to clone.
+#[derive(Clone)]
+pub struct Accounts(Arc<Inner>);
+
+impl Default for Accounts {
+    fn default() -> Self {
+        Self::new(Self::UNDO)
+    }
+}
+
+impl Accounts {
+    /// How long a removed account can be restored; its app password is deleted afterwards.
+    pub const UNDO: Duration = Duration::from_secs(10);
+
+    pub fn new(undo: Duration) -> Self {
+        Self(Arc::new(Inner {
+            undo,
+            health: Mutex::new(HashMap::new()),
+            removed: tokio::sync::Mutex::new((0, HashMap::new())),
+        }))
+    }
+
+    pub fn health(&self, id: &str) -> Option<Health> {
+        self.0.health.lock().unwrap_or_else(PoisonError::into_inner).get(id).cloned()
+    }
+
+    /// Records a check's outcome at `at` (Unix seconds).
+    pub fn record(&self, id: &str, at: i64, outcome: Result<(), String>) {
+        let h = match outcome {
+            Ok(()) => Health::Working { at },
+            Err(why) => Health::Failing { at, why },
+        };
+        self.0.health.lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), h);
+    }
+
+    fn forget(&self, id: &str) {
+        self.0.health.lock().unwrap_or_else(PoisonError::into_inner).remove(id);
+    }
+}
+
+const NO_PASSWORD: &str = "No app password is stored. Replace it.";
+const USED_FOR_TEMPLATES: &str = "Used for templates. Change the template source first.";
+const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
+
+/// The input a refused value belongs to, and what the owner should do.
+fn field_message(field: Field) -> (&'static str, &'static str) {
+    match field {
+        Field::Ntp => ("ntp", "Enter a host name only, like ntp.example.org."),
+        Field::CaptivePortal => ("captive", "Use an http or https address."),
+        Field::NextcloudUrl => ("url", "Use an http or https address."),
+        Field::TemplatePath => ("path", "Enter an absolute path, like /srv/templates."),
+        Field::TemplateAccount => ("account", "Choose a Nextcloud account."),
+    }
+}
+
+/// Escaped text for an element or attribute. The colon is an entity too: owner-entered addresses
+/// are shown as data, never as links, and `oc-check` reads a literal `https://` as a link.
+fn addr(s: &str) -> Html {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&#38;"),
+            '<' => o.push_str("&#60;"),
+            '>' => o.push_str("&#62;"),
+            '"' => o.push_str("&#34;"),
+            '\'' => o.push_str("&#39;"),
+            ':' => o.push_str("&#58;"),
+            c => o.push(c),
+        }
+    }
+    Html::raw(o)
+}
+
+fn badge(kind: &str, icon: Icon, word: &str) -> Html {
+    Html::raw(format!(
+        "<span class=\"oc-status oc-status--{kind}\">{}<span>{word}</span></span>",
+        icon.sized(IconSize::Row)
+    ))
+}
+
+fn utc(at: i64) -> String {
+    format!("{} UTC", when(Some(at)))
+}
+
+struct Row {
+    id: String,
+    label: String,
+    url: Html,
+    user: String,
+    status: Html,
+    detail: Option<String>,
+}
+
+/// What the forms hold when they are rendered again after a refusal (never a password).
+#[derive(Default)]
+struct Draft {
+    add: AddDraft,
+    templates: Option<TemplatesForm>,
+    tablet: Option<TabletForm>,
+    /// Input name → message.
+    errors: Vec<(&'static str, String)>,
+}
+
+#[derive(Default)]
+struct AddDraft {
+    label: String,
+    url: String,
+    user: String,
+}
+
+impl Draft {
+    fn error(name: &'static str, msg: impl Into<String>) -> Self {
+        Self { errors: vec![(name, msg.into())], ..Self::default() }
+    }
+
+    fn refused(mut self, e: Error) -> Result<Self, Error> {
+        match e {
+            Error::Invalid { field, .. } => {
+                let (name, msg) = field_message(field);
+                self.errors.push((name, msg.into()));
+                Ok(self)
+            }
+            e => Err(e),
+        }
+    }
+}
+
+#[derive(Template)]
+#[template(path = "integrations.html")]
+struct View {
+    accounts: Vec<Row>,
+    add: AddDraft,
+    add_url: Html,
+    password_account: Option<Select>,
+    source: Select,
+    template_account: Option<Select>,
+    path: String,
+    dir: String,
+    captive: Html,
+    captive_default: Html,
+    ntp: String,
+    ntp_default: String,
+    errors: Vec<(&'static str, String)>,
+}
+
+impl View {
+    fn err(&self, name: &str) -> Option<Html> {
+        self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
+    }
+}
+
+fn select(name: &str, label: &str, options: Vec<(String, String)>, selected: &str) -> Select {
+    Select { name: name.into(), label: label.into(), options, selected: selected.into(), attrs: HxAttrs::new() }
+}
+
+fn view(st: &AppState, d: Draft) -> View {
+    let integ = st.settings.current();
+    let accounts = integ
+        .nextcloud
+        .iter()
+        .map(|a| {
+            let (status, detail) = match st.accounts.health(&a.id) {
+                None => (badge("none", Icon::Info, "Not tested"), None),
+                Some(Health::Working { at }) => (badge("success", Icon::Success, "Working"), Some(utc(at))),
+                Some(Health::Failing { at, why }) => {
+                    (badge("danger", Icon::Danger, "Failing"), Some(format!("{why} {}", utc(at))))
+                }
+            };
+            Row {
+                id: a.id.clone(),
+                label: a.label.clone(),
+                url: addr(a.url.as_str()),
+                user: a.user.clone(),
+                status,
+                detail,
+            }
+        })
+        .collect::<Vec<_>>();
+    let options: Vec<(String, String)> = integ.nextcloud.iter().map(|a| (a.id.clone(), a.label.clone())).collect();
+    let tpl = d.templates.unwrap_or_else(|| TemplatesForm::from(&integ.templates));
+    let tablet = d.tablet.unwrap_or_else(|| TabletForm {
+        captive: integ.captive_portal_url.as_ref().map(|u| u.to_string()).unwrap_or_default(),
+        ntp: integ.ntp_override.clone().unwrap_or_default(),
+    });
+    let sources = [("none", "None"), ("local", "Folder on this server"), ("nextcloud", "Nextcloud folder")]
+        .map(|(v, t)| (v.to_owned(), t.to_owned()))
+        .to_vec();
+    View {
+        password_account: (!options.is_empty()).then(|| select("id", "Account", options.clone(), "")),
+        template_account: (!options.is_empty())
+            .then(|| select("account", "Nextcloud account", options, tpl.account.as_deref().unwrap_or(""))),
+        source: select("source", "Source", sources, &tpl.source),
+        path: tpl.path.unwrap_or_default(),
+        dir: tpl.dir.unwrap_or_default(),
+        accounts,
+        add_url: addr(&d.add.url),
+        add: d.add,
+        captive: addr(&tablet.captive),
+        captive_default: addr(&format!("{}/generate_204", st.cfg.base())),
+        ntp: tablet.ntp,
+        ntp_default: DEFAULT_NTP.join(", "),
+        errors: d.errors,
+    }
+}
+
+/// The whole section, plus any out-of-band notices.
+fn answer(st: &AppState, d: Draft, notices: Vec<Notice>) -> Response {
+    let mut parts = vec![Html::render(&view(st, d))];
+    parts.extend(notices.into_iter().map(Notice::oob));
+    Html::join(parts).into_response()
+}
+
+fn done(text: String) -> Notice {
+    Notice::success(text).autohide(oc_kit::trash::UNDO_MS)
+}
+
+fn not_found() -> Error {
+    Error::Kit(OcError::NotFound)
+}
+
+fn account(st: &AppState, id: &str) -> Result<NextcloudAccount, Error> {
+    st.settings.current().nextcloud.iter().find(|a| a.id == id).cloned().ok_or_else(not_found)
+}
+
+/// A client with the stored app password, or the sentence saying why there is none.
+async fn client(st: &AppState, a: &NextcloudAccount) -> Result<Result<Webdav, String>, Error> {
+    let Some(pw) = st.store.secret(&secret_id(&a.id)).await? else {
+        return Ok(Err(NO_PASSWORD.into()));
+    };
+    Ok(Webdav::new(a, &pw).map_err(|e| e.to_string()))
+}
+
+async fn page(State(st): State<AppState>, ctx: Ctx) -> Response {
+    let body = Html::render(&view(&st, Draft::default()));
+    everyday(&ctx, "/integrations", "Integrations", body).into_response()
+}
+
+#[derive(Deserialize)]
+struct AddForm {
+    label: String,
+    url: String,
+    user: String,
+    password: String,
+}
+
+fn new_id() -> String {
+    let mut b = [0u8; 8];
+    rand::rng().fill(&mut b);
+    hex::encode(b)
+}
+
+async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
+    let (label, user) = (f.label.trim().to_owned(), f.user.trim().to_owned());
+    let mut d =
+        Draft { add: AddDraft { label: label.clone(), url: f.url.clone(), user: user.clone() }, ..Draft::default() };
+    if label.is_empty() {
+        d.errors.push(("label", "Enter a label.".into()));
+    }
+    if user.is_empty() {
+        d.errors.push(("user", "Enter the user name.".into()));
+    }
+    if f.password.is_empty() {
+        d.errors.push(("password", "Enter the app password.".into()));
+    }
+    let url = Url::parse(f.url.trim()).ok();
+    if url.is_none() {
+        let (name, msg) = field_message(Field::NextcloudUrl);
+        d.errors.push((name, msg.into()));
+    }
+    let Some(mut url) = url.filter(|_| d.errors.is_empty()) else {
+        return Ok(answer(&st, d, vec![]));
+    };
+    // User info in the address would be a second, visible copy of the credentials.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    let account = NextcloudAccount { id: new_id(), label: label.clone(), url, user };
+    let secret = secret_id(&account.id);
+    st.store.set_secret(&secret, &f.password).await?;
+    let pushed = account.clone();
+    if let Err(e) = st.settings.update(&st.store, move |i| i.nextcloud.push(pushed)).await {
+        st.store.delete_secret(&secret).await?;
+        let d = d.refused(e)?;
+        return Ok(answer(&st, d, vec![]));
+    }
+    Ok(answer(&st, Draft::default(), vec![done(format!("Added '{label}'"))]))
+}
+
+#[derive(Deserialize)]
+struct PasswordForm {
+    id: String,
+    password: String,
+}
+
+async fn replace_password(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    Form(f): Form<PasswordForm>,
+) -> Result<Response, Error> {
+    let a = account(&st, &f.id)?;
+    if f.password.is_empty() {
+        return Ok(answer(&st, Draft::error("new-password", "Enter the app password."), vec![]));
+    }
+    st.store.set_secret(&secret_id(&a.id), &f.password).await?;
+    st.accounts.forget(&a.id);
+    Ok(answer(&st, Draft::default(), vec![done(format!("Replaced the password of '{}'", a.label))]))
+}
+
+async fn test(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+    let a = account(&st, &id)?;
+    let outcome = match client(&st, &a).await? {
+        Ok(dav) => dav.check().await.map_err(|e| e.to_string()),
+        Err(why) => Err(why),
+    };
+    st.accounts.record(&id, (st.store.clock)(), outcome);
+    Ok(answer(&st, Draft::default(), vec![]))
+}
+
+async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+    let integ = st.settings.current();
+    let index = integ.nextcloud.iter().position(|a| a.id == id).ok_or_else(not_found)?;
+    let a = integ.nextcloud[index].clone();
+    let used = |t: &TemplateSource| matches!(t, TemplateSource::Nextcloud { account, .. } if *account == id);
+    if used(&integ.templates) {
+        return Ok(answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]));
+    }
+    let mut removed = st.accounts.0.removed.lock().await;
+    match st.settings.update(&st.store, |i| i.nextcloud.retain(|x| x.id != id)).await {
+        Ok(()) => {}
+        // The template source was pointed at it in the meantime.
+        Err(Error::Invalid { field: Field::TemplateAccount, .. }) => {
+            return Ok(answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]));
+        }
+        Err(e) => return Err(e),
+    }
+    removed.0 += 1;
+    let seq = removed.0;
+    removed.1.insert(id.clone(), Removed { account: a.clone(), index, seq });
+    drop(removed);
+    st.accounts.forget(&id);
+    let (accounts, store, key) = (st.accounts.clone(), st.store.clone(), id.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(accounts.0.undo).await;
+        let mut removed = accounts.0.removed.lock().await;
+        if removed.1.get(&key).is_some_and(|r| r.seq == seq) {
+            removed.1.remove(&key);
+            if let Err(e) = store.delete_secret(&secret_id(&key)).await {
+                tracing::warn!("Could not delete a removed account's app password: {e}");
+            }
+        }
+    });
+    let undo = Button::default("Undo").attrs(
+        HxAttrs::post(format!("/integrations/nextcloud/{id}/restore")).target("#integrations").swap("outerHTML"),
+    );
+    let notice = Notice::success(format!("Removed '{}'", a.label)).action(undo).autohide(oc_kit::trash::UNDO_MS);
+    Ok(answer(&st, Draft::default(), vec![notice]))
+}
+
+async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+    let mut removed = st.accounts.0.removed.lock().await;
+    let Some(r) = removed.1.remove(&id) else {
+        drop(removed);
+        if st.settings.current().nextcloud.iter().any(|a| a.id == id) {
+            return Ok(answer(&st, Draft::default(), vec![]));
+        }
+        return Ok(answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]));
+    };
+    let back = r.account.clone();
+    let at = r.index;
+    let result = st
+        .settings
+        .update(&st.store, move |i| {
+            if !i.nextcloud.iter().any(|a| a.id == back.id) {
+                let at = at.min(i.nextcloud.len());
+                i.nextcloud.insert(at, back);
+            }
+        })
+        .await;
+    if let Err(e) = result {
+        removed.1.insert(id, r);
+        return Err(e);
+    }
+    Ok(answer(&st, Draft::default(), vec![]))
+}
+
+#[derive(Deserialize, Default)]
+struct TemplatesForm {
+    source: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    account: Option<String>,
+    #[serde(default)]
+    dir: Option<String>,
+}
+
+impl From<&TemplateSource> for TemplatesForm {
+    fn from(t: &TemplateSource) -> Self {
+        match t {
+            TemplateSource::None => Self { source: "none".into(), ..Self::default() },
+            TemplateSource::Local(p) => {
+                Self { source: "local".into(), path: Some(p.display().to_string()), ..Self::default() }
+            }
+            TemplateSource::Nextcloud { account, dir } => Self {
+                source: "nextcloud".into(),
+                account: Some(account.clone()),
+                dir: Some(dir.clone()),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl TemplatesForm {
+    /// The source the form names, or the input and message to show.
+    fn source(&self) -> Result<TemplateSource, (&'static str, &'static str)> {
+        let text = |o: &Option<String>| o.as_deref().unwrap_or("").trim().to_owned();
+        match self.source.as_str() {
+            "none" => Ok(TemplateSource::None),
+            "local" => match text(&self.path) {
+                p if p.is_empty() => Err(field_message(Field::TemplatePath)),
+                p => Ok(TemplateSource::Local(PathBuf::from(p))),
+            },
+            "nextcloud" => match text(&self.account) {
+                a if a.is_empty() => Err(field_message(Field::TemplateAccount)),
+                account => Ok(TemplateSource::Nextcloud { account, dir: text(&self.dir) }),
+            },
+            _ => Err(("source", "Choose a source.")),
+        }
+    }
+}
+
+async fn save_templates(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    Form(f): Form<TemplatesForm>,
+) -> Result<Response, Error> {
+    let source = match f.source() {
+        Ok(s) => s,
+        Err((name, msg)) => {
+            let d = Draft { templates: Some(f), errors: vec![(name, msg.into())], ..Draft::default() };
+            return Ok(answer(&st, d, vec![]));
+        }
+    };
+    if let Err(e) = st.settings.update(&st.store, |i| i.templates = source).await {
+        let d = Draft { templates: Some(f), ..Draft::default() }.refused(e)?;
+        return Ok(answer(&st, d, vec![]));
+    }
+    Ok(answer(&st, Draft::default(), vec![done("Saved.".into())]))
+}
+
+fn is_template(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.ends_with(".pdf") || n.ends_with(".png")
+}
+
+fn found(n: usize) -> Notice {
+    match n {
+        0 => Notice::warning("No PDF or PNG files found."),
+        1 => Notice::success("1 template found."),
+        n => Notice::success(format!("{n} templates found.")),
+    }
+}
+
+/// Tries the source in the form without saving it; answers one notice.
+async fn test_templates(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    Form(f): Form<TemplatesForm>,
+) -> Result<Response, Error> {
+    let notice = match f.source() {
+        Err((_, msg)) => Notice::danger(msg),
+        Ok(TemplateSource::None) => Notice::info("No source chosen."),
+        Ok(TemplateSource::Local(p)) if !p.is_absolute() => Notice::danger(field_message(Field::TemplatePath).1),
+        Ok(TemplateSource::Local(p)) => {
+            if tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_dir()) {
+                found(crate::boox::templates::list(&p).await.len())
+            } else {
+                Notice::danger("The folder cannot be read.")
+            }
+        }
+        Ok(TemplateSource::Nextcloud { account: id, dir }) => {
+            let a = account(&st, &id)?;
+            let listed = match client(&st, &a).await? {
+                Ok(dav) => dav.list(&dir).await.map_err(|e| e.to_string()),
+                Err(why) => Err(why),
+            };
+            let now = (st.store.clock)();
+            match listed {
+                Ok(files) => {
+                    st.accounts.record(&id, now, Ok(()));
+                    found(files.iter().filter(|f| is_template(&f.name)).count())
+                }
+                Err(why) => {
+                    st.accounts.record(&id, now, Err(why.clone()));
+                    Notice::danger(why)
+                }
+            }
+        }
+    };
+    Ok(Html::from(notice).into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct TabletForm {
+    #[serde(default)]
+    captive: String,
+    #[serde(default)]
+    ntp: String,
+}
+
+async fn save_tablet(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<TabletForm>) -> Result<Response, Error> {
+    let captive = match f.captive.trim() {
+        "" => None,
+        s => match Url::parse(s) {
+            Ok(u) => Some(u),
+            Err(_) => {
+                let (name, msg) = field_message(Field::CaptivePortal);
+                let d = Draft { tablet: Some(f), errors: vec![(name, msg.into())], ..Draft::default() };
+                return Ok(answer(&st, d, vec![]));
+            }
+        },
+    };
+    let ntp = Some(f.ntp.trim().to_owned()).filter(|s| !s.is_empty());
+    let result = st
+        .settings
+        .update(&st.store, |i| {
+            i.captive_portal_url = captive;
+            i.ntp_override = ntp;
+        })
+        .await;
+    if let Err(e) = result {
+        let d = Draft { tablet: Some(f), ..Draft::default() }.refused(e)?;
+        return Ok(answer(&st, d, vec![]));
+    }
+    Ok(answer(&st, Draft::default(), vec![done("Saved.".into())]))
+}
