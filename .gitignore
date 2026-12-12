@@ -2,3 +2,11 @@
 .claude/
 /target
 fixtures/gateway/.secret/
+# keys and local config never go in the repo
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+/config.toml
