@@ -4,6 +4,7 @@
 //! outside the owner UI's origin check and sessions (the tablet is not a browser, and ksync sends a
 //! `SyncGatewaySession` cookie). Everything else goes on to the owner UI, whose fallback records it.
 
+pub mod account;
 pub mod cluster;
 pub mod envelope;
 pub mod sinks;
@@ -116,6 +117,10 @@ const TABLE: &[(Scope, Match, Category)] = &[
     (Api, Is("/devices/reset/password"), Telemetry),
     // Telemetry / Privacy and terms update check.
     (Api, Under("/updateLogs"), Telemetry),
+    // Telemetry / Help, FAQ, user manual (FeedbackService `faqs`, `faqs/category/list`, `faqs/{id}`;
+    // UserManualService `cloudFiles/download/list`): the help sink.
+    (Api, Under("/faqs"), Telemetry),
+    (Api, Is("/cloudFiles/download/list"), Telemetry),
     // Telemetry / Usage limits and feature flags. `service/core/feature` is answered (Task A5).
     (Api, Under("/userPowers"), Telemetry),
     (Api, Is("/deviceconfigs/query"), Telemetry),
@@ -124,6 +129,9 @@ const TABLE: &[(Scope, Match, Category)] = &[
     // Telemetry / Firmware OTA (OnyxOTAService): phase 1 answers no firmware request.
     (Api, Under("/firmware"), Refused),
     (Api, Is("/TpFirmwares/getUpdate"), Refused),
+    // Telemetry / Firmware OTA beta groups (OnyxOTAService `betaGroups/applyBeta`, `cancelBeta`,
+    // `queryBeta`).
+    (Api, Under("/betaGroups"), Refused),
     // Content and store / App store (OnyxOTAService app part, EACCloudService).
     (Api, Under("/apks"), Refused),
     (Api, Under("/app"), Refused),
@@ -377,7 +385,8 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::Telemetry => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Telemetry).await,
         Route::Refused => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
         Route::Companion => crate::companion::handle(st, req).await,
-        Route::Account(_) | Route::Blip | Route::Oss | Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
+        Route::Account(path) => account::handle(st, &path, req).await,
+        Route::Blip | Route::Oss | Route::TemplateHub | Route::TemplateFile(_) => not_implemented(),
         Route::CloudCertificates => match sinks::cloud_certificates(req.uri().query()) {
             Some(res) => res,
             None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
@@ -461,6 +470,10 @@ mod tests {
             (Method::POST, "/api/1/appDatas/uploadData", None, Route::Refused),
             (Method::POST, "/compatible-mode/v1/files", None, Route::Refused),
             (Method::GET, "/api/1/apksx", None, a("/apksx")),
+            (Method::POST, "/api/1/betaGroups/queryBeta", None, Route::Refused),
+            (Method::GET, "/api/1/faqs/category/list", None, Route::Telemetry),
+            (Method::GET, "/api/1/faqs", None, Route::Telemetry),
+            (Method::GET, "/api/1/cloudFiles/download/list", None, Route::Telemetry),
             (Method::GET, "/api/apks", None, Route::Refused),
             (Method::GET, "/apks", None, Route::Unknown),
             (Method::GET, "/devices", None, Route::Unknown),

@@ -208,6 +208,16 @@ async fn revoke_blocks_companion_and_native_tokens() {
         .await
         .unwrap();
     assert_eq!(h.store.device_by_bearer(&bearer).await.unwrap().as_deref(), Some(id));
+    let me = |h: &Harness| {
+        let r = Request::builder()
+            .uri("/api/1/users/me")
+            .header(header::HOST, HOST)
+            .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+            .body(Body::empty())
+            .unwrap();
+        h.app.clone().oneshot(r)
+    };
+    assert_eq!(me(&h).await.unwrap().status(), StatusCode::OK);
     let (s, e) = call(&h, Method::GET, "/api/v1/companion/endpoints", Some(tok), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(e["nativeUid"], h.store.uid());
@@ -221,6 +231,7 @@ async fn revoke_blocks_companion_and_native_tokens() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     assert_eq!(body["code"], -1);
     assert!(h.store.device_by_bearer(&bearer).await.unwrap().is_none());
+    assert_eq!(me(&h).await.unwrap().status(), StatusCode::UNAUTHORIZED);
     let grants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM grants").fetch_one(h.store.pool()).await.unwrap();
     assert_eq!(grants, 0);
     assert!(h.store.list_devices().await.unwrap()[0].revoked);

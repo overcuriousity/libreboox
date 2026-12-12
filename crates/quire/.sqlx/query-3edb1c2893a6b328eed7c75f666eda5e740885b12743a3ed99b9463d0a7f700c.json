@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device SET bearer_expires = ? WHERE id = ? AND revoked = 0 AND bearer_hash = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "3edb1c2893a6b328eed7c75f666eda5e740885b12743a3ed99b9463d0a7f700c"
+}

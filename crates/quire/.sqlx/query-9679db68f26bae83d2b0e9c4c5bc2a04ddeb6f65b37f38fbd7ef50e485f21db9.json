@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT substr(substr(key, ?3), 1, instr(substr(key, ?3) || '/', '/') - 1) AS \"domain!: String\",\n                      COALESCE(SUM(size), 0) AS \"bytes!: i64\"\n               FROM blob WHERE key >= ?1 AND key < ?2 GROUP BY 1 ORDER BY 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "domain!: String",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      },
+      {
+        "name": "bytes!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "9679db68f26bae83d2b0e9c4c5bc2a04ddeb6f65b37f38fbd7ef50e485f21db9"
+}

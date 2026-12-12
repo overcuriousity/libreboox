@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", account AS \"account!\", bearer_expires FROM device\n               WHERE bearer_hash = ?1 AND revoked = 0 AND (?2 OR bearer_expires IS NULL OR bearer_expires > ?3)",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "account!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "bearer_expires",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "device",
+            "name": "bearer_expires"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "4e14733b5135fc80d3b5d6b32c90bc2b9dd03d09329e7f1480f0523498aae2c6"
+}
