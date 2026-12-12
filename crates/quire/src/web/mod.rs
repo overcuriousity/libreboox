@@ -16,6 +16,8 @@ use oc_kit::auth::CurrentUser;
 use oc_kit::identity::{User, password, users};
 use oc_kit::prefs::{PagePrefs, Prefs, PrefsSource};
 use oc_kit::ui::{Html, Icon, Page, Profile, Tab, TabBar, TopBar};
+use std::path::{Path, PathBuf};
+
 use sqlx::SqlitePool;
 use time::OffsetDateTime;
 
@@ -39,11 +41,57 @@ pub async fn ensure_owner(pool: &SqlitePool) -> Result<Option<String>, Error> {
     Ok(Some(pw))
 }
 
+/// The file in the data directory that holds the first password, readable by quire's user only.
+pub const INITIAL_PASSWORD_FILE: &str = "initial-owner-password";
+
+/// On first start, creates the owner and writes its password to [`INITIAL_PASSWORD_FILE`] (mode 0600)
+/// instead of the log, where the journal would keep it. The file is written before the account exists,
+/// so a failed write leaves no owner whose password nobody knows. An existing file is never
+/// overwritten. Returns the file's path when it created the owner.
+pub async fn ensure_owner_to_file(pool: &SqlitePool, data_dir: &Path) -> Result<Option<PathBuf>, Error> {
+    if users::count(pool).await? > 0 {
+        return Ok(None);
+    }
+    let path = data_dir.join(INITIAL_PASSWORD_FILE);
+    let pw = password::generate(20);
+    write_private(&path, &pw).map_err(|e| {
+        Error::Config(format!(
+            "Cannot write the first password to {}: {e}. Remove a leftover file there and start again.",
+            path.display()
+        ))
+    })?;
+    if let Err(e) = users::create(pool, OWNER, "Owner", true, Some(&pw), OffsetDateTime::now_utc()).await {
+        let _ = std::fs::remove_file(&path);
+        return Err(e.into());
+    }
+    Ok(Some(path))
+}
+
+fn write_private(path: &Path, pw: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(pw.as_bytes())?;
+    f.write_all(b"\n")?;
+    f.sync_all()
+}
+
 /// Gives the owner a new password and returns it, for a lost first-run password.
 pub async fn reset_owner_password(pool: &SqlitePool) -> Result<String, Error> {
     let user = users::by_username(pool, OWNER).await?.ok_or(oc_kit::OcError::NotFound)?;
     let pw = password::generate(20);
     users::set_password(pool, user.id, &pw).await?;
+    Ok(pw)
+}
+
+/// [`reset_owner_password`], then removes the first-password file, whose password no longer works.
+pub async fn reset_owner_password_in(pool: &SqlitePool, data_dir: &Path) -> Result<String, Error> {
+    let pw = reset_owner_password(pool).await?;
+    match std::fs::remove_file(data_dir.join(INITIAL_PASSWORD_FILE)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("Could not remove {INITIAL_PASSWORD_FILE}: {e}"),
+    }
     Ok(pw)
 }
 

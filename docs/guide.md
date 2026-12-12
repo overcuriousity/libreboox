@@ -120,13 +120,13 @@ It needs no credentials and checks: the TLS certificate, `/generate_204` → 204
 
 ## 5. First sign-in
 
-The first start creates the account `owner` and logs its password once:
+The first start creates the account `owner` and writes its password to a file only quire's service user can read (the journal only names the file):
 
 ```sh
-journalctl -u quire | grep 'shown once'
+sudo cat /var/lib/quire/initial-owner-password
 ```
 
-Sign in at `https://quire.example.org/`. Under Account you can add a passkey. The first password stays in the journal for as long as the journal keeps it, so replace it right after the first sign-in with `owner-password` (below); the copy in the journal is then useless. If the password is lost, set a new one the same way. Sign-ins made before a reset stay signed in. This runs inside the service's sandbox as the service's own dynamic user (`User=quire`), so it uses the service's data and works while quire runs:
+Sign in at `https://quire.example.org/`. Under Account you can add a passkey. Then replace the first password with `owner-password` (below): that also deletes the file. If the password is lost, set a new one the same way. Sign-ins made before a reset stay signed in. This runs inside the service's sandbox as the service's own dynamic user (`User=quire`), so it uses the service's data and works while quire runs:
 
 ```sh
 systemd-run --pty --wait -p DynamicUser=yes -p User=quire -p StateDirectory=quire \

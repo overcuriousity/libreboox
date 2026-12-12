@@ -81,7 +81,7 @@ async fn run(cli: Cli) -> Result<(), Error> {
         Command::OwnerPassword { config } => {
             let cfg = config::load(&config)?;
             let store = quire::store::Store::open(&cfg.data_dir).await?;
-            let pw = quire::web::reset_owner_password(store.pool()).await?;
+            let pw = quire::web::reset_owner_password_in(store.pool(), &cfg.data_dir).await?;
             println!("New password for {} (shown once): {pw}", quire::web::OWNER);
             Ok(())
         }
@@ -104,8 +104,8 @@ async fn run(cli: Cli) -> Result<(), Error> {
 async fn serve(cfg: config::Config) -> Result<(), Error> {
     let bind = cfg.bind;
     let st = app::AppState::open(cfg).await?;
-    if let Some(pw) = quire::web::ensure_owner(st.store.pool()).await? {
-        tracing::warn!("Created user {} with password {pw} (shown once)", quire::web::OWNER);
+    if let Some(file) = quire::web::ensure_owner_to_file(st.store.pool(), &st.cfg.data_dir).await? {
+        tracing::warn!("Created user {}; its first password is in {}", quire::web::OWNER, file.display());
     }
     let gateway = st.gateway.clone();
     tokio::spawn(async move {

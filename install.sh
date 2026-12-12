@@ -167,7 +167,7 @@ main() {
     say "  Config:   /etc/$app/config.toml"
     say "  Status:   systemctl status $app"
     say "  Logs:     journalctl -u $app -f"
-    say "  Owner:    the first start logs the owner's password once (journalctl -u $app | grep 'shown once')"
+    say "  Owner:    the first start writes the owner's password to /var/lib/$app/initial-owner-password (sudo cat it; owner-password deletes it)"
     say "Next: Sync Gateway and nginx, as $prefix/share/$app/guide.md describes."
   }
 

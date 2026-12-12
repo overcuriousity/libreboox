@@ -13,10 +13,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - `quire serve --config <path>` and `quire check-config --config <path>`: config with an https `public_url`, a loopback Sync Gateway under `[app.gateway]`, and `QUIRE__…` environment overrides.
 - Owner sign-in (oc-kit local passwords and passkeys), `/healthz`, oc-kit security headers and host checks.
-- Owner web UI: devices (one-time enrollment codes, revoke with Undo, last sign-in), the request record filtered by category, and a status page (Gateway admin, database, stored objects). The `owner` account is created on first start with a password printed once; `quire owner-password` sets a new one.
+- Owner web UI: devices (one-time enrollment codes, revoke with Undo, last sign-in), the request record filtered by category, and a status page (Gateway admin, database, stored objects). The `owner` account is created on first start; `quire owner-password` sets a new one.
 
 ### Security
 
+- The first owner password is no longer logged: the first start writes it to `<data_dir>/initial-owner-password` (mode 0600, never overwritten) and logs only the path; `quire owner-password` deletes that file.
 - The request record keeps no device identifier: MACs in any spelling, serial-like words, addresses and any segment with unusual characters become `{id}`, and a listed telemetry path such as `statistics/person/{mac}` is recorded as its rule. Rows stored before are rewritten at every start.
 - Device fingerprints and identity hints are HMAC-SHA256 under an installation key (migration `device_key`; old plain hashes are dropped and bind again).
 - Nextcloud over plain http only for hosts on the local network; a refused Add no longer shows URL user info; the NTP override must be a host or IP literal with an optional port.

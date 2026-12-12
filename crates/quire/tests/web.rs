@@ -856,3 +856,38 @@ async fn owner_undo_keeps_the_grants_and_a_final_revoke_deletes_them() {
     assert_eq!(h.store.purge_revoked_grants().await.unwrap(), 1);
     assert_eq!(grant_count(&h).await, 0);
 }
+
+/// The first password goes to a file only quire can read, never to the log; a reset removes the file.
+#[tokio::test]
+async fn first_password_goes_to_a_private_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let file = quire::web::ensure_owner_to_file(store.pool(), dir.path()).await.unwrap().expect("first start");
+    assert_eq!(file, dir.path().join(quire::web::INITIAL_PASSWORD_FILE));
+    let meta = std::fs::metadata(&file).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    let pw = std::fs::read_to_string(&file).unwrap();
+    let pw = pw.trim_end();
+    assert_eq!(pw.len(), 20);
+    let user = oc_kit::identity::users::by_username(store.pool(), "owner").await.unwrap().unwrap();
+    assert!(user.is_admin);
+    assert!(oc_kit::identity::users::verify_password(store.pool(), "owner", pw).await.unwrap().is_some());
+    // A second start creates nothing and leaves the file alone.
+    assert!(quire::web::ensure_owner_to_file(store.pool(), dir.path()).await.unwrap().is_none());
+    assert!(file.exists());
+    // A reset makes the file's password useless, so it removes the file.
+    quire::web::reset_owner_password_in(store.pool(), dir.path()).await.unwrap();
+    assert!(!file.exists());
+}
+
+/// A file left by an earlier attempt is never overwritten or trusted: the start fails and no owner is made.
+#[tokio::test]
+async fn first_password_refuses_an_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    std::fs::write(dir.path().join(quire::web::INITIAL_PASSWORD_FILE), "stale\n").unwrap();
+    assert!(quire::web::ensure_owner_to_file(store.pool(), dir.path()).await.is_err());
+    assert_eq!(oc_kit::identity::users::count(store.pool()).await.unwrap(), 0);
+    assert_eq!(std::fs::read_to_string(dir.path().join(quire::web::INITIAL_PASSWORD_FILE)).unwrap(), "stale\n");
+}
