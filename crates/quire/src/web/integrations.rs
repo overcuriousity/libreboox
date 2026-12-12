@@ -112,9 +112,10 @@ const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 /// The input a refused value belongs to, and what the owner should do.
 fn field_message(field: Field) -> (&'static str, &'static str) {
     match field {
-        Field::Ntp => ("ntp", "Enter a host name only, like ntp.example.org."),
+        Field::Ntp => ("ntp", "Enter a host name or address, optionally with a port, like ntp.example.org."),
         Field::CaptivePortal => ("captive", "Use an http or https address."),
         Field::NextcloudUrl => ("url", "Use an http or https address."),
+        Field::NextcloudHttp => ("url", "Use https. Plain http is accepted only for an address on your own network."),
         Field::TemplatePath => ("path", "Enter an absolute path, like /srv/templates."),
         Field::TemplateAccount => ("account", "Choose a Nextcloud account."),
     }
@@ -316,10 +317,30 @@ fn new_id() -> String {
     hex::encode(b)
 }
 
+/// The address as the form shows it again after a refusal: user info (a second copy of the
+/// credentials) removed, whether or not the address parses.
+fn without_userinfo(s: &str) -> String {
+    let s = s.trim();
+    if let Ok(mut u) = Url::parse(s)
+        && u.has_host()
+    {
+        let _ = u.set_username("");
+        let _ = u.set_password(None);
+        return u.to_string();
+    }
+    let (scheme, rest) = s.split_once("://").map_or(("", s), |(a, b)| (a, b));
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(end);
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if scheme.is_empty() { format!("{host}{path}") } else { format!("{scheme}://{host}{path}") }
+}
+
 async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
     let (label, user) = (f.label.trim().to_owned(), f.user.trim().to_owned());
-    let mut d =
-        Draft { add: AddDraft { label: label.clone(), url: f.url.clone(), user: user.clone() }, ..Draft::default() };
+    let mut d = Draft {
+        add: AddDraft { label: label.clone(), url: without_userinfo(&f.url), user: user.clone() },
+        ..Draft::default()
+    };
     if label.is_empty() {
         d.errors.push(("label", "Enter a label.".into()));
     }

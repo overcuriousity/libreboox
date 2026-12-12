@@ -757,7 +757,7 @@ async fn invalid_values_are_shown_at_their_field() {
     let html = h.fragment("/integrations/tablet", &form(&[("captive", "ftp://x.example/"), ("ntp", "")])).await;
     assert!(html.contains("Use an http or https address."), "{html}");
     let html = h.fragment("/integrations/tablet", &form(&[("captive", ""), ("ntp", "ntp.example.org/x")])).await;
-    assert!(html.contains("Enter a host name only"), "{html}");
+    assert!(html.contains("Enter a host name or address"), "{html}");
     let html = h.fragment("/integrations/templates", &form(&[("source", "local"), ("path", "relative/dir")])).await;
     assert!(html.contains("Enter an absolute path"), "{html}");
     let html = h
@@ -783,4 +783,43 @@ async fn invalid_values_are_shown_at_their_field() {
     h.add_account("Info", "https://ann:pw-in-url@cloud.example/dav/", "p").await;
     let stored = h.settings.current().nextcloud[0].url.to_string();
     assert_eq!(stored, "https://cloud.example/dav/");
+}
+
+/// A refused Add shows the address again, but never the user info it carried.
+#[tokio::test]
+async fn a_refused_add_does_not_echo_url_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    for (label, url) in [
+        ("", "https://ann:pw-in-url-1@cloud.example/dav/"),
+        ("X", "ftp://ann:pw-in-url-2@cloud.example/"),
+        ("X", "https://ann:pw-in-url-3@cloud .example/"),
+        ("X", "http://ann:pw-in-url-4@cloud.example/"),
+    ] {
+        let html = h
+            .fragment(
+                "/integrations/nextcloud",
+                &form(&[("label", label), ("url", url), ("user", "u"), ("password", "p")]),
+            )
+            .await;
+        assert!(!html.contains("pw-in-url"), "{url}: {html}");
+        assert!(html.contains("cloud"), "the address is shown again: {html}");
+    }
+    assert!(h.settings.current().nextcloud.is_empty());
+    let html = h
+        .fragment(
+            "/integrations/nextcloud",
+            &form(&[("label", "X"), ("url", "http://cloud.example/"), ("user", "u"), ("password", "p")]),
+        )
+        .await;
+    assert!(html.contains("Plain http is accepted only for an address on your own network."), "{html}");
+}
+
+/// The template folder's files are served to anyone who knows the host name; the page says so.
+#[tokio::test]
+async fn the_page_says_template_files_are_public() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/integrations").await;
+    assert!(page.contains("Files in this folder are public."), "{page}");
 }

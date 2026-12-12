@@ -47,10 +47,12 @@ pub struct Integrations {
 const K_TEMPLATES: &str = "templates";
 const K_NTP: &str = "ntp_override";
 const K_CAPTIVE: &str = "captive_portal_url";
-const K_NEXTCLOUD: &str = "nextcloud";
+pub const K_NEXTCLOUD: &str = "nextcloud";
 
 struct Inner {
     current: RwLock<Arc<Integrations>>,
+    /// Keys whose stored row did not parse at load and fell back to the default.
+    unreadable: Vec<&'static str>,
     /// Serialises writers so each update starts from the latest snapshot.
     writer: Arc<tokio::sync::Mutex<()>>,
 }
@@ -69,6 +71,8 @@ pub enum Field {
     Ntp,
     CaptivePortal,
     NextcloudUrl,
+    /// An http address outside the local network.
+    NextcloudHttp,
     TemplatePath,
     TemplateAccount,
 }
@@ -77,13 +81,15 @@ fn invalid(field: Field, msg: String) -> Error {
     Error::Invalid { field, msg }
 }
 
-/// A stored value that does not parse falls back to the default; only the key is logged, never the value.
-fn decode<T: DeserializeOwned>(rows: &[(String, String)], key: &str) -> Option<T> {
+/// A stored value that does not parse falls back to the default and its key is noted in `bad`; only
+/// the key is logged, never the value.
+fn decode<T: DeserializeOwned>(rows: &[(String, String)], key: &'static str, bad: &mut Vec<&'static str>) -> Option<T> {
     let (_, v) = rows.iter().find(|(k, _)| k == key)?;
     match serde_json::from_str(v) {
         Ok(t) => Some(t),
         Err(_) => {
             tracing::warn!("Stored setting {key:?} is unreadable; using its default until the owner saves it again");
+            bad.push(key);
             None
         }
     }
@@ -93,13 +99,78 @@ fn is_http(u: &Url) -> bool {
     matches!(u.scheme(), "http" | "https") && u.has_host()
 }
 
+/// A host on the owner's own network: loopback, private or link-local addresses, `localhost`, a
+/// single-label name, or a name under `.lan`, `.local`, `.home.arpa` or `.internal`.
+fn is_local_host(u: &Url) -> bool {
+    match u.host() {
+        Some(url::Host::Ipv4(a)) => a.is_loopback() || a.is_private() || a.is_link_local(),
+        Some(url::Host::Ipv6(a)) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            !d.contains('.')
+                || [".lan", ".local", ".home.arpa", ".internal", ".localhost"].iter().any(|s| d.ends_with(s))
+        }
+        None => false,
+    }
+}
+
+/// A host name (RFC 1123 labels) or an IP literal, with an optional `:port` in 1..=65535.
+/// A bare IPv6 address is taken whole; with a port it must be in brackets.
+fn is_host_port(s: &str) -> bool {
+    if s.parse::<std::net::Ipv6Addr>().is_ok() {
+        return true;
+    }
+    let (host, port) = if let Some(rest) = s.strip_prefix('[') {
+        let Some((ip, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        match after {
+            "" => return true,
+            p => match p.strip_prefix(':') {
+                Some(p) => ("", Some(p)),
+                None => return false,
+            },
+        }
+    } else {
+        match s.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (s, None),
+        }
+    };
+    let port_ok = port.is_none_or(|p| {
+        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
+    });
+    let host_ok =
+        (host.is_empty() && s.starts_with('[')) || host.parse::<std::net::Ipv4Addr>().is_ok() || is_hostname(host);
+    port_ok && host_ok
+}
+
+fn is_hostname(h: &str) -> bool {
+    let h = h.strip_suffix('.').unwrap_or(h);
+    !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && !l.starts_with('-')
+                && !l.ends_with('-')
+                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 impl Integrations {
     /// What the owner may save. Called by [`Settings::update`] before anything is stored.
     pub fn validate(&self) -> Result<(), Error> {
         if let Some(h) = &self.ntp_override
-            && (h.is_empty() || h.contains(|c: char| c == '/' || c.is_whitespace()))
+            && !is_host_port(h)
         {
-            return Err(invalid(Field::Ntp, format!("The NTP host must be a bare host name; got {h:?}.")));
+            return Err(invalid(
+                Field::Ntp,
+                format!("The NTP host must be a host name or address, with an optional port; got {h:?}."),
+            ));
         }
         if let Some(u) = &self.captive_portal_url
             && !is_http(u)
@@ -113,6 +184,13 @@ impl Integrations {
             return Err(invalid(
                 Field::NextcloudUrl,
                 format!("The Nextcloud address of {:?} must be http or https.", a.label),
+            ));
+        }
+        // The app password goes along as Basic auth: in clear only inside the owner's network.
+        if let Some(a) = self.nextcloud.iter().find(|a| a.url.scheme() == "http" && !is_local_host(&a.url)) {
+            return Err(invalid(
+                Field::NextcloudHttp,
+                format!("The Nextcloud address of {:?} must use https outside the local network.", a.label),
             ));
         }
         match &self.templates {
@@ -146,16 +224,23 @@ impl Settings {
             .into_iter()
             .map(|r| (r.key, r.value))
             .collect();
+        let mut bad = Vec::new();
         let integ = Integrations {
-            templates: decode(&rows, K_TEMPLATES).unwrap_or_default(),
-            ntp_override: decode(&rows, K_NTP).flatten(),
-            captive_portal_url: decode(&rows, K_CAPTIVE).flatten(),
-            nextcloud: decode(&rows, K_NEXTCLOUD).unwrap_or_default(),
+            templates: decode(&rows, K_TEMPLATES, &mut bad).unwrap_or_default(),
+            ntp_override: decode(&rows, K_NTP, &mut bad).flatten(),
+            captive_portal_url: decode(&rows, K_CAPTIVE, &mut bad).flatten(),
+            nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
         };
         Ok(Self(Arc::new(Inner {
             current: RwLock::new(Arc::new(integ)),
+            unreadable: bad,
             writer: Arc::new(tokio::sync::Mutex::new(())),
         })))
+    }
+
+    /// Keys whose stored row was unreadable at load (their defaults are in use).
+    pub fn unreadable(&self) -> &[&'static str] {
+        &self.0.unreadable
     }
 
     /// The snapshot at this moment; it never changes afterwards.

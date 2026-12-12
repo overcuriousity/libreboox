@@ -43,10 +43,16 @@ impl AppState {
         let gateway = Gateway::new(&cfg.gateway, store.uid())?;
         let settings = Settings::load(&store).await?;
         // A restart inside a removal's Undo window would otherwise keep that account's secret forever.
-        let keep: Vec<String> = settings.current().nextcloud.iter().map(|a| crate::webdav::secret_id(&a.id)).collect();
-        let pruned = store.prune_secrets(&crate::webdav::secret_id(""), &keep).await?;
-        if pruned > 0 {
-            tracing::info!("Deleted {pruned} app password(s) of removed Nextcloud accounts");
+        // An unreadable account list says nothing about which accounts exist: then nothing is pruned.
+        if settings.unreadable().contains(&crate::settings::K_NEXTCLOUD) {
+            tracing::warn!("Kept every stored app password: the Nextcloud account list is unreadable");
+        } else {
+            let keep: Vec<String> =
+                settings.current().nextcloud.iter().map(|a| crate::webdav::secret_id(&a.id)).collect();
+            let pruned = store.prune_secrets(&crate::webdav::secret_id(""), &keep).await?;
+            if pruned > 0 {
+                tracing::info!("Deleted {pruned} app password(s) of removed Nextcloud accounts");
+            }
         }
         let scrubbed = sinks::scrub(&store).await?;
         if scrubbed > 0 {

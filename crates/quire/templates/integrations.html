@@ -45,6 +45,7 @@
   </section>
   <section class="oc-stack" aria-labelledby="templates">
     <h2 class="oc-text-section" id="templates">Templates</h2>
+    <p class="oc-secondary">Files in this folder are public. The Template Hub serves them to anyone who knows this server's name.</p>
     <form class="oc-form" id="templates-form" hx-post="/integrations/templates" hx-target="#integrations" hx-swap="outerHTML">
       {{ source }}
       {%- if let Some(e) = self.err("source") %}{{ e }}{% endif %}

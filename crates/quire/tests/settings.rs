@@ -212,3 +212,88 @@ async fn an_unreadable_row_falls_back_and_stays_until_saved() {
     again.update(&st.store, |i| i.templates = TemplateSource::Local("/srv/t".into())).await.unwrap();
     assert_ne!(raw("templates").await, "{\"Old\":1}");
 }
+
+/// The NTP override is a host name or IP literal, with an optional port in 1..=65535.
+#[tokio::test]
+async fn ntp_override_is_a_host_with_an_optional_port() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    for bad in ["a;b", ":::", "x:99999", "x:0", "x:", "-a.example", "a..example", "[2001:db8::1", "host_name"] {
+        let r = st.settings.update(&st.store, |i| i.ntp_override = Some(bad.into())).await;
+        assert!(r.is_err(), "{bad:?} was accepted");
+    }
+    for good in [
+        "ntp.example.org",
+        "ntp.example.org:123",
+        "192.0.2.1",
+        "192.0.2.1:123",
+        "2001:db8::1",
+        "[2001:db8::1]:123",
+        "localhost",
+    ] {
+        let r = st.settings.update(&st.store, |i| i.ntp_override = Some(good.into())).await;
+        assert!(r.is_ok(), "{good:?} was refused: {r:?}");
+    }
+}
+
+/// Basic auth with the app password crosses the network in clear over http: only addresses on the
+/// owner's own network may use it.
+#[tokio::test]
+async fn nextcloud_over_http_only_on_the_local_network() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let nc = |url: &str| quire::settings::NextcloudAccount {
+        id: "a".into(),
+        label: "a".into(),
+        url: url.parse().unwrap(),
+        user: "u".into(),
+    };
+    for bad in ["http://cloud.example/", "http://203.0.113.5/", "http://[2001:db8::1]/", "http://8.8.8.8:8080/"] {
+        let a = nc(bad);
+        let r = st.settings.update(&st.store, move |i| i.nextcloud = vec![a]).await;
+        assert!(r.is_err(), "{bad} was accepted");
+    }
+    for good in [
+        "https://cloud.example/",
+        "http://127.0.0.1:8080/",
+        "http://localhost/",
+        "http://192.168.1.5/",
+        "http://10.0.0.2/",
+        "http://172.16.4.4/",
+        "http://[::1]/",
+        "http://[fd00::5]/",
+        "http://nextcloud.lan/",
+        "http://nas.local/",
+        "http://cloud.home.arpa/",
+        "http://nas/",
+    ] {
+        let a = nc(good);
+        let r = st.settings.update(&st.store, move |i| i.nextcloud = vec![a]).await;
+        assert!(r.is_ok(), "{good} was refused: {r:?}");
+    }
+}
+
+/// An unreadable `nextcloud` row falls back to no accounts; the start must not take that as "every
+/// account was removed" and delete their app passwords.
+#[tokio::test]
+async fn an_unreadable_nextcloud_row_keeps_the_app_passwords() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let a = quire::settings::NextcloudAccount {
+        id: "a1".into(),
+        label: "Home".into(),
+        url: "https://cloud.example/".parse().unwrap(),
+        user: "u".into(),
+    };
+    st.settings.update(&st.store, move |i| i.nextcloud = vec![a]).await.unwrap();
+    st.store.set_secret(&quire::webdav::secret_id("a1"), "pw").await.unwrap();
+    sqlx::query("UPDATE setting SET value = '[{\"id\":1}]' WHERE key = 'nextcloud'")
+        .execute(st.store.pool())
+        .await
+        .unwrap();
+    drop(st);
+    let st = state(d.path()).await;
+    assert!(st.settings.current().nextcloud.is_empty());
+    assert!(st.settings.unreadable().contains(&"nextcloud"));
+    assert_eq!(st.store.secret(&quire::webdav::secret_id("a1")).await.unwrap().as_deref(), Some("pw"));
+}
