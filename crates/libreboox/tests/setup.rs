@@ -385,6 +385,33 @@ async fn bad_expired_or_missing_setup_codes_get_401_on_every_route() {
 }
 
 #[tokio::test]
+async fn a_new_setup_code_invalidates_the_owners_earlier_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.store_companion().await;
+    // Another owner's session (here: a user id that does not exist) is not this owner's to delete.
+    sqlx::query("INSERT INTO setup_session (code_hash, owner_id, created_at, expires_at) VALUES ('other', 999, ?, ?)")
+        .bind(T0)
+        .bind(T0 + 1800)
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+    let first = h.new_code().await;
+    let uri = "/api/v1/setup/steps?mode=setup";
+    assert!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0.is_success());
+    let second = h.new_code().await;
+    assert_ne!(first, second);
+    assert_eq!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0, StatusCode::UNAUTHORIZED);
+    assert!(h.json(Method::GET, uri, Auth::Code(&second), None).await.0.is_success());
+    let owners: Vec<i64> = sqlx::query_scalar("SELECT owner_id FROM setup_session ORDER BY owner_id")
+        .fetch_all(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(owners.len(), 2, "this owner's newest session and the other owner's: {owners:?}");
+    assert_eq!(owners[1], 999);
+}
+
+#[tokio::test]
 async fn cookie_posts_need_our_origin() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;

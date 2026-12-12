@@ -25,10 +25,11 @@ pub struct Session {
 }
 
 impl Store {
-    /// A new setup session for `owner_id`; its code. Expired sessions are deleted on the way.
+    /// A new setup session for `owner_id`; its code. The owner's other sessions end here (an
+    /// earlier code stops working), and expired sessions are deleted on the way.
     pub async fn create_setup_session(&self, owner_id: i64) -> Result<String, Error> {
         let now = (self.clock)();
-        sqlx::query!("DELETE FROM setup_session WHERE expires_at <= ?", now)
+        sqlx::query!("DELETE FROM setup_session WHERE expires_at <= ? OR owner_id = ?", now, owner_id)
             .execute(self.pool())
             .await
             .map_err(OcError::from)?;

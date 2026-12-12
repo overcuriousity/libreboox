@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM setup_session WHERE expires_at <= ? OR owner_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "05b3e32d2b5719a46da0b2b2eb7b73a667d0a41c1f5038613638fa76ae1d509c"
+}
