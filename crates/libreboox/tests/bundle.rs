@@ -102,6 +102,8 @@ fn every_bundle_carries_the_companion_and_install_sh_installs_it() {
     assert_eq!(std::fs::metadata(&installed).unwrap().permissions().mode() & 0o777, 0o644);
     assert!(text.contains(&installed.display().to_string()), "{text}");
     assert!(prefix.join("bin/libreboox").exists());
+    // User mode writes no config: it says which line points libreboox at this companion.
+    assert!(text.contains(&format!("companion_apk = \"{}\"", installed.display())), "{text}");
 
     let next = fixture("same-key.apk");
     let dist2 = dir.path().join("dist2");
@@ -115,6 +117,27 @@ fn every_bundle_carries_the_companion_and_install_sh_installs_it() {
         .filter(|n| n.ends_with(".new"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
+
+    // A companion that cannot be put in place warns with the command that finishes the job; the rest
+    // of the install stands.
+    let blocker = prefix.join("share/libreboox/companion.apk.new/companion.apk");
+    std::fs::create_dir_all(&blocker).unwrap();
+    std::fs::write(blocker.join("x"), "x").unwrap();
+    let o = Command::new("sh")
+        .arg(dist.join("out/install.sh"))
+        .arg("--archive")
+        .arg(&archive)
+        .arg("--prefix")
+        .arg(&prefix)
+        .env("LIBREBOOX_ASSUME_DEFAULTS", "1")
+        .env("TMPDIR", dir.path())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert!(err.contains("could not install the companion") && err.contains("tar -xzOf"), "{err}");
+    assert!(err.contains(&archive.display().to_string()), "{err}");
+    assert_eq!(std::fs::read(&installed).unwrap(), std::fs::read(&next).unwrap(), "the old one stays");
 }
 
 /// The config the system install generates names the companion at its prefix.
@@ -170,6 +193,19 @@ fn companion_lock_empty_is_linted_but_refused_for_a_release() {
     std::fs::write(&lock, &good).unwrap();
     assert!(run_with("--lint").0);
     assert!(run_with("--check").0);
+    // Malformed lines are named as such, never taken for an empty lock.
+    for (bad, says) in [
+        (format!("{good}sha256 = {}\n", "a".repeat(64)), "line 5: not key=value"),
+        (format!("{good}version=2026.12.2\n"), "version= appears twice"),
+        ("version=\nurl=\nsha256=\n".to_owned(), "cert_sha256="),
+        ("version= \nurl=\nsha256=\ncert_sha256=\n".to_owned(), "version="),
+    ] {
+        std::fs::write(&lock, &bad).unwrap();
+        for mode in ["--lint", "--check"] {
+            let (ok, text) = run_with(mode);
+            assert!(!ok && text.contains(says) && !text.contains("is empty"), "{mode} {bad}: {text}");
+        }
+    }
     for bad in [
         good.replace("https://github.com", "http://github.com"),
         good.replace("/v2026.12.1/", "/v2026.12.2/"),

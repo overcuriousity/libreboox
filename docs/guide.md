@@ -155,7 +155,7 @@ After the switch these paths answer 404 and show up under Requests as refused or
 
 ## 7. Tablet apps
 
-The USB setup installs **libreboox Companion**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh` writes sets it, and the default is `/usr/local/share/libreboox/companion.apk`. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
+The USB setup installs **libreboox Companion**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh --system` writes sets it (for a kept config or a user install it prints the line to add), and the default is `/usr/local/share/libreboox/companion.apk`. If the companion cannot be put in place, the installer warns and prints the command that finishes the job. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
 
 **Integrations, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start (Undo still works). A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
 
@@ -200,7 +200,7 @@ Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Com
 
    ```sh
    scripts/release.sh VERSION              # builds, tests, lints, verifies; writes dist/ only
-   scripts/release.sh VERSION --publish    # the same, then tags vVERSION, pushes the tag, creates the GitHub release
+   scripts/release.sh VERSION --publish    # push main first; the same, then the GitHub release (gh creates tag vVERSION at HEAD)
    ```
 
    (`GRADLE_FLAGS=--offline` builds without a network; `JAVA_HOME`, `ANDROID_HOME` and `BUILD_TOOLS` override the defaults.) The script refuses an unsigned build (no properties file), runs `apksigner verify --print-certs`, writes `dist/libreboox-companion-VERSION.apk` with its SHA-256 and the certificate SHA-256, and prints the `companion.lock` for libreboox:

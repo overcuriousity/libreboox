@@ -14,7 +14,23 @@ lock=${LOCK:-companion.lock}
 die() { echo "$*" >&2; exit 1; }
 [ -f "$lock" ] || die "$lock is missing."
 
-value() { sed -n "s/^$1=//p" "$lock" | tail -n 1; }
+# Every line is blank, a # comment, or one of the four keys, each exactly once.
+bad=$(awk '
+  /^[ \t]*$/ || /^#/ { next }
+  /^(version|url|sha256|cert_sha256)=/ {
+    k = substr($0, 1, index($0, "=") - 1)
+    if (seen[k]++) { print "line " NR ": " k "= appears twice"; failed = 1; exit }
+    next
+  }
+  { print "line " NR ": not key=value with key version, url, sha256 or cert_sha256: " $0; failed = 1; exit }
+  END {
+    if (!failed && !("version" in seen && "url" in seen && "sha256" in seen && "cert_sha256" in seen))
+      print "it needs the lines version=, url=, sha256= and cert_sha256= (values may be empty)"
+  }
+' "$lock")
+[ -z "$bad" ] || die "$lock is malformed: $bad"
+
+value() { sed -n "s/^$1=//p" "$lock"; }
 version=$(value version)
 url=$(value url)
 sha=$(value sha256)
@@ -23,7 +39,7 @@ cert=$(value cert_sha256)
 empty() { [ -z "$version$url$sha$cert" ]; }
 
 lint() {
-  case "$version" in ''|*[!0-9A-Za-z.+-]*) die "$lock: version= is empty or has odd characters." ;; esac
+  case "$version" in ''|*[!0-9A-Za-z.+-]*) die "$lock: version= must be set to letters, digits, . + or - only; got '$version'." ;; esac
   case "$url" in
     https://github.com/*/releases/download/v"$version"/*.apk) ;;
     *) die "$lock: url= must be the GitHub release asset of v$version (https://github.com/…/releases/download/v$version/….apk)." ;;

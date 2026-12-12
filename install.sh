@@ -155,11 +155,23 @@ main() {
   # The companion APK the USB setup installs, from the bundle. Replaced with a rename: a running
   # libreboox reads either the old file or the new one, never half of one. An update puts it in place
   # only once the new version runs, so a rollback leaves the old one with the old binary.
+  # A failure only warns, with the command that finishes the job: the binary is in place already.
   install_companion() {
     [ -f "$bundle/companion.apk" ] || return 0
-    mkdir -p "$prefix/share/$app"
-    install -m 0644 "$bundle/companion.apk" "$prefix/share/$app/companion.apk.new"
-    mv -f "$prefix/share/$app/companion.apk.new" "$prefix/share/$app/companion.apk"
+    ic_to="$prefix/share/$app/companion.apk"
+    if mkdir -p "$prefix/share/$app" && install -m 0644 "$bundle/companion.apk" "$ic_to.new" &&
+      mv -f "$ic_to.new" "$ic_to"; then
+      return 0
+    fi
+    rm -f "$ic_to.new" 2>/dev/null || true
+    ic_dir=$(basename "$bundle")
+    echo "Warning: could not install the companion to $ic_to; the USB setup cannot install it until it is there." >&2
+    if [ -n "$given_archive" ]; then
+      echo "  Fix the cause, then run: tar -xzOf '$given_archive' '$ic_dir/companion.apk' >'$ic_to.new' && chmod 0644 '$ic_to.new' && mv -f '$ic_to.new' '$ic_to'" >&2
+    else
+      echo "  Fix the cause, then run this installer again (with ${envp}_FORCE=1 for --system)." >&2
+    fi
+    return 0
   }
 
   install_bin() {
@@ -363,6 +375,11 @@ main() {
     if [ "$system" -eq 1 ]; then prefix=/usr/local; else prefix="${HOME:-}/.local"; fi
   fi
   if [ -n "$archive" ] && [ ! -f "$archive" ]; then die "Archive not found: $archive"; fi
+  # The archive the deployer passed (a downloaded one is gone when this script ends).
+  given_archive=""
+  if [ -n "$archive" ]; then
+    case "$archive" in /*) given_archive=$archive ;; *) given_archive="$(pwd)/$archive" ;; esac
+  fi
   if [ "$system" -eq 1 ] && [ "$(id -u)" -ne 0 ]; then
     die "Run as root for --system; this script never calls sudo."
   fi
@@ -444,7 +461,12 @@ main() {
   if [ -f "$doc/companion.apk" ]; then
     say "Companion for the USB setup: $doc/companion.apk"
     if [ "$system" -eq 1 ] && [ "${cc_apk:-}" != "$doc/companion.apk" ]; then
-      echo "Warning: /etc/$app/config.toml has companion_apk = ${cc_apk:-(unset)}; set it to $doc/companion.apk." >&2
+      echo "Warning: /etc/$app/config.toml has companion_apk = ${cc_apk:-(unset)}. Put this line in its [app] section:" >&2
+      echo "  companion_apk = \"$doc/companion.apk\"" >&2
+    elif [ "$system" -eq 0 ] && [ "$doc/companion.apk" != "/usr/local/share/$app/companion.apk" ]; then
+      # User mode writes no config; libreboox's default is the system path.
+      say "In the [app] section of the config you run $app with, set:"
+      say "  companion_apk = \"$doc/companion.apk\""
     fi
   fi
   say "Reverse proxy template: $doc/nginx.conf"
