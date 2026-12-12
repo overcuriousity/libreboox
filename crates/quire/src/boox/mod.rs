@@ -9,6 +9,7 @@ pub mod blip;
 pub mod cluster;
 pub mod envelope;
 pub mod oss;
+pub mod powers;
 pub mod sinks;
 pub mod sync;
 pub mod templates;
@@ -125,8 +126,8 @@ const TABLE: &[(Scope, Match, Category)] = &[
     // UserManualService `cloudFiles/download/list`): the help sink.
     (Api, Under("/faqs"), Telemetry),
     (Api, Is("/cloudFiles/download/list"), Telemetry),
-    // Telemetry / Usage limits and feature flags. `service/core/feature` is answered (Task A5).
-    (Api, Under("/userPowers"), Telemetry),
+    // Telemetry / Usage limits and feature flags. `service/core/feature` and `userPowers/*` are
+    // answered (Tasks A5, E4).
     (Api, Is("/deviceconfigs/query"), Telemetry),
     (Api, Is("/service/noteLab/features"), Telemetry),
 
@@ -249,8 +250,16 @@ fn listed(path: &str) -> Option<Category> {
 }
 
 /// Paths of the main API that go to the account API (Alexandria `service.go` `Owns`).
-const ACCOUNT_PREFIXES: [&str; 7] =
-    ["/api/1", "/api/v2", "/api/users", "/api/token", "/api/config", "/api/statistics", "/api/devices"];
+const ACCOUNT_PREFIXES: [&str; 8] = [
+    "/api/1",
+    "/api/v2",
+    "/api/users",
+    "/api/token",
+    "/api/config",
+    "/api/statistics",
+    "/api/devices",
+    "/api/userPowers",
+];
 
 pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> Route {
     if path == "/generate_204" {
@@ -389,6 +398,7 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::Telemetry => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Telemetry).await,
         Route::Refused => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
         Route::Companion => crate::companion::handle(st, req).await,
+        Route::Account(path) if powers::owns(req.method(), &path) => powers::handle(st, &path, req).await,
         Route::Account(path) => account::handle(st, &path, req).await,
         Route::Blip => blip::handle(st, req).await,
         Route::Oss => oss::handle(st, req).await,
@@ -456,7 +466,7 @@ mod tests {
             (Method::GET, "/api/DeviceCerts/cert", None, Route::Telemetry),
             (Method::GET, "/api/1/api/1/device/detail/activate", None, Route::Telemetry),
             (Method::GET, "/api/1/updateLogs/privacy/updatedAt", None, Route::Telemetry),
-            (Method::POST, "/api/1/userPowers/useinfo", None, Route::Telemetry),
+            (Method::POST, "/api/1/userPowers/useinfo", None, Route::Account("/userPowers/useinfo".into())),
             (Method::GET, "/api/1/sink/data", None, a("/sink/data")),
             (Method::GET, "/sink/data/api/firmware/update", None, Route::Refused),
             (Method::GET, "/sink/data", None, Route::Refused),

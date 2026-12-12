@@ -350,3 +350,41 @@ async fn other_account_paths_are_501_and_recorded_unknown() {
         ]
     );
 }
+
+#[tokio::test]
+async fn me_has_uid_and_empty_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let (_, si) = signin(&h, Some("AA:BB")).await;
+    let t = si["data"]["token"].as_str().unwrap().to_owned();
+    let (s, b) = send(&h, get("/api/1/users/me").bearer(&t)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(!b["data"]["uid"].as_str().unwrap().trim().is_empty());
+    assert_eq!(b["data"]["parent"], json!(""));
+    let now = h.now.load(Ordering::SeqCst);
+    assert!(b["tokenExpiredAt"].as_i64().unwrap() > now);
+    assert!(si["data"]["tokenExpiredAt"].as_i64().unwrap() > now);
+}
+
+#[tokio::test]
+async fn refresh_accepts_expired_token_of_live_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let t = token_of(&h).await;
+    h.now.fetch_add(400 * DAY, Ordering::SeqCst);
+    assert_eq!(send(&h, get("/api/1/users/me").bearer(&t)).await.0, StatusCode::UNAUTHORIZED);
+    let (s, b) = send(&h, get("/api/1/token/refresh").raw_auth(&t)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(b["data"]["tokenExpiredAt"].as_i64().unwrap() > h.now.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn refresh_refuses_revoked_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let t = token_of(&h).await;
+    h.now.fetch_add(400 * DAY, Ordering::SeqCst);
+    let id: String = sqlx::query_scalar("SELECT id FROM device").fetch_one(h.store.pool()).await.unwrap();
+    h.store.revoke_device(&id, quire::devices::Revoker::Companion).await.unwrap();
+    assert_eq!(send(&h, get("/api/1/token/refresh").bearer(&t)).await.0, StatusCode::UNAUTHORIZED);
+}
