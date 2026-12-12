@@ -22,7 +22,8 @@ use time::OffsetDateTime;
 use crate::app::{AppState, BRANDING};
 use crate::error::Error;
 
-pub use integrations::Accounts;
+pub(crate) use integrations::NO_PASSWORD;
+pub use integrations::{Accounts, Health};
 
 /// The one account, created on first start.
 pub const OWNER: &str = "owner";

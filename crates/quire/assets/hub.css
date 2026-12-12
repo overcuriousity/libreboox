@@ -1,5 +1,5 @@
 /* The Template Hub page, read on an e-ink tablet: system colours (black on white), large type, big
-   tap targets, and links told apart by underline and weight, never by colour. */
+   tap targets. State is told by text and border style, never by colour. */
 html {
   font-size: 100%;
 }
@@ -29,6 +29,16 @@ p {
   margin: 0 0 1.5rem;
 }
 
+[hidden] {
+  display: none;
+}
+
+.note {
+  padding: 0.75rem 1rem;
+  border: 2px solid CanvasText;
+  font-weight: 600;
+}
+
 ul {
   margin: 0;
   padding: 0;
@@ -36,6 +46,10 @@ ul {
 }
 
 li {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 0.5rem;
   border-top: 2px solid CanvasText;
 }
 
@@ -43,11 +57,26 @@ li:last-child {
   border-bottom: 2px solid CanvasText;
 }
 
-a {
-  display: block;
-  padding: 1rem 0.5rem;
-  color: inherit;
+.name {
+  flex: 1;
+  min-width: 0;
   font-weight: 600;
-  text-decoration: underline;
   overflow-wrap: anywhere;
+}
+
+button {
+  flex: none;
+  min-width: 9rem;
+  min-height: 3rem;
+  padding: 0.5rem 1rem;
+  border: 2px solid CanvasText;
+  border-radius: 0.5rem;
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  font-weight: 600;
+}
+
+button:disabled {
+  border-style: dashed;
 }

@@ -105,7 +105,7 @@ impl Accounts {
     }
 }
 
-const NO_PASSWORD: &str = "No app password is stored. Replace it.";
+pub(crate) const NO_PASSWORD: &str = "No app password is stored. Replace it.";
 const USED_FOR_TEMPLATES: &str = "Used for templates. Change the template source first.";
 const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 
@@ -515,11 +515,6 @@ async fn save_templates(
     Ok(answer(&st, Draft::default(), vec![done("Saved.".into())]))
 }
 
-fn is_template(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    n.ends_with(".pdf") || n.ends_with(".png")
-}
-
 fn found(n: usize) -> Notice {
     match n {
         0 => Notice::warning("No PDF or PNG files found."),
@@ -540,7 +535,7 @@ async fn test_templates(
         Ok(TemplateSource::Local(p)) if !p.is_absolute() => Notice::danger(field_message(Field::TemplatePath).1),
         Ok(TemplateSource::Local(p)) => {
             if tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_dir()) {
-                found(crate::boox::templates::list(&p).await.len())
+                found(crate::boox::template_source::list_local(&p).await.len())
             } else {
                 Notice::danger("The folder cannot be read.")
             }
@@ -555,7 +550,7 @@ async fn test_templates(
             match listed {
                 Ok(files) => {
                     st.accounts.record(&id, now, Ok(()));
-                    found(files.iter().filter(|f| is_template(&f.name)).count())
+                    found(files.iter().filter(|f| crate::boox::template_source::format(&f.name).is_some()).count())
                 }
                 Err(why) => {
                     st.accounts.record(&id, now, Err(why.clone()));

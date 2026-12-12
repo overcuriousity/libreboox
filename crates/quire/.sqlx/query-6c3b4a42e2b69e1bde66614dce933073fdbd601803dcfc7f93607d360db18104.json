@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO template_version (name, md5, version) VALUES (?, ?, 1)\n               ON CONFLICT(name) DO UPDATE SET\n                 version = CASE WHEN template_version.md5 = excluded.md5 THEN template_version.version\n                                ELSE template_version.version + 1 END,\n                 md5 = excluded.md5\n               RETURNING version AS \"version!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "version!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "template_version",
+            "name": "version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6c3b4a42e2b69e1bde66614dce933073fdbd601803dcfc7f93607d360db18104"
+}

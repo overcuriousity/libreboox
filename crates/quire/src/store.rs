@@ -124,6 +124,25 @@ impl Store {
         Ok(n)
     }
 
+    /// The Template Hub version of `name` with content `md5`: 1 the first time, one more whenever the
+    /// MD5 differs from the last one stored. One statement, so concurrent callers cannot bump twice.
+    pub async fn template_version(&self, name: &str, md5: &str) -> Result<i64, Error> {
+        let v = sqlx::query_scalar!(
+            r#"INSERT INTO template_version (name, md5, version) VALUES (?, ?, 1)
+               ON CONFLICT(name) DO UPDATE SET
+                 version = CASE WHEN template_version.md5 = excluded.md5 THEN template_version.version
+                                ELSE template_version.version + 1 END,
+                 md5 = excluded.md5
+               RETURNING version AS "version!: i64""#,
+            name,
+            md5
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(OcError::from)?;
+        Ok(v)
+    }
+
     /// The installation identity, `q_` plus 32 lowercase hex characters.
     pub fn uid(&self) -> &str {
         &self.uid

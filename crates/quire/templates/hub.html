@@ -1,22 +1,22 @@
 <!DOCTYPE html>
-<html lang="{{ lang }}">
+<html lang="{{ c.lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ heading }}</title>
+<title>{{ c.heading }}</title>
 <link rel="stylesheet" href="{{ css }}">
+<script src="{{ js }}" defer></script>
 </head>
-<body>
+<body data-add="{{ c.add }}" data-added="{{ c.added }}" data-retry="{{ c.retry }}">
 <main>
-<h1>{{ heading }}</h1>
-<p>{{ intro }}</p>
-{% if files.is_empty() %}
-<p>{{ empty }}</p>
-{% else %}
+<h1>{{ c.heading }}</h1>
+<p id="no-bridge" class="note" hidden>{{ c.no_bridge }}</p>
+{% if stale %}<p class="note">{{ c.stale }}</p>
+{% endif %}{% if items.is_empty() %}<p>{{ c.empty }}</p>
+{% else %}<p>{{ c.intro }}</p>
 <ul>
-{% for f in files %}<li><a href="{{ f.href }}">{{ f.name }}</a></li>
+{% for i in items %}<li><span class="name">{{ i.title|safe }}</span><button type="button" id="{{ i.id }}" data-library="{{ i.library|safe }}" aria-live="polite">{{ c.add }}</button></li>
 {% endfor %}</ul>
-{% endif %}
-</main>
+{% endif %}</main>
 </body>
 </html>

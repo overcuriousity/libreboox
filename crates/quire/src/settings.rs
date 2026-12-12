@@ -18,7 +18,7 @@ pub enum TemplateSource {
     #[default]
     None,
     Local(PathBuf),
-    /// Resolved in a later task; until then the hub treats it like `None`.
+    /// A Nextcloud folder, cached under `<data_dir>/templates-cache/` (see `boox::template_source`).
     Nextcloud {
         account: String,
         dir: String,

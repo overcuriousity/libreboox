@@ -1,20 +1,23 @@
-//! The Template Hub: the page the notes app opens at `/templates/hub`, and the owner's template files
-//! it links to. The page has no script (the app hands its web view a token bridge, so none may run)
-//! and sets its own CSP; the stylesheet is an embedded asset served from quire's own origin.
-
-use std::path::{Path, PathBuf};
+//! The Template Hub: the page the notes app opens at `/templates/hub`, and the template files.
+//!
+//! The app's web view injects a `window.native` bridge; a template reaches Notes only when the page
+//! calls `native.downloadLibrary(json)`. Each button carries that JSON (a `LibraryBean`, built here
+//! with serde) in `data-library`, and the one same-origin script `hub.js` hands it over. The script
+//! uses no other bridge call that reveals the account; the page loads nothing from another origin.
 
 use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio_util::io::ReaderStream;
 
+use super::template_source as tsrc;
 use crate::app::{AppState, assets};
-use crate::settings::TemplateSource;
 
-const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'";
 
 /// Everything but the unreserved characters is escaped in a link's path segment.
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
@@ -33,20 +36,146 @@ const ATTR: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'|')
     .remove(b'~');
 
-struct Entry {
-    name: String,
-    href: String,
+/// One button on the page.
+struct Item {
+    id: String,
+    /// Escaped for an element or attribute (see [`escape`]).
+    title: String,
+    /// The `LibraryBean` JSON, escaped for the `data-library` attribute.
+    library: String,
 }
+
+/// The page's words in one language.
+struct Copy {
+    lang: &'static str,
+    heading: &'static str,
+    intro: &'static str,
+    empty: &'static str,
+    no_bridge: &'static str,
+    stale: &'static str,
+    add: &'static str,
+    added: &'static str,
+    retry: &'static str,
+}
+
+const EN: Copy = Copy {
+    lang: "en",
+    heading: "Templates",
+    intro: "Tap Add to put a template into Notes.",
+    empty: "No templates configured.",
+    no_bridge: "Open this page from Notes on the tablet.",
+    stale: "Nextcloud could not be read. This is the last list.",
+    add: "Add",
+    added: "Added",
+    retry: "Retry",
+};
+
+const DE: Copy = Copy {
+    lang: "de",
+    heading: "Vorlagen",
+    intro: "Tippe auf Hinzufügen, um eine Vorlage in Notizen zu übernehmen.",
+    empty: "Keine Vorlagen eingerichtet.",
+    no_bridge: "Öffne diese Seite in Notizen auf dem Tablet.",
+    stale: "Nextcloud konnte nicht gelesen werden. Dies ist die letzte Liste.",
+    add: "Hinzufügen",
+    added: "Hinzugefügt",
+    retry: "Erneut",
+};
 
 #[derive(Template)]
 #[template(path = "hub.html")]
 struct Hub<'a> {
-    lang: &'a str,
-    heading: &'a str,
-    intro: &'a str,
-    empty: &'a str,
+    c: &'a Copy,
     css: String,
-    files: Vec<Entry>,
+    js: String,
+    stale: bool,
+    items: Vec<Item>,
+}
+
+/// What the notes app's `native.downloadLibrary` parses (fastjson2 `LibraryBean`).
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Library<'a> {
+    id: &'a str,
+    name: &'a str,
+    #[serde(rename = "type")]
+    kind: u8,
+    resource_type: &'static str,
+    version: i64,
+    group_name: [Title<'a>; 1],
+    deleted: bool,
+    attachments: [Attachment<'a>; 1],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Attachment<'a> {
+    unique_id: &'a str,
+    name: &'a str,
+    value: String,
+    md5: &'a str,
+    size: u64,
+    format: &'static str,
+    display_name: [Title<'a>; 1],
+}
+
+#[derive(Serialize)]
+struct Title<'a> {
+    locale: &'static str,
+    value: &'a str,
+}
+
+/// Escaped text for an element or attribute value. Beyond the HTML specials, `:`, `#` and `=` are
+/// character references too, so the bean's https URL and odd names do not read as links, colours or
+/// handlers to `oc-check`. A browser decodes them before `dataset` returns the value, so the app gets
+/// the JSON exactly.
+fn escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + s.len() / 4);
+    for c in s.chars() {
+        match c {
+            '&' => o.push_str("&#38;"),
+            '<' => o.push_str("&#60;"),
+            '>' => o.push_str("&#62;"),
+            '"' => o.push_str("&#34;"),
+            '\'' => o.push_str("&#39;"),
+            ':' => o.push_str("&#58;"),
+            '#' => o.push_str("&#35;"),
+            '=' => o.push_str("&#61;"),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+/// `quire-` plus the first 16 hex characters of SHA-256 of the name: stable per name.
+fn library_id(name: &str) -> String {
+    let h = hex::encode(Sha256::digest(name.as_bytes()));
+    format!("quire-{}", &h[..16])
+}
+
+fn item(base: &str, t: &tsrc::Template) -> Option<Item> {
+    let id = library_id(&t.name);
+    let title = t.name.rsplit_once('.').map_or(t.name.as_str(), |(stem, _)| stem);
+    let lib = Library {
+        id: &id,
+        name: &t.name,
+        kind: 2,
+        resource_type: "TEMPLATE",
+        version: t.version,
+        group_name: [Title { locale: "en", value: "quire" }],
+        deleted: false,
+        attachments: [Attachment {
+            unique_id: &id,
+            name: &t.name,
+            value: format!("{base}/templates/files/{}", utf8_percent_encode(&t.name, SEGMENT)),
+            md5: &t.md5,
+            size: t.size,
+            format: tsrc::format(&t.name)?,
+            display_name: [Title { locale: "en", value: title }],
+        }],
+    };
+    let json = serde_json::to_string(&lib).ok()?;
+    Some(Item { title: escape(&t.name), library: escape(&json), id })
 }
 
 /// German when the first language preference is German; anything else gets English.
@@ -60,76 +189,30 @@ fn german(headers: &HeaderMap) -> bool {
 }
 
 fn content_type(name: &str) -> Option<&'static str> {
-    let (_, ext) = name.rsplit_once('.')?;
-    match ext.to_ascii_lowercase().as_str() {
+    match tsrc::format(name)? {
         "pdf" => Some("application/pdf"),
-        "png" => Some("image/png"),
-        _ => None,
+        _ => Some("image/png"),
     }
 }
 
-/// The owner's local template directory. A Nextcloud source is resolved in a later task and
-/// lists nothing until then, like no source at all.
-fn local_dir(st: &AppState) -> Option<PathBuf> {
-    match &st.settings.current().templates {
-        TemplateSource::Local(dir) => Some(dir.clone()),
-        TemplateSource::None | TemplateSource::Nextcloud { .. } => None,
-    }
-}
-
-/// The regular `.pdf`/`.png` files directly in `dir`, by name. Symlinks are not followed (the file
-/// type comes from the directory entry itself), so nothing outside the directory is listed.
-pub(crate) async fn list(dir: &Path) -> Vec<String> {
-    let mut names = Vec::new();
-    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
-        return names;
-    };
-    while let Ok(Some(e)) = rd.next_entry().await {
-        let is_file = e.file_type().await.is_ok_and(|t| t.is_file());
-        if let (true, Ok(name)) = (is_file, e.file_name().into_string())
-            && content_type(&name).is_some()
-        {
-            names.push(name);
-        }
-    }
-    names.sort();
-    names
-}
-
+/// Opening the hub refreshes a Nextcloud index older than 60 s (see [`tsrc`]).
 pub async fn hub(st: &AppState, method: &Method, headers: &HeaderMap) -> Response {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return method_not_allowed();
     }
-    let de = german(headers);
-    let names = match local_dir(st) {
-        Some(dir) => list(&dir).await,
-        None => Vec::new(),
+    let Ok(listing) = st.template_cache.listing(st, true).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let files = names
-        .into_iter()
-        .map(|name| {
-            let href = format!("/templates/files/{}", utf8_percent_encode(&name, SEGMENT));
-            Entry { name, href }
-        })
-        .collect();
-    let page = if de {
-        Hub {
-            lang: "de",
-            heading: "Vorlagen",
-            intro: "Tippe auf eine Vorlage, um sie herunterzuladen, und importiere sie dann in Notizen.",
-            empty: "Keine Vorlagen eingerichtet.",
-            css: assets().0.url("hub.css"),
-            files,
-        }
-    } else {
-        Hub {
-            lang: "en",
-            heading: "Templates",
-            intro: "Tap a template to download it, then import it in Notes.",
-            empty: "No templates configured.",
-            css: assets().0.url("hub.css"),
-            files,
-        }
+    let base = st.cfg.public_url.as_str().trim_end_matches('/');
+    let Some(items) = listing.templates.iter().map(|t| item(base, t)).collect::<Option<Vec<_>>>() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let page = Hub {
+        c: if german(headers) { &DE } else { &EN },
+        css: assets().0.url("hub.css"),
+        js: assets().0.url("hub.js"),
+        stale: listing.stale,
+        items,
     };
     let Ok(html) = page.render() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -143,30 +226,36 @@ pub async fn hub(st: &AppState, method: &Method, headers: &HeaderMap) -> Respons
     res
 }
 
-/// `raw` is the path after `/templates/files/`, still percent-encoded. It must name one listed file,
-/// so a name with `/`, `..` or a NUL never matches anything.
+/// `raw` is the path after `/templates/files/`, still percent-encoded. It must name one listed
+/// template, so a name with `/`, `..` or a NUL never matches anything. The bytes come from the file
+/// the advertised MD5 was computed over (the local file, or the Nextcloud cache file). No refresh
+/// happens here: only opening the hub reaches out to Nextcloud.
 pub async fn file(st: &AppState, method: &Method, raw: &str) -> Response {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return method_not_allowed();
     }
     let not_found = || StatusCode::NOT_FOUND.into_response();
-    let (Some(dir), Ok(name)) = (local_dir(st), percent_decode_str(raw).decode_utf8()) else {
+    let Ok(name) = percent_decode_str(raw).decode_utf8() else {
         return not_found();
     };
-    let (Some(ctype), true) = (content_type(&name), list(&dir).await.iter().any(|n| *n == name)) else {
+    let Ok(listing) = st.template_cache.listing(st, false).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Some(t) = listing.templates.into_iter().find(|t| *t.name == *name) else {
         return not_found();
     };
-    let Ok(f) = tokio::fs::File::open(dir.join(&*name)).await else {
+    let (Some(ctype), Ok(f)) = (content_type(&t.name), tokio::fs::File::open(&t.file).await) else {
         return not_found();
     };
     let len = f.metadata().await.map(|m| m.len()).ok();
-    let mut res = Response::new(Body::from_stream(ReaderStream::new(f)));
+    let body = if *method == Method::HEAD { Body::empty() } else { Body::from_stream(ReaderStream::new(f)) };
+    let mut res = Response::new(body);
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
     if let Some(l) = len {
         h.insert(header::CONTENT_LENGTH, HeaderValue::from(l));
     }
-    let disp = format!("attachment; filename*=UTF-8''{}", utf8_percent_encode(&name, ATTR));
+    let disp = format!("attachment; filename*=UTF-8''{}", utf8_percent_encode(&t.name, ATTR));
     if let Ok(v) = HeaderValue::from_str(&disp) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }

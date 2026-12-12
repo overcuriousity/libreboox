@@ -29,6 +29,8 @@ pub struct AppState {
     pub settings: Settings,
     /// Nextcloud account state and pending removals (memory only).
     pub accounts: crate::web::Accounts,
+    /// The Template Hub's index: local MD5s and the Nextcloud cache (memory plus `templates-cache/`).
+    pub template_cache: crate::boox::template_source::TemplateCache,
 }
 
 impl AppState {
@@ -47,7 +49,8 @@ impl AppState {
             tracing::info!("Deleted {pruned} app password(s) of removed Nextcloud accounts");
         }
         let accounts = crate::web::Accounts::default();
-        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts })
+        let template_cache = crate::boox::template_source::TemplateCache::default();
+        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache })
     }
 }
 
