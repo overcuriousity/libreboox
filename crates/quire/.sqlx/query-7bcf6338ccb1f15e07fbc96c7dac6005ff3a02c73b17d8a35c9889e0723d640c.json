@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device SET channels = ? WHERE id = ? AND revoked = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "7bcf6338ccb1f15e07fbc96c7dac6005ff3a02c73b17d8a35c9889e0723d640c"
+}

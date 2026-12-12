@@ -7,6 +7,10 @@ use oc_kit::OcError;
 pub enum Error {
     #[error("{0}")]
     Config(String),
+    /// Sync Gateway unreachable, refusing, or answering something unexpected. Never carries a
+    /// session id, password or URL path.
+    #[error("{0}")]
+    Gateway(String),
     #[error(transparent)]
     Kit(#[from] OcError),
 }
@@ -15,6 +19,7 @@ impl Error {
     pub fn status(&self) -> StatusCode {
         match self {
             Self::Config(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Gateway(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Kit(e) => e.status(),
         }
     }

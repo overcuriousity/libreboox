@@ -154,7 +154,7 @@ fn ok(data: Value, expires: i64) -> Response {
 
 /// Routes that later tasks answer; until then `501` in the envelope, not recorded.
 fn delegated(path: &str) -> bool {
-    matches!(path, "/users/syncToken" | "/users/updateSyncChannels" | "/config/stss")
+    matches!(path, "/config/stss")
 }
 
 pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
@@ -169,8 +169,20 @@ pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
         (&method, path),
         (
             &Method::POST,
-            "/users/signin" | "/users/checkRegistrationStatus" | "/notes/version" | "/users/device" | "/devices/logout"
-        ) | (&Method::GET, "/users/me" | "/token/refresh" | "/statistics/user/left" | "/statistics/v2/user/storage")
+            "/users/signin"
+                | "/users/checkRegistrationStatus"
+                | "/notes/version"
+                | "/users/device"
+                | "/devices/logout"
+                | "/users/updateSyncChannels"
+        ) | (
+            &Method::GET,
+            "/users/me"
+                | "/token/refresh"
+                | "/statistics/user/left"
+                | "/statistics/v2/user/storage"
+                | "/users/syncToken"
+        )
     );
     if !known {
         sinks::record(&st.store, &method, req.uri().path(), Category::Unknown).await;
@@ -252,6 +264,11 @@ async fn native(st: &AppState, path: &str, req: Request) -> Result<Response, Fai
                 return Err(StatusCode::NOT_FOUND);
             }
             json!({})
+        }
+        "/users/syncToken" => super::sync::sync_token(st, &dev.id).await?,
+        "/users/updateSyncChannels" => {
+            let bytes = to_bytes(body, BODY_MAX).await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            super::sync::update_channels(st, &dev.id, &bytes).await?
         }
         "/users/device" | "/devices/logout" => json!({}),
         "/statistics/user/left" => json!({

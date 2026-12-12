@@ -53,8 +53,9 @@ plus a legacy-format config file that defines the database (`databases.neocloud`
 `users.GUEST.disabled`). In that mode the REST `PUT /<db>/` still works but is not persisted, and a restart reloads only what is in the file.
 
 Consequence for quire: `gateway-configure` cannot rely on Gateway persisting the db. Either it renders the legacy config file
-(then restart/reload Gateway), or the service re-PUTs the db config on each start. The fixture takes the file route;
-`fixtures/gateway/config.json` is the single source of the sync function.
+(then restart/reload Gateway), or the service re-PUTs the db config on each start. The fixture takes the file route.
+Since Task A6 `quire gateway-configure` renders that file (`gateway::render_config`, marker `quire-native-v1`);
+`fixtures/gateway/config.json` is its output for the container (interfaces on 0.0.0.0), checked by a unit test.
 
 ## Constraint 2: no admin authentication on rosmar
 

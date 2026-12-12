@@ -8,6 +8,7 @@ pub mod account;
 pub mod cluster;
 pub mod envelope;
 pub mod sinks;
+pub mod sync;
 
 use std::sync::Arc;
 

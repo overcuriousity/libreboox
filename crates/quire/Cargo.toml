@@ -29,6 +29,8 @@ md-5 = "0.11"
 rand = "0.10"
 sha2 = "0.11"
 rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -17,6 +17,7 @@ use crate::boox::sinks::{self, Category};
 use crate::boox::{self, Boox};
 use crate::config::{APP, Config};
 use crate::error::Error;
+use crate::gateway::Client as Gateway;
 use crate::store::Store;
 
 pub const BRANDING: Branding = Branding { app_name: "quire", logo_svg: include_str!("../assets/logo.svg") };
@@ -26,6 +27,7 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     pub store: Store,
     pub auth: AuthState,
+    pub gateway: Gateway,
 }
 
 impl AppState {
@@ -34,7 +36,8 @@ impl AppState {
         let store = Store::open(&cfg.data_dir).await?;
         let dep = cfg.kit.deployment()?;
         let auth = AuthState::new(store.pool().clone(), dep, cfg.kit.auth.clone(), APP, BRANDING, APP).await?;
-        Ok(Self { cfg: Arc::new(cfg), store, auth })
+        let gateway = Gateway::new(&cfg.gateway, store.uid())?;
+        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway })
     }
 }
 

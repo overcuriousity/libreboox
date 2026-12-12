@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT channels AS \"channels!\" FROM device WHERE id = ? AND revoked = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "channels!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device",
+            "name": "channels"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2f1ce4a99f46a59aa684e351d636de615b017fd448d7c0c51ef3f23f52ed4d4b"
+}

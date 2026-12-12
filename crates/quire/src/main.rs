@@ -27,6 +27,17 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+    /// Write Sync Gateway's config file (legacy format, mode 0600) defining quire's database.
+    GatewayConfigure {
+        #[arg(long)]
+        config: PathBuf,
+        /// Where to write the file, such as /etc/sync-gateway/quire.json.
+        #[arg(long)]
+        out: PathBuf,
+        /// Sync Gateway's rosmar (SQLite) data directory.
+        #[arg(long, default_value = quire::gateway::DEFAULT_ROSMAR_DIR)]
+        rosmar_dir: PathBuf,
+    },
     /// Validate the config without touching data; prints bind and public_url.
     CheckConfig {
         #[arg(long)]
@@ -62,6 +73,17 @@ async fn run(cli: Cli) -> Result<(), Error> {
             println!("{}", store.issue_enrollment_code().await?);
             Ok(())
         }
+        Command::GatewayConfigure { config, out, rosmar_dir } => {
+            let cfg = config::load_for_check(&config)?;
+            quire::gateway::write_config(&cfg.gateway, &out, &rosmar_dir)?;
+            println!(
+                "Wrote {}. Make it readable by the Sync Gateway user, then start Sync Gateway with:\n  sync_gateway {} {}",
+                out.display(),
+                quire::gateway::FLAGS,
+                out.display()
+            );
+            Ok(())
+        }
         Command::Serve { config } => serve(config::load(&config)?).await,
     }
 }
@@ -69,6 +91,14 @@ async fn run(cli: Cli) -> Result<(), Error> {
 async fn serve(cfg: config::Config) -> Result<(), Error> {
     let bind = cfg.bind;
     let st = app::AppState::open(cfg).await?;
+    let gateway = st.gateway.clone();
+    tokio::spawn(async move {
+        // Sync Gateway may start after quire; sync answers 503 until it is there.
+        match gateway.check_db().await {
+            Ok(()) => tracing::info!("Sync Gateway database {:?} is quire's", gateway.db()),
+            Err(e) => tracing::warn!("Sync Gateway check failed: {e}"),
+        }
+    });
     let router = app::build(st.clone()).await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await

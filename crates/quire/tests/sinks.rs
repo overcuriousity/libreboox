@@ -163,7 +163,7 @@ async fn routes_of_later_tasks_answer_501_in_the_envelope_unrecorded() {
     let dir = tempfile::tempdir().unwrap();
     let (app, store) = app(dir.path()).await;
     for (m, p) in [
-        (Method::GET, "/api/1/users/syncToken"),
+        (Method::GET, "/api/1/config/stss"),
         (Method::GET, "/replicate/_blipsync"),
         (Method::PUT, "/templates/hub"),
         (Method::GET, "/templates/files/a.pdf"),

@@ -333,7 +333,7 @@ async fn other_account_paths_are_501_and_recorded_unknown() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     let t = token_of(&h).await;
-    for p in ["/api/1/users/syncToken", "/api/1/config/stss", "/api/1/users/updateSyncChannels"] {
+    for p in ["/api/1/config/stss"] {
         let (s, b) = send(&h, get(p).bearer(&t)).await;
         assert_eq!((s, b["error"].clone()), (StatusCode::NOT_IMPLEMENTED, json!("Not Implemented")), "{p}");
     }
