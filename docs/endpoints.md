@@ -112,7 +112,7 @@ Notes, reader data and calendar memos are sync documents in Couchbase replicatio
 | Endpoint | Method | libreboox answers | Phase |
 |---|---|---|---|
 | `certificates/findByNameWithKey` (cloud-data host, `name=cloudStorageV2` or `cloudStorage`) | GET | An empty provider list, encrypted as the app expects. The Library then uses its built-in providers, so WebDAV works. Other names: 404, refused. | done |
-| Books from WebDAV folders in the BOOX cloud library | – | No new tablet endpoint: the tablet reads what libreboox already serves. A background task lists the owner's WebDAV folders and writes three Sync Gateway documents per book: the metadata record (`<uid>#<bookId>`, channel `<uid>-READER_LIBRARY`), its commit, and a `msgType` 6 message (`<uid>-MESSAGE`); the file goes to libreboox's own OSS store. Guide section 14. | done, tablet: pending |
+| Books from WebDAV folders in the BOOX cloud library | – | No new tablet endpoint: the tablet reads what libreboox already serves. A background task lists the owner's WebDAV folders and writes three Sync Gateway documents per book: the metadata record (`<uid>#<bookId>`, channel `<uid>-READER_LIBRARY`), its commit, and a `msgType` 6 message (`<uid>-MESSAGE`); the file goes to libreboox's own OSS store. In a folder set to write back, libreboox also reads the tablet's handwriting (the OSS objects under `<uid>/reader/<book>/` and the page names from the `<uid>-READER_LIBRARY` changes feed) and writes it into the PDF on WebDAV with `PUT` and `If-Match`. Guide section 14. | done, tablet: pending |
 
 ### Note templates
 

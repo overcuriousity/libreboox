@@ -21,6 +21,7 @@ use libreboox::library::pass;
 use libreboox::library::writeback::STAT_PENDING;
 use libreboox::library::writeback::{CHANGED, NO_ETAG, QUIET_SECS, tick};
 use libreboox::settings::{LibraryDir, LibraryMode, NextcloudAccount};
+use libreboox::store::library::InkNote;
 use libreboox::store::library::{BookRow, WriteRow};
 use lopdf::{Document, Object, Stream, dictionary};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -449,6 +450,8 @@ async fn writes_after_quiet_time_only() {
     assert!(t.puts().is_empty(), "not quiet long enough");
     // New ink restarts the quiet time.
     t.stroke(&book, &key, 2).await;
+    // A stroke on a page this PDF does not have is left out, and counted for the status.
+    t.stroke(&book, "12345", 3).await;
     t.advance(1);
     tick(&t.st).await;
     t.advance(QUIET_SECS - 1);
@@ -467,6 +470,8 @@ async fn writes_after_quiet_time_only() {
     );
     let ink = t.st.store.ink_state(&book).await.unwrap().unwrap();
     assert_eq!(ink.sig, w.written_sig);
+    let notes = t.st.store.ink_notes().await.unwrap();
+    assert_eq!(notes, [(book.clone(), InkNote { side_notes: 0, other: 0, unplaced: 1 })]);
 
     // Nothing new: nothing more is written.
     t.advance(QUIET_SECS * 2);

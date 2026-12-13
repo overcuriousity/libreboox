@@ -18,6 +18,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -73,6 +74,26 @@ struct Inner {
     /// The interval changed: [`run`] recomputes its deadline, without a pass.
     reschedule: Notify,
     pass: Mutex<()>,
+    /// A library pass (not a write-back tick) holds `pass`.
+    in_pass: AtomicBool,
+    /// Why the last minute tick could not finish a folder removal.
+    removal_wait: std::sync::Mutex<Option<String>>,
+}
+
+/// Marks a pass as running, for as long as it lives.
+struct PassFlag<'a>(&'a AtomicBool);
+
+impl<'a> PassFlag<'a> {
+    fn set(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for PassFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Mirror {
@@ -89,6 +110,24 @@ impl Mirror {
     /// Whether a pass (or a write-back tick) is running.
     pub fn running(&self) -> bool {
         self.0.pass.try_lock().is_err()
+    }
+
+    /// Whether a library pass is running. Unlike [`Mirror::running`], a write-back or removal tick
+    /// does not count.
+    pub fn pass_running(&self) -> bool {
+        self.0.in_pass.load(Ordering::SeqCst)
+    }
+
+    /// Why the last minute tick left a folder removal unfinished, if it did.
+    pub fn removal_wait(&self) -> Option<String> {
+        self.0.removal_wait.lock().ok().and_then(|w| w.clone())
+    }
+
+    /// Set by the minute tick after it ran the pending removals.
+    pub fn set_removal_wait(&self, why: Option<String>) {
+        if let Ok(mut w) = self.0.removal_wait.lock() {
+            *w = why;
+        }
     }
 
     /// The one lock passes and write-back ticks run under.
@@ -138,7 +177,12 @@ pub async fn run(st: AppState) {
 /// removals first ([`removal::run_removals`]), then write-back.
 async fn on_tick(st: &AppState) {
     let _one = st.library.lock().await;
-    match removal::run_removals(st).await {
+    let removals = removal::run_removals(st).await;
+    st.library.set_removal_wait(match &removals {
+        Ok(r) => r.waiting.map(str::to_owned),
+        Err(_) => Some(removal::WAIT_LOCAL.to_owned()),
+    });
+    match removals {
         Ok(r) if r != RemovalReport::default() => tracing::info!(
             "Library removal: {} book(s) removed, {} kept, {} problem(s)",
             r.books_removed,
@@ -175,6 +219,7 @@ async fn wait(m: &Mirror, ended: tokio::time::Instant, interval: impl Fn() -> Du
 /// One pass over every directory. Waits while another pass runs.
 pub async fn pass(st: &AppState) -> PassReport {
     let _one = st.library.0.pass.lock().await;
+    let _flag = PassFlag::set(&st.library.0.in_pass);
     let mut r = PassReport::default();
     let mut publisher = Publisher::new(st);
     match st.store.unpublished_books().await {
@@ -713,6 +758,19 @@ mod tests {
         enqueue(&mut w, &mut queue, subs, 1);
         assert_eq!(queue.len(), MAX_FOLDERS);
         assert!(w.limited);
+    }
+
+    #[tokio::test]
+    async fn tick_is_not_a_pass() {
+        let m = Mirror::default();
+        let tick = m.lock().await;
+        assert!(m.running() && !m.pass_running());
+        drop(tick);
+        {
+            let _flag = PassFlag::set(&m.0.in_pass);
+            assert!(m.pass_running());
+        }
+        assert!(!m.pass_running());
     }
 
     #[tokio::test]

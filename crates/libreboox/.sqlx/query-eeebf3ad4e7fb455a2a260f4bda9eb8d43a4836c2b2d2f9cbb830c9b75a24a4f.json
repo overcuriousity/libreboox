@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT book_id AS \"book_id!\", side_notes, other, unplaced FROM library_ink_note",
+  "describe": {
+    "columns": [
+      {
+        "name": "book_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_ink_note",
+            "name": "book_id"
+          }
+        }
+      },
+      {
+        "name": "side_notes",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_ink_note",
+            "name": "side_notes"
+          }
+        }
+      },
+      {
+        "name": "other",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_ink_note",
+            "name": "other"
+          }
+        }
+      },
+      {
+        "name": "unplaced",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_ink_note",
+            "name": "unplaced"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "eeebf3ad4e7fb455a2a260f4bda9eb8d43a4836c2b2d2f9cbb830c9b75a24a4f"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_ink_note (book_id, side_notes, other, unplaced) VALUES (?, ?, ?, ?)\n             ON CONFLICT(book_id) DO UPDATE SET side_notes = excluded.side_notes, other = excluded.other,\n               unplaced = excluded.unplaced",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "6dfdf46ce15ca9599ff9e7266be9ce54cb1d50117d7d8f50c6ac472eb412beb1"
+}

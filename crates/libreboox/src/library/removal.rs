@@ -36,6 +36,20 @@ pub struct RemovalReport {
     pub books_removed: usize,
     pub books_kept: usize,
     pub errors: usize,
+    /// Why the removals wait for the next tick (owner-facing), when one failed.
+    pub waiting: Option<&'static str>,
+}
+
+/// The wait reason when Sync Gateway did not answer.
+pub const WAIT_GATEWAY: &str = "Sync Gateway is not answering";
+/// The wait reason for any other failing step (storage, files); the log has the detail.
+pub const WAIT_LOCAL: &str = "a step on this server failed, see the log";
+
+fn wait_reason(e: &Error) -> &'static str {
+    match e {
+        Error::Gateway(_) => WAIT_GATEWAY,
+        _ => WAIT_LOCAL,
+    }
 }
 
 /// Runs every pending removal; the caller holds the mirror's lock. `Err` only when the pending
@@ -50,6 +64,7 @@ pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
         if let Err(e) = done {
             tracing::warn!("Library: removing a folder's books stopped until the next minute: {e}");
             r.errors += 1;
+            r.waiting = Some(wait_reason(&e));
             break;
         }
     }

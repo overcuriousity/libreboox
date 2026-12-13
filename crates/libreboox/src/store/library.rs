@@ -77,6 +77,15 @@ pub struct WriteRow {
     pub written_sha256: Option<String>,
 }
 
+/// What the last write-back of a book left out: strokes on side notes, other marks (typed text,
+/// shapes, erasers) and strokes that matched no page of the PDF.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InkNote {
+    pub side_notes: i64,
+    pub other: i64,
+    pub unplaced: i64,
+}
+
 /// A book's page-name map as the tablet last stored it (`updated_at` is the tablet's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoteMap {
@@ -360,6 +369,48 @@ impl Store {
         Ok(())
     }
 
+    /// Every copy written back (or tried), for the status.
+    pub async fn library_writes(&self) -> Result<Vec<WriteRow>, Error> {
+        sqlx::query_as!(
+            WriteRow,
+            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at,
+                      pending_sha256, written_sha256
+               FROM library_write ORDER BY account, path"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Records what the last write-back of the book left out.
+    pub async fn set_ink_note(&self, book_id: &str, n: &InkNote) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_ink_note (book_id, side_notes, other, unplaced) VALUES (?, ?, ?, ?)
+             ON CONFLICT(book_id) DO UPDATE SET side_notes = excluded.side_notes, other = excluded.other,
+               unplaced = excluded.unplaced",
+            book_id,
+            n.side_notes,
+            n.other,
+            n.unplaced
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// The left-out counts of every book that has any.
+    pub async fn ink_notes(&self) -> Result<Vec<(String, InkNote)>, Error> {
+        let rows = sqlx::query!(r#"SELECT book_id AS "book_id!", side_notes, other, unplaced FROM library_ink_note"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.book_id, InkNote { side_notes: r.side_notes, other: r.other, unplaced: r.unplaced }))
+            .collect())
+    }
+
     pub async fn library_write(&self, account: &str, path: &str) -> Result<Option<WriteRow>, Error> {
         sqlx::query_as!(
             WriteRow,
@@ -523,6 +574,10 @@ impl Store {
         .await
         .map_err(OcError::from)?;
         sqlx::query!("DELETE FROM reader_note_map WHERE book_id = ?", book_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM library_ink_note WHERE book_id = ?", book_id)
             .execute(&mut *tx)
             .await
             .map_err(OcError::from)?;

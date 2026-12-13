@@ -28,7 +28,7 @@ use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
 use crate::settings::{Integrations, LibraryMode, dir_of};
-use crate::store::library::{FileRow, WriteRow};
+use crate::store::library::{FileRow, InkNote, WriteRow};
 use crate::webdav::{PutOutcome, Webdav};
 
 use super::annotate::{self, annotate};
@@ -286,7 +286,7 @@ async fn write_book(
         return Ok(());
     }
 
-    let (out, sha) = match render(st, book, &todo[0].file, &ink.strokes).await {
+    let (out, sha, unplaced) = match render(st, book, &todo[0].file, &ink.strokes).await {
         Ok(out) => out,
         Err(text) => {
             tracing::warn!("Write-back: {:?} could not be drawn: {text}", name(&todo[0].file.path));
@@ -301,6 +301,10 @@ async fn write_book(
             return Ok(());
         }
     };
+    let note = InkNote { side_notes: count(ink.side_notes), other: count(ink.other), unplaced: count(unplaced) };
+    if let Err(e) = st.store.set_ink_note(book, &note).await {
+        tracing::warn!("Write-back: what was left out of a book could not be saved: {e}");
+    }
     let len = tokio::fs::metadata(&out.0).await.map_err(oc_kit::OcError::internal)?.len();
 
     let mut done = todo.len() == unwritten.len();
@@ -387,6 +391,10 @@ async fn write_book(
     Ok(())
 }
 
+fn count(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
 fn name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -398,7 +406,7 @@ async fn render(
     book: &str,
     file: &FileRow,
     strokes: &[super::ink::Stroke],
-) -> Result<(Tmp, String), &'static str> {
+) -> Result<(Tmp, String, usize), &'static str> {
     let key = native_key(st.store.uid(), book, "pdf");
     let original = match oss::copy_to_tmp(st, &key).await {
         Ok(Some((path, sha))) => {
@@ -411,7 +419,7 @@ async fn render(
         Ok(None) | Err(_) => return Err(UNREADABLE),
     };
     if strokes.is_empty() {
-        return Ok(original);
+        return Ok((original.0, original.1, 0));
     }
     match annotate(st, &original.0.0, strokes).await {
         Ok((out, report)) => {
@@ -420,7 +428,7 @@ async fn render(
                 tracing::info!("Write-back: {} stroke(s) matched no page of {:?}", report.unplaced, name(&file.path));
             }
             let sha = sha256_file(&out.0).await.map_err(|_| annotate::FAILED)?;
-            Ok((out, sha))
+            Ok((out, sha, report.unplaced))
         }
         Err(_) => Err(annotate::FAILED),
     }

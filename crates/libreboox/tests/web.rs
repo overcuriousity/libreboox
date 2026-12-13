@@ -30,6 +30,7 @@ struct Harness {
     app: axum::Router,
     store: Store,
     settings: libreboox::settings::Settings,
+    library: libreboox::library::Mirror,
     now: Arc<AtomicI64>,
     cookie: String,
     /// The first-run password.
@@ -69,9 +70,10 @@ async fn harness_with(
     tweak(&mut st);
     let store = st.store.clone();
     let settings = st.settings.clone();
+    let library = st.library.clone();
     let password = libreboox::web::ensure_owner(store.pool()).await.unwrap().expect("first start creates the owner");
     let app = build(st).await.unwrap().layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
-    let mut h = Harness { app, store, settings, now, cookie: String::new(), password };
+    let mut h = Harness { app, store, settings, library, now, cookie: String::new(), password };
     if signed_in {
         h.cookie = h.sign_in("owner", &h.password.clone()).await.expect("the first-run sign-in works");
     }
@@ -1368,6 +1370,137 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
     ] {
         assert!(html.contains(want), "{want}: {html}");
     }
+}
+
+/// A write-back folder "w" and a read-only folder "r" on one account.
+async fn write_back_folders(h: &Harness) -> String {
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let pairs = [
+        ("account", acc.as_str()),
+        ("path[]", "w"),
+        ("mode[]", "write_back"),
+        ("pick[]", "0"),
+        ("path[]", "r"),
+        ("mode[]", "read_only"),
+        ("pick[]", "1"),
+    ];
+    h.fragment("/integrations/library/dirs/batch", &form(&pairs)).await;
+    acc
+}
+
+fn pdf_copy(account: &str, path: &str) -> libreboox::store::library::FileRow {
+    libreboox::store::library::FileRow {
+        account: account.into(),
+        path: path.into(),
+        size: 10,
+        etag: Some("e".into()),
+        modified: None,
+        sha256: Some("sha".into()),
+        note: None,
+        seen_at: 1,
+    }
+}
+
+fn write_row(
+    account: &str,
+    path: &str,
+    book: &str,
+    state: &str,
+    error: Option<&str>,
+    at: Option<i64>,
+) -> libreboox::store::library::WriteRow {
+    libreboox::store::library::WriteRow {
+        account: account.into(),
+        path: path.into(),
+        book_id: book.into(),
+        state: state.into(),
+        error: error.map(str::to_owned),
+        written_sig: None,
+        written_at: at,
+        pending_sha256: None,
+        written_sha256: None,
+    }
+}
+
+#[tokio::test]
+async fn writeback_states_rendered() {
+    use libreboox::library::writeback::{CHANGED, NO_ETAG, STAT_PENDING};
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = write_back_folders(&h).await;
+    // Each folder says its mode.
+    let html = library_status(&h).await;
+    assert!(html.contains("Annotations go into the file"), "{html}");
+    assert!(html.contains("Read only"), "{html}");
+    assert!(!html.contains("Written back"), "{html}");
+    let rows = [
+        ("w/Done.pdf", "written", None, Some(1_800_000_000_000)),
+        ("w/Moved.pdf", "conflict", Some(CHANGED), None),
+        ("w/NoTag.pdf", "error", Some(NO_ETAG), None),
+        ("w/Busy.pdf", "writing", None, None),
+        ("w/Maybe.pdf", "error", Some(STAT_PENDING), Some(1_800_000_000_000)),
+        ("r/Old.pdf", "written", None, Some(1_700_000_000_000)),
+    ];
+    for (i, (path, state, error, at)) in rows.into_iter().enumerate() {
+        h.store.upsert_library_file(&pdf_copy(&acc, path)).await.unwrap();
+        h.store.upsert_library_write(&write_row(&acc, path, &format!("b{i}"), state, error, at)).await.unwrap();
+    }
+    let html = library_status(&h).await;
+    assert!(html.contains("Done.pdf") && html.contains("Written back 2027-01-15"), "{html}");
+    assert!(html.contains("Moved.pdf") && html.contains("Changed on the WebDAV server, not written back."), "{html}");
+    assert!(html.contains("NoTag.pdf") && html.contains("Could not write: This server gives no ETag"), "{html}");
+    assert!(html.contains("Busy.pdf") && html.contains("Writing"), "{html}");
+    // A write that landed but is not confirmed yet is not an error.
+    assert!(html.contains("Maybe.pdf") && html.contains(STAT_PENDING), "{html}");
+    assert!(!html.contains("Could not write: Written;"), "{html}");
+    // Only the failure is a danger line; a folder that is read only again shows no write state.
+    assert_eq!(html.matches("oc-status--danger").count(), 1, "{html}");
+    assert!(!html.contains("Old.pdf"), "{html}");
+    assert!(!html.to_lowercase().contains("nextcloud"), "{html}");
+}
+
+#[tokio::test]
+async fn skipped_stroke_counts_note() {
+    use libreboox::store::library::InkNote;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = write_back_folders(&h).await;
+    for (i, path) in ["w/A.pdf", "w/B.pdf", "w/C.pdf"].into_iter().enumerate() {
+        h.store.upsert_library_file(&pdf_copy(&acc, path)).await.unwrap();
+        let w = write_row(&acc, path, &format!("b{i}"), "written", None, Some(1_800_000_000_000));
+        h.store.upsert_library_write(&w).await.unwrap();
+    }
+    h.store.set_ink_note("b0", &InkNote { side_notes: 2, other: 1, unplaced: 3 }).await.unwrap();
+    h.store.set_ink_note("b1", &InkNote { side_notes: 0, other: 4, unplaced: 0 }).await.unwrap();
+    h.store.set_ink_note("b2", &InkNote::default()).await.unwrap();
+    let html = library_status(&h).await;
+    assert!(html.contains("Not drawn: 2 on side notes, 1 typed text or shape, 3 not on a page."), "{html}");
+    assert!(html.contains("Not drawn: 4 typed text or shape."), "{html}");
+    // Nothing skipped, no note; and a note is neutral, never a danger line.
+    assert_eq!(html.matches("Not drawn").count(), 2, "{html}");
+    assert!(!html.contains("oc-status--danger"), "{html}");
+}
+
+#[tokio::test]
+async fn removal_waits_visibly_when_gateway_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.add_dir(&acc, "books", false).await;
+    let id = h.settings.current().library.dirs[0].id.clone();
+    h.fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove")])).await;
+    let html = library_status(&h).await;
+    assert!(html.contains("Removing books…") && !html.contains("Waiting"), "{html}");
+    h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_GATEWAY.to_owned()));
+    let html = library_status(&h).await;
+    assert!(html.contains("Waiting to remove books: Sync Gateway is not answering."), "{html}");
+    assert!(html.contains("every minute"), "{html}");
+    assert!(!html.contains("Removing books…"), "{html}");
+    // Another failing step is named as such, not blamed on Sync Gateway.
+    h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_LOCAL.to_owned()));
+    let html = library_status(&h).await;
+    assert!(html.contains("Waiting to remove books: a step on this server failed, see the log. "), "{html}");
+    assert!(!html.contains("Sync Gateway"), "{html}");
 }
 
 #[tokio::test]
