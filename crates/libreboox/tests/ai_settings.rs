@@ -302,8 +302,59 @@ async fn prompt_name_and_template_required() {
     assert_eq!(prompts[0].scene, "conversation", "scene defaults to conversation");
 
     let html = h.fragment("/integrations/ai/prompts/sum/remove", "").await;
-    assert!(html.contains("Undo"), "{html}");
+    assert!(html.contains("Removed &#39;sum&#39;") && html.contains("Undo"), "{html}");
     assert!(h.ai().prompts.is_empty());
+    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
+    let restore = &restore[..restore.find('"').unwrap()];
+    h.fragment(restore, "").await;
+    assert_eq!(h.ai().prompts, prompts, "Undo brings the prompt back unchanged");
+
+    // Undo after a prompt of the same name was saved again keeps the new one.
+    let html = h.fragment("/integrations/ai/prompts/sum/remove", "").await;
+    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
+    let restore = &restore[..restore.find('"').unwrap()];
+    h.fragment(
+        "/integrations/ai/prompts",
+        &form(&[("name", "sum"), ("title", "New"), ("scene", ""), ("template", "New {text}")]),
+    )
+    .await;
+    let html = h.fragment(restore, "").await;
+    assert!(html.contains("Already there."), "{html}");
+    assert_eq!(h.ai().prompts.len(), 1);
+    assert_eq!(h.ai().prompts[0].template, "New {text}");
+
+    assert_eq!(h.post("/integrations/ai/prompts/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn userinfo_query_and_fragment_are_dropped_on_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let html = h.save("https://ann:pw-Secret-9@ai.example.org/v1?key=q-Secret-8#f", "c", "").await;
+    assert!(html.contains("Saved"), "{html}");
+    assert_eq!(h.ai().endpoint.unwrap().as_str(), "https://ai.example.org/v1");
+    // A refused address is shown again without its user info either.
+    let html = h.save("http://ann:pw-Secret-9@ai.example.org/v1", "c", "").await;
+    assert!(html.contains("Use https"), "{html}");
+    for html in [&html, &h.page().await] {
+        assert!(!html.contains("pw-Secret-9") && !html.contains("q-Secret-8") && !html.contains("ann"), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn bad_keys_are_refused_inline() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
+    let long = "k".repeat(4097);
+    for bad in ["sk-a\nb", "sk-\u{7f}x", long.as_str()] {
+        let html = h.fragment("/integrations/ai/key", &form(&[("key", bad)])).await;
+        assert!(html.contains("at most 4096 characters"), "{html}");
+        assert!(!html.contains(bad), "{html}");
+        assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the stored key stays");
+    }
+    h.fragment("/integrations/ai/key", &form(&[("key", &"k".repeat(4096))])).await;
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().map(|k| k.len()), Some(4096));
 }
 
 #[tokio::test]
@@ -339,6 +390,26 @@ async fn one_default_tablet_model() {
     assert_eq!(h.ai().tablet_models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Fast", "Smart"]);
     // A second Undo is too late.
     assert!(h.fragment(restore, "").await.contains("Undo is no longer possible"));
+
+    // Undo after the same model came back in the window changes nothing and says so.
+    let html = h.fragment(&format!("/integrations/ai/models/{a}/remove"), "").await;
+    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
+    let restore = &restore[..restore.find('"').unwrap()];
+    let back = h.ai().tablet_models.clone();
+    h.st.settings
+        .update(&h.st.store, |i| {
+            i.ai.tablet_models.push(TabletModel {
+                id: a.clone(),
+                name: "Fast".into(),
+                upstream: "x".into(),
+                default: false,
+            })
+        })
+        .await
+        .unwrap();
+    let html = h.fragment(restore, "").await;
+    assert!(html.contains("Already there."), "{html}");
+    assert_eq!(h.ai().tablet_models.len(), back.len() + 1);
     assert_eq!(h.post("/integrations/ai/models/nope/default", "").await.status(), StatusCode::NOT_FOUND);
 }
 
@@ -352,8 +423,8 @@ async fn test_connection_reports_models() {
     h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
     let html = h.fragment("/integrations/ai/test", "").await;
     assert!(html.contains("Working"), "{html}");
-    assert!(html.contains("Not offered by the endpoint"), "x is missing: {html}");
-    assert_eq!(html.matches("Not offered by the endpoint").count(), 1, "c is offered: {html}");
+    assert!(html.contains("Not offered by the endpoint: x."), "x is missing, c is offered: {html}");
+    assert!(!html.contains("<form") && !html.contains("ai-settings"), "only the state is swapped: {html}");
     assert_eq!(h.st.ai.health(), Some(Health::Working { at: NOW }));
     let calls = fake.calls();
     assert_eq!(calls.len(), 1);

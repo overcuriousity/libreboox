@@ -26,6 +26,9 @@ use crate::error::Error;
 use crate::settings::{AI_KEY, FeatureModels, Field, Prompt, TabletModel};
 
 const PAGE: &str = "/integrations/ai";
+/// Longest API key accepted.
+const MAX_KEY: usize = 4096;
+const ALREADY: &str = "Already there.";
 const TOO_LATE: &str = "Undo is no longer possible. Add it again.";
 /// Placeholders a prompt template may hold, listed once on the page.
 const PLACEHOLDERS: &str = "{author} {book} {text} {lang} {words}";
@@ -62,8 +65,6 @@ struct ModelField {
     value: String,
     /// What an empty field means.
     empty: &'static str,
-    /// Set by "Test connection" when the endpoint does not list this model.
-    missing: Option<Html>,
 }
 
 struct ModelRow {
@@ -79,10 +80,6 @@ struct Draft {
     endpoint: Option<EndpointForm>,
     model: Option<ModelForm>,
     prompt: Option<PromptForm>,
-    /// Model names "Test connection" did not find at the endpoint.
-    missing: Vec<String>,
-    /// The outcome of "Test connection", shown under the state.
-    tested: Option<Notice>,
     /// Form name → message.
     errors: Vec<(&'static str, String)>,
 }
@@ -114,9 +111,8 @@ impl Draft {
 #[derive(Template)]
 #[template(path = "ai.html")]
 struct View {
-    status: Html,
-    detail: Option<String>,
-    tested: Option<Html>,
+    /// The endpoint's state; "Test connection" replaces it.
+    state: Html,
     endpoint: Html,
     main: Vec<ModelField>,
     more: Vec<ModelField>,
@@ -144,26 +140,11 @@ impl View {
 async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     let integ = st.settings.current();
     let ai = &integ.ai;
-    let (status, detail) = match (&ai.endpoint, st.ai.health()) {
-        (None, _) => (badge("none", Icon::Info, "Off"), None),
-        (Some(_), None) => (badge("none", Icon::Info, "Not tested"), None),
-        (Some(_), Some(Health::Working { at })) => (badge("success", Icon::Success, "Working"), Some(utc(at))),
-        (Some(_), Some(Health::Failing { at, why })) => {
-            (badge("danger", Icon::Danger, "Failing"), Some(format!("{why} {}", utc(at))))
-        }
-    };
     let form = d
         .endpoint
         .unwrap_or_else(|| EndpointForm::new(ai.endpoint.as_ref().map(Url::to_string).unwrap_or_default(), &ai.models));
     let m = &form;
-    let field = |name, label, value: &String, empty| ModelField {
-        name,
-        label,
-        value: value.clone(),
-        empty,
-        missing: (!value.is_empty() && d.missing.contains(value))
-            .then(|| Html::from(Notice::warning("Not offered by the endpoint."))),
-    };
+    let field = |name, label, value: &String, empty| ModelField { name, label, value: value.clone(), empty };
     let main = vec![field("chat", "Chat", &m.chat, "Off"), field("vision", "Images", &m.vision, "Off")];
     let more = vec![
         field("translation", "Translation", &m.translation, "Same as chat"),
@@ -173,9 +154,7 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     ];
     let more_open = more.iter().any(|f| !f.value.is_empty());
     Ok(View {
-        status,
-        detail,
-        tested: d.tested.map(Html::from),
+        state: state(st, None),
         endpoint: addr(&form.endpoint),
         main,
         more,
@@ -197,6 +176,29 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
         placeholders: PLACEHOLDERS,
         errors: d.errors,
     })
+}
+
+/// The endpoint's state (word, time, reason) and an optional notice under it: the content of
+/// `#ai-state`, which "Test connection" replaces alone so typed input stays.
+fn state(st: &AppState, notice: Option<Notice>) -> Html {
+    let ai = &st.settings.current().ai;
+    let (status, detail) = match (&ai.endpoint, st.ai.health()) {
+        (None, _) => (badge("none", Icon::Info, "Off"), None),
+        (Some(_), None) => (badge("none", Icon::Info, "Not tested"), None),
+        (Some(_), Some(Health::Working { at })) => (badge("success", Icon::Success, "Working"), Some(utc(at))),
+        (Some(_), Some(Health::Failing { at, why })) => {
+            (badge("danger", Icon::Danger, "Failing"), Some(format!("{why} {}", utc(at))))
+        }
+    };
+    let mut parts = vec![Html::raw("<p>"), status];
+    if let Some(d) = detail {
+        parts.push(Html::raw(" <span class=\"oc-secondary\">"));
+        parts.push(addr(&d));
+        parts.push(Html::raw("</span>"));
+    }
+    parts.push(Html::raw("</p>"));
+    parts.extend(notice.map(Html::from));
+    Html::join(parts)
 }
 
 /// The whole section, plus any out-of-band notices.
@@ -310,6 +312,10 @@ struct KeyForm {
 /// Replaces the key; an empty one removes it (keyless endpoints are allowed).
 async fn save_key(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<KeyForm>) -> Result<Response, Error> {
     let key = f.key.trim();
+    if key.len() > MAX_KEY || key.chars().any(char::is_control) {
+        let d = Draft::error("key", "Use a key of at most 4096 characters, without line breaks.");
+        return answer(&st, d, vec![]).await;
+    }
     let text = if key.is_empty() {
         st.store.delete_secret(AI_KEY).await?;
         "Key removed."
@@ -321,35 +327,41 @@ async fn save_key(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<KeyForm>)
     answer(&st, Draft::default(), vec![done(text.into())]).await
 }
 
-/// Lists the endpoint's models with the saved address and key; records the outcome.
+/// Lists the endpoint's models with the saved address and key and records the outcome; answers
+/// only the state, so whatever the owner typed in the forms stays.
 async fn test(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
     let integ = st.settings.current();
     let Some(endpoint) = integ.ai.endpoint.clone() else {
-        let d = Draft { tested: Some(Notice::info("Not set up. Save an endpoint first.")), ..Draft::default() };
-        return answer(&st, d, vec![]).await;
+        return Ok(state(&st, Some(Notice::info("Not set up. Save an endpoint first."))).into_response());
     };
     let up = crate::ai::client::Upstream::new(endpoint, st.store.secret(AI_KEY).await?);
     let listed = st.ai.client.models(&up).await;
     let now = (st.store.clock)();
-    let mut d = Draft::default();
-    match listed {
+    let notice = match listed {
         Ok(ids) => {
             st.ai.record_health(now, Ok(()));
             match ids {
                 Some(ids) => {
                     let m = &integ.ai.models;
-                    d.missing = [&m.chat, &m.vision, &m.translation, &m.summary, &m.minutes, &m.transcription]
-                        .into_iter()
-                        .filter(|n| !n.is_empty() && !ids.contains(n))
-                        .cloned()
-                        .collect();
+                    let mut missing: Vec<&str> =
+                        [&m.chat, &m.vision, &m.translation, &m.summary, &m.minutes, &m.transcription]
+                            .into_iter()
+                            .filter(|n| !n.is_empty() && !ids.contains(n))
+                            .map(String::as_str)
+                            .collect();
+                    missing.dedup();
+                    (!missing.is_empty())
+                        .then(|| Notice::warning(format!("Not offered by the endpoint: {}.", missing.join(", "))))
                 }
-                None => d.tested = Some(Notice::info("The endpoint lists no models.")),
+                None => Some(Notice::info("The endpoint lists no models.")),
             }
         }
-        Err(e) => st.ai.record_health(now, Err(e.to_string())),
-    }
-    answer(&st, d, vec![]).await
+        Err(e) => {
+            st.ai.record_health(now, Err(e.to_string()));
+            None
+        }
+    };
+    Ok(state(&st, notice).into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -465,7 +477,8 @@ async fn remove_prompt(State(st): State<AppState>, _ctx: Ctx, Path(name): Path<S
     removed(&st, &name, Removed::Prompt(prompt, index)).await
 }
 
-/// Puts a removed model or prompt back where it was, unless one with its id or name exists again.
+/// Puts a removed model or prompt back where it was; when one with its id or name was added in the
+/// meantime, nothing changes and the answer says so.
 async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String>) -> Result<Response, Error> {
     let r = {
         let mut g = st.ai.removed.lock().unwrap_or_else(PoisonError::into_inner);
@@ -474,22 +487,26 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String
     let Some(r) = r else {
         return answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]).await;
     };
+    let mut there = false;
     st.settings
-        .update(&st.store, move |i| match r {
+        .update(&st.store, |i| match r {
             Removed::Model(mut t, at) => {
-                if !i.ai.tablet_models.iter().any(|o| o.id == t.id) {
+                there = i.ai.tablet_models.iter().any(|o| o.id == t.id);
+                if !there {
                     t.default = t.default && !i.ai.tablet_models.iter().any(|o| o.default);
                     let at = at.min(i.ai.tablet_models.len());
                     i.ai.tablet_models.insert(at, t);
                 }
             }
             Removed::Prompt(p, at) => {
-                if !i.ai.prompts.iter().any(|o| o.name == p.name) {
+                there = i.ai.prompts.iter().any(|o| o.name == p.name);
+                if !there {
                     let at = at.min(i.ai.prompts.len());
                     i.ai.prompts.insert(at, p);
                 }
             }
         })
         .await?;
-    answer(&st, Draft::default(), vec![]).await
+    let notices = if there { vec![Notice::info(ALREADY)] } else { vec![] };
+    answer(&st, Draft::default(), notices).await
 }

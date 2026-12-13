@@ -2,26 +2,24 @@
   <div class="oc-page-head"><h1 class="oc-text-page">AI</h1></div>
   <section class="oc-stack" aria-labelledby="ai-endpoint">
     <h2 class="oc-text-section" id="ai-endpoint">Endpoint</h2>
-    <p>{{ status }}{% if let Some(d) = detail %} <span class="oc-secondary">{{ d }}</span>{% endif %}</p>
-    {%- if let Some(t) = tested %}{{ t }}{% endif %}
+    <div id="ai-state" aria-live="polite">{{ state }}</div>
     <form class="oc-form" hx-post="/integrations/ai" hx-target="#ai-settings" hx-swap="outerHTML">
       <div class="oc-field"><label for="ai-url">Address</label><input class="oc-input oc-mono" id="ai-url" name="endpoint" type="url" inputmode="url" value="{{ endpoint }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-url-hint"><span class="oc-secondary" id="ai-url-hint">OpenAI-compatible, ending in /v1</span></div>
       {%- if let Some(e) = self.err("endpoint") %}{{ e }}{% endif %}
       {%- for f in main %}
       <div class="oc-field"><label for="ai-{{ f.name }}">{{ f.label }} model</label><input class="oc-input oc-mono" id="ai-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.empty }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      {%- if let Some(w) = f.missing %}{{ w }}{% endif %}
       {%- endfor %}
       <details{% if more_open %} open{% endif %}>
         <summary>Other features</summary>
         {%- for f in more %}
         <div class="oc-field"><label for="ai-{{ f.name }}">{{ f.label }} model</label><input class="oc-input oc-mono" id="ai-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.empty }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-        {%- if let Some(w) = f.missing %}{{ w }}{% endif %}
         {%- endfor %}
       </details>
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button><button type="button" class="oc-btn" hx-post="/integrations/ai/test" hx-target="#ai-settings" hx-swap="outerHTML">Test connection</button></div>
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button><button type="button" class="oc-btn" hx-post="/integrations/ai/test" hx-target="#ai-state" hx-swap="innerHTML" aria-describedby="ai-test-hint">Test connection</button><span class="oc-secondary" id="ai-test-hint">Tests the saved settings.</span></div>
     </form>
     <form class="oc-form" hx-post="/integrations/ai/key" hx-target="#ai-settings" hx-swap="outerHTML">
       <div class="oc-field"><label for="ai-key">API key</label><input class="oc-input" id="ai-key" name="key" type="password" autocomplete="new-password" aria-describedby="ai-key-state"><span class="oc-secondary" id="ai-key-state">{% if key_stored %}Stored. Empty removes it.{% else %}None.{% endif %}</span></div>
+      {%- if let Some(e) = self.err("key") %}{{ e }}{% endif %}
       <div class="oc-form__actions"><button type="submit" class="oc-btn">{% if key_stored %}Replace key{% else %}Save key{% endif %}</button></div>
     </form>
   </section>
