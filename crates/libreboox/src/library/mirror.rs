@@ -76,8 +76,8 @@ struct Inner {
     pass: Mutex<()>,
     /// A library pass (not a write-back tick) holds `pass`.
     in_pass: AtomicBool,
-    /// The last minute tick could not finish a folder removal.
-    removal_blocked: AtomicBool,
+    /// Why the last minute tick could not finish a folder removal.
+    removal_wait: std::sync::Mutex<Option<String>>,
 }
 
 /// Marks a pass as running, for as long as it lives.
@@ -118,14 +118,16 @@ impl Mirror {
         self.0.in_pass.load(Ordering::SeqCst)
     }
 
-    /// Whether the last minute tick left a folder removal unfinished (Sync Gateway not answering).
-    pub fn removal_blocked(&self) -> bool {
-        self.0.removal_blocked.load(Ordering::SeqCst)
+    /// Why the last minute tick left a folder removal unfinished, if it did.
+    pub fn removal_wait(&self) -> Option<String> {
+        self.0.removal_wait.lock().ok().and_then(|w| w.clone())
     }
 
     /// Set by the minute tick after it ran the pending removals.
-    pub fn set_removal_blocked(&self, blocked: bool) {
-        self.0.removal_blocked.store(blocked, Ordering::SeqCst);
+    pub fn set_removal_wait(&self, why: Option<String>) {
+        if let Ok(mut w) = self.0.removal_wait.lock() {
+            *w = why;
+        }
     }
 
     /// The one lock passes and write-back ticks run under.
@@ -176,7 +178,10 @@ pub async fn run(st: AppState) {
 async fn on_tick(st: &AppState) {
     let _one = st.library.lock().await;
     let removals = removal::run_removals(st).await;
-    st.library.set_removal_blocked(removals.as_ref().is_ok_and(|r| r.errors > 0));
+    st.library.set_removal_wait(match &removals {
+        Ok(r) => r.waiting.map(str::to_owned),
+        Err(_) => Some(removal::WAIT_LOCAL.to_owned()),
+    });
     match removals {
         Ok(r) if r != RemovalReport::default() => tracing::info!(
             "Library removal: {} book(s) removed, {} kept, {} problem(s)",

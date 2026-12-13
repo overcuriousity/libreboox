@@ -461,7 +461,7 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 
 **What is and isn't drawn.**
 - Drawn: pen and marker strokes written on the page itself (marker strokes darken what is under them). Each stroke becomes one ink annotation; the page's own content is not changed.
-- Not drawn: strokes on side notes, typed text, shapes, erasers and highlights, and strokes on a page this PDF does not have. The status counts them ("Not drawn: 2 on side notes, 1 typed text or shape, 3 not on a page.").
+- Not drawn: strokes on side notes, typed text, shapes and erasers, and strokes on a page this PDF does not have. The status counts them ("Not drawn: 2 on side notes, 1 typed text or shape, 3 not on a page.").
 - A PDF that is password-protected or encrypted cannot be drawn on: its copy shows "Could not write: could not draw on this PDF." and is tried again only after the handwriting changes. A PDF libreboox cannot read shows the same.
 
 **Changes**
@@ -481,7 +481,7 @@ The status under the form lists each folder with its mode and last check, then e
 - "Written; the next library check confirms it.": the file was sent but its new state was not read back; the next check settles it, and nothing more is sent to it until then.
 - "Could not write: <reason>", for example "This server gives no ETag; libreboox cannot write safely." or "The stored book could not be read.". A failed upload is tried again at the next minute.
 
-While **Removing books…** shows, the removal is running. If it cannot finish because Sync Gateway is not answering, the status says "Waiting to remove books: Sync Gateway is not answering." and libreboox tries again every minute.
+While **Removing books…** shows, the removal is running. If it cannot finish, the status says "Waiting to remove books: <reason>." and libreboox tries again every minute. The reason is "Sync Gateway is not answering", or "a step on this server failed, see the log" for any other failing step.
 
 ## Logs and privacy
 

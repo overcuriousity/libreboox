@@ -1,7 +1,7 @@
 <div id="library-status" class="oc-stack"{% if checking || removing %} hx-get="/integrations/library/status" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
   <div class="oc-form__actions"><button type="button" class="oc-btn" hx-post="/integrations/library/check" hx-target="#library-status" hx-swap="outerHTML">Check now</button>{% if checking %} <span class="oc-secondary" role="status">Checking</span>{% endif %}</div>
-  {%- if waiting %}
-  <p class="oc-secondary" role="status">Waiting to remove books: Sync Gateway is not answering. libreboox tries again every minute.</p>
+  {%- if let Some(why) = waiting %}
+  <p class="oc-secondary" role="status">Waiting to remove books: {{ why }}. libreboox tries again every minute.</p>
   {%- else if removing %}
   <p class="oc-secondary" role="status">Removing books…</p>
   {%- endif %}

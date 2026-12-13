@@ -92,8 +92,8 @@ struct StatusView {
     checking: bool,
     /// A folder's books are still being removed.
     removing: bool,
-    /// The removal cannot finish now (Sync Gateway is not answering).
-    waiting: bool,
+    /// Why the removal cannot finish now.
+    waiting: Option<String>,
     writes: Vec<WriteLine>,
     lines: Vec<StatusLine>,
     books: Vec<BookLine>,
@@ -222,7 +222,7 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
     Ok(Html::render(&StatusView {
         checking: checking || st.library.pass_running(),
         removing,
-        waiting: removing && st.library.removal_blocked(),
+        waiting: removing.then(|| st.library.removal_wait()).flatten(),
         writes,
         lines,
         books,

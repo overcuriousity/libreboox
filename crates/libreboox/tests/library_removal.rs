@@ -355,12 +355,13 @@ async fn gateway_down_retried() {
     t.gw.set_fail(true);
     let r = run_removals(&t.st).await.unwrap();
     assert!(r.errors > 0, "{r:?}");
+    assert_eq!(r.waiting, Some(libreboox::library::removal::WAIT_GATEWAY));
     assert_eq!(t.st.store.removals().await.unwrap().len(), 1, "the removal stays");
     assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_some());
     assert_eq!(t.blobs(&one.book_id).await.len(), 1);
     t.gw.set_fail(false);
     let r = run_removals(&t.st).await.unwrap();
-    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert_eq!((r.books_removed, r.errors, r.waiting), (1, 0, None), "{r:?}");
     assert_eq!(t.doc(&format!("{uid}#{}", one.book_id))["status"], 1);
     assert!(t.blobs(&one.book_id).await.is_empty());
     assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_none());

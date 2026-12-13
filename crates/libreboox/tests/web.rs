@@ -1491,11 +1491,16 @@ async fn removal_waits_visibly_when_gateway_down() {
     h.fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove")])).await;
     let html = library_status(&h).await;
     assert!(html.contains("Removing books…") && !html.contains("Waiting"), "{html}");
-    h.library.set_removal_blocked(true);
+    h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_GATEWAY.to_owned()));
     let html = library_status(&h).await;
     assert!(html.contains("Waiting to remove books: Sync Gateway is not answering."), "{html}");
     assert!(html.contains("every minute"), "{html}");
     assert!(!html.contains("Removing books…"), "{html}");
+    // Another failing step is named as such, not blamed on Sync Gateway.
+    h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_LOCAL.to_owned()));
+    let html = library_status(&h).await;
+    assert!(html.contains("Waiting to remove books: a step on this server failed, see the log. "), "{html}");
+    assert!(!html.contains("Sync Gateway"), "{html}");
 }
 
 #[tokio::test]
