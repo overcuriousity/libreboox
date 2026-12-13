@@ -432,3 +432,26 @@ async fn changes_feed_too_large() {
     let calls: Vec<String> = t.gw.calls().into_iter().filter(|c| c.contains("/_changes")).collect();
     assert!(calls.iter().any(|c| c.contains("include_docs=false") && c.contains("limit=1")), "{calls:?}");
 }
+
+/// After a smaller page was read, the next one asks for twice as many again, up to the usual 200.
+#[tokio::test]
+async fn changes_feed_limit_grows_back() {
+    let t = setup().await;
+    let big = |n: u32| json!({"user": t.st.store.uid(), "dbId": t.channel(), "modeType": 4, "n": n, "padding": "x".repeat(9 << 20)});
+    t.gw.put_raw("big-1", big(1));
+    t.gw.put_raw("big-2", big(2));
+    for i in 0..10 {
+        t.gw.put_raw(&format!("s{i}"), json!({"user": t.st.store.uid(), "dbId": t.channel(), "modeType": 4}));
+    }
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(t.st.store.checkpoint("READER_LIBRARY").await.unwrap().unwrap(), "12");
+    let limits: Vec<u32> =
+        t.gw.calls()
+            .into_iter()
+            .filter(|c| c.contains("/_changes"))
+            .map(|c| c.split("limit=").nth(1).unwrap().split('&').next().unwrap().parse().unwrap())
+            .collect();
+    // 200 down to 1 (two 9 MiB records together are too large), then 2, 4, ...
+    let one = limits.iter().position(|l| *l == 1).unwrap();
+    assert_eq!(limits[one + 1..one + 3], [2, 4], "{limits:?}");
+}

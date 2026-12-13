@@ -260,27 +260,27 @@ fn ink_annotation(doc: &mut Document, page: ObjectId, geo: &Geometry, s: &Stroke
     Some(doc.add_object(annot))
 }
 
-/// Whether an `/Annots` entry is an annotation libreboox drew (`/NM (libreboox:…)`).
-fn ours(doc: &Document, entry: &Object) -> bool {
+/// Whether an `/Annots` entry is one of the annotations about to be drawn (its `/NM` is one of
+/// `names`): libreboox drew it before, from the same stroke.
+fn redrawn(doc: &Document, entry: &Object, names: &HashSet<Vec<u8>>) -> bool {
     doc.dereference(entry)
         .ok()
         .and_then(|(_, o)| o.as_dict().ok())
         .and_then(|d| d.get(b"NM").ok())
         .and_then(|nm| doc.dereference(nm).ok())
         .and_then(|(_, nm)| nm.as_str().ok())
-        .is_some_and(|nm| nm.starts_with(b"libreboox:"))
+        .is_some_and(|nm| names.contains(nm))
 }
 
-/// The page dictionary to write back with its `/Annots` minus libreboox's own earlier ones (so
-/// drawing onto an already annotated file cannot duplicate them); `None` when `/Annots` is there
-/// but is not an array, so the page is left alone rather than losing its other annotations. An
-/// indirect array is copied into the page, never changed in place (another page might share it).
-fn page_with_annots(doc: &Document, page: ObjectId) -> Option<(Dictionary, Vec<Object>)> {
+/// The page dictionary to write back with its `/Annots` minus the annotations of strokes about to
+/// be drawn again (`names`, so drawing onto an already annotated file cannot duplicate them; other
+/// annotations, libreboox's from other strokes included, stay); `None` when `/Annots` is there
+fn page_with_annots(doc: &Document, page: ObjectId, names: &HashSet<Vec<u8>>) -> Option<(Dictionary, Vec<Object>)> {
     let dict = doc.get_dictionary(page).ok()?.clone();
     let annots = match dict.get(b"Annots") {
         Err(_) => Vec::new(),
         Ok(o) => match doc.dereference(o) {
-            Ok((_, Object::Array(a))) => a.iter().filter(|e| !ours(doc, e)).cloned().collect(),
+            Ok((_, Object::Array(a))) => a.iter().filter(|e| !redrawn(doc, e, names)).cloned().collect(),
             _ => return None,
         },
     };
@@ -290,14 +290,16 @@ fn page_with_annots(doc: &Document, page: ObjectId) -> Option<(Dictionary, Vec<O
 /// Draws `strokes` into the PDF at `original` and writes the result to `out`, in this process.
 /// `original` must be libreboox's stored original of the book, never a file it wrote back: the
 /// strokes are the book's whole ink, not an increment. (libreboox's own earlier annotations on a
-/// page that gets strokes are dropped first, so a mistake cannot duplicate them.)
+/// page that gets strokes are replaced when they belong to the same strokes, so a mistake cannot
+/// duplicate them; any other annotation stays.)
 ///
 /// The result is an incremental update: the original's bytes unchanged, followed by the new
 /// annotations and appearance streams, the changed page dictionaries, a cross-reference section
 /// of the original's kind (table or stream) and a trailer pointing back to the original's. Object
 /// streams, signatures and everything else of the original stay as they were. Only a file whose
 /// `%PDF-` header is not at its first byte (the offsets of an update would not line up) is
-/// rewritten whole instead.
+/// rewritten whole instead (a signature does not survive that). A hybrid file whose last trailer
+/// has `/XRefStm` is refused.
 ///
 /// Strokes whose page key names no page are counted as unplaced, and so are the strokes of a page
 /// whose `/Annots` is not an array; when nothing is drawn, `out` is a byte copy of the original.
@@ -330,12 +332,24 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
             None => report.unplaced += 1,
         }
     }
-    // Only what is new or changed goes into the update; object numbers continue after the original's.
+    // A hybrid file's last trailer names a cross-reference stream (`/XRefStm`) that lopdf reads
+    // only behind a `/Prev`: objects listed there alone would be unknown, so neither an update
+    // (colliding numbers, pages not found) nor a rewrite (objects lost) is safe.
+    if doc.trailer.has(b"XRefStm") {
+        return Err(AnnotateError("unsupported cross-reference form"));
+    }
+    // Only what is new or changed goes into the update; object numbers continue after the
+    // original's, and after its trailer's `/Size` when that is larger.
     let mut update = Document::new_from_prev(&doc);
+    if let Some(size) = doc.trailer.get(b"Size").ok().and_then(|n| n.as_i64().ok()) {
+        let last = u32::try_from(size.saturating_sub(1)).unwrap_or(u32::MAX);
+        update.max_id = update.max_id.max(last);
+    }
     for (i, list) in on_page {
         let page = pages[i];
         let geo = geometry(&doc, page)?;
-        let Some((mut dict, mut annots)) = page_with_annots(&doc, page) else {
+        let names: HashSet<Vec<u8>> = list.iter().map(|s| format!("libreboox:{}", s.id).into_bytes()).collect();
+        let Some((mut dict, mut annots)) = page_with_annots(&doc, page, &names) else {
             report.unplaced += list.len();
             continue;
         };
@@ -828,6 +842,70 @@ mod tests {
         let after = std::fs::read(b.out()).unwrap();
         assert!(after.starts_with(b"%PDF-"));
         assert_eq!(annots(&Document::load_mem(&after).unwrap(), b.pages[0]).len(), 1);
+    }
+
+    /// The page of an original that already carries a libreboox annotation (a file libreboox once
+    /// wrote, added again as a book): the old annotation stays; drawing the same strokes again
+    /// does not duplicate the new ones.
+    #[test]
+    fn earlier_libreboox_annotation_in_original_kept() {
+        let b = book();
+        let k = b.key(1);
+        annotate_pdf(&b.path(), &[stroke("old", &k, 2, &[(1.0, 1.0, 1.0)])], &b.out()).unwrap();
+        std::fs::rename(b.out(), b.path()).unwrap();
+        let s = [stroke("new", &k, 2, &[(5.0, 5.0, 1.0)])];
+        annotate_pdf(&b.path(), &s, &b.out()).unwrap();
+        let again = b.dir.path().join("again.pdf");
+        annotate_pdf(&b.out(), &s, &again).unwrap();
+        for f in [b.out(), again] {
+            let doc = Document::load(&f).unwrap();
+            let names: Vec<Vec<u8>> =
+                annots(&doc, b.pages[0]).iter().map(|a| a.get(b"NM").unwrap().as_str().unwrap().to_vec()).collect();
+            assert_eq!(names, [b"libreboox:old".to_vec(), b"libreboox:new".to_vec()], "{f:?}");
+        }
+    }
+
+    /// A trailer whose `/Size` is larger than the objects lopdf found: new objects are numbered
+    /// after it, and the update's `/Size` is at least the original's.
+    #[test]
+    fn update_numbers_after_original_size() {
+        let b = book();
+        let mut doc = Document::load(b.path()).unwrap();
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let at = bytes.windows(6).rposition(|w| w == b"/Size ").unwrap() + 6;
+        let end = at + bytes[at..].iter().position(|c| !c.is_ascii_digit()).unwrap();
+        assert_eq!(end - at, 2, "a two-digit size");
+        bytes[at..end].copy_from_slice(b"90");
+        std::fs::write(b.path(), &bytes).unwrap();
+        let s = [stroke("n1", &b.key(1), 2, &[(1.0, 1.0, 1.0)])];
+        annotate_pdf(&b.path(), &s, &b.out()).unwrap();
+        let after = Document::load(b.out()).unwrap();
+        let a = after.get_dictionary(b.pages[0]).unwrap().get(b"Annots").unwrap().as_array().unwrap();
+        assert!(a[0].as_reference().unwrap().0 >= 90, "{a:?}");
+        let tail = String::from_utf8_lossy(&std::fs::read(b.out()).unwrap()[bytes.len()..]).into_owned();
+        let size: u32 =
+            tail.rsplit("/Size ").next().unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+        assert!(size > 90, "{tail}");
+    }
+
+    /// A hybrid file whose last trailer points at a cross-reference stream (`/XRefStm`) that lopdf
+    /// does not read: refused, never written with colliding object numbers or lost objects.
+    #[test]
+    fn hybrid_xrefstm_refused() {
+        let b = book();
+        let mut doc = Document::load(b.path()).unwrap();
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let at = bytes.windows(10).rposition(|w| w == b"trailer\n<<").unwrap() + 10;
+        bytes.splice(at..at, b"/XRefStm 0".iter().copied());
+        std::fs::write(b.path(), &bytes).unwrap();
+        assert!(Document::load(b.path()).unwrap().trailer.has(b"XRefStm"), "the test file is hybrid");
+        let s = [stroke("h1", &b.key(1), 2, &[(1.0, 1.0, 1.0)])];
+        assert!(annotate_pdf(&b.path(), &s, &b.out()).is_err());
+        assert!(!b.out().exists());
     }
 
     /// Drawn again onto a file that already has libreboox's annotations: no duplicates.

@@ -224,8 +224,9 @@ impl Loader<'_> {
 /// keeps, per library book, every live reading record with a page-name map (modeType 7, status 0,
 /// no `commitType`, not deleted); the book's map is its newest record's ([`apply_record`]). The
 /// checkpoint is stored after each page of changes, never past a change that could not be applied.
-/// A page over Sync Gateway's reply limit is asked for again with half as many changes; a single
-/// change over it is stepped over with a warning.
+/// A page over Sync Gateway's reply limit is asked for again with half as many changes (each page
+/// that goes through doubles the number again, up to the usual one); a single change over it is
+/// stepped over with a warning.
 pub async fn sync_note_maps(st: &AppState) -> Result<(), Error> {
     let channel = format!("{}-READER_LIBRARY", st.store.uid());
     let mut since = st.store.checkpoint(FEED).await?.unwrap_or_default();
@@ -236,6 +237,8 @@ pub async fn sync_note_maps(st: &AppState) -> Result<(), Error> {
                 for doc in &docs {
                     apply_record(st, doc).await?;
                 }
+                // A smaller page went through: the next one may be larger again.
+                limit = limit.saturating_mul(2).min(PAGE);
                 last
             }
             Changes::TooLarge if limit > 1 => {
