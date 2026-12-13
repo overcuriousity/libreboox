@@ -52,6 +52,9 @@ const EXIT_FAILED: u8 = 2;
 const REPORT_MAX: u64 = 4096;
 /// The largest object number a PDF may use.
 const OBJECT_MAX: u32 = 8_388_607;
+
+/// Bytes a cross-reference stream may decode to beyond what its entries need (padding).
+const XREF_SLACK: usize = 64 * 1024;
 /// The ExtGState name the marker's appearance uses.
 const MARKER_GS: &str = "LbxMarker";
 
@@ -697,7 +700,8 @@ fn xref_stream_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::X
     let size = stream.dict.get(b"Size").and_then(Object::as_i64).ok()?;
     let index = ints(b"Index").unwrap_or_else(|| vec![0, size]);
     // No more objects than a PDF may have, and no more bytes than those entries need (one more per
-    // row for a PNG predictor): checked before and while inflating.
+    // row for a PNG predictor) plus `XREF_SLACK` for padding: checked before and while inflating.
+    // Bytes after the entries are ignored; too few refuse the stream.
     let (mut count, mut highest) = (0i64, 0i64);
     for pair in index.chunks(2) {
         let [start, n] = pair else { return None };
@@ -711,7 +715,7 @@ fn xref_stream_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::X
         return None;
     }
     let row = w.iter().sum::<usize>();
-    let cap = usize::try_from(count).ok()?.checked_mul(row + 1)?;
+    let cap = usize::try_from(count).ok()?.checked_mul(row + 1)?.checked_add(XREF_SLACK)?;
     let content = xref_stream_content(stream, cap)?;
     let field = |b: &[u8]| b.iter().fold(0u64, |v, c| v << 8 | u64::from(*c));
     let mut rows = content.chunks_exact(row.max(1));
@@ -1326,6 +1330,8 @@ mod tests {
         Bomb,
         /// One free entry more, numbered past the highest object number a PDF may have.
         HugeIndex,
+        /// 1 000 bytes of trailing padding after the entries, plain or Flate-compressed.
+        Padded(bool),
     }
 
     /// [`hybrid`] with another hidden cross-reference stream.
@@ -1378,6 +1384,15 @@ mod tests {
                 entries.extend(vec![0u8; 200_000]);
                 entries = deflate(entries);
                 (7, "/Filter/FlateDecode", "4 3")
+            }
+            Xs::Padded(deflated) => {
+                entries.extend([0xA5u8; 1000]);
+                if deflated {
+                    entries = deflate(entries);
+                    (7, "/Filter/FlateDecode", "4 3")
+                } else {
+                    (7, "", "4 3")
+                }
             }
             Xs::HugeIndex => {
                 entries.extend([0u8; 7]);
@@ -1521,6 +1536,20 @@ mod tests {
             let s = [stroke("b", &page_key("pdf-3-0"), 2, &[(1.0, 1.0, 1.0)])];
             assert!(annotate_pdf(&input, &s, &out).is_err());
             assert!(!out.exists());
+        }
+    }
+
+    /// Trailing bytes after a hidden stream's entries are ignored, plain or compressed.
+    #[test]
+    fn hybrid_padded_xrefstm_read() {
+        for deflated in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+            std::fs::write(&input, hybrid_with(Xs::Padded(deflated))).unwrap();
+            let s = [stroke("p", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+            assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0, "deflated {deflated}");
+            let doc = Document::load(&out).unwrap();
+            assert_eq!(annots(&doc, (4, 0)).len(), 1);
         }
     }
 
