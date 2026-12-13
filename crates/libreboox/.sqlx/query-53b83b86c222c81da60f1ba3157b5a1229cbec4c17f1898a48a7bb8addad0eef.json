@@ -1,0 +1,170 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT book_id AS \"book_id!\", sha256 AS \"sha256!\", fingerprint, size, ext, name, account, path, state,\n                      error, published_at, created_at, updated_at FROM library_book WHERE fingerprint = ? ORDER BY created_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "book_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "book_id"
+          }
+        }
+      },
+      {
+        "name": "sha256!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "fingerprint",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "fingerprint"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "ext",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "ext"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "account",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "path",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "error",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "error"
+          }
+        }
+      },
+      {
+        "name": "published_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "published_at"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 11,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 12,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "53b83b86c222c81da60f1ba3157b5a1229cbec4c17f1898a48a7bb8addad0eef"
+}

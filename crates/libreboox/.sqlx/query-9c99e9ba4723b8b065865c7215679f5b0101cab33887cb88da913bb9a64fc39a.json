@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_file (account, path, size, etag, modified, sha256, note, seen_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?)\n             ON CONFLICT(account, path) DO UPDATE SET size = excluded.size, etag = excluded.etag,\n               modified = excluded.modified, sha256 = excluded.sha256, note = excluded.note,\n               seen_at = excluded.seen_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 8
+    },
+    "nullable": []
+  },
+  "hash": "9c99e9ba4723b8b065865c7215679f5b0101cab33887cb88da913bb9a64fc39a"
+}

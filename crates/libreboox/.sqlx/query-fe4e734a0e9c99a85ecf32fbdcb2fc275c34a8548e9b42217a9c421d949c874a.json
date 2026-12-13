@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_book SET state = ?, error = ?, published_at = COALESCE(published_at, ?),\n               updated_at = ? WHERE book_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "fe4e734a0e9c99a85ecf32fbdcb2fc275c34a8548e9b42217a9c421d949c874a"
+}

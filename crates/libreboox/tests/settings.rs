@@ -307,3 +307,76 @@ fn stored_names_keep_their_legacy_spelling() {
     assert_eq!(libreboox::settings::K_NEXTCLOUD, "nextcloud");
     assert_eq!(libreboox::webdav::secret_id("a1"), "nextcloud:a1");
 }
+
+fn account(id: &str) -> libreboox::settings::NextcloudAccount {
+    libreboox::settings::NextcloudAccount {
+        id: id.into(),
+        label: id.into(),
+        url: "https://dav.example/".parse().unwrap(),
+        user: "u".into(),
+    }
+}
+
+fn dir(id: &str, account: &str, path: &str) -> libreboox::settings::LibraryDir {
+    libreboox::settings::LibraryDir { id: id.into(), account: account.into(), path: path.into(), subfolders: false }
+}
+
+#[tokio::test]
+async fn library_settings_default_and_old_json() {
+    use libreboox::settings::{LibraryDir, LibrarySettings};
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    // Old stored settings have no `library` row at all.
+    let lib = &st.settings.current().library;
+    assert!(lib.dirs.is_empty());
+    assert_eq!(lib.poll_minutes, 30);
+    // A directory stored before `subfolders` existed reads as off; missing fields take defaults.
+    let old: LibraryDir = serde_json::from_str(r#"{"id":"a","account":"x","path":"b"}"#).unwrap();
+    assert!(!old.subfolders);
+    let empty: LibrarySettings = serde_json::from_str("{}").unwrap();
+    assert_eq!((empty.dirs.len(), empty.poll_minutes), (0, 30));
+}
+
+#[tokio::test]
+async fn library_dir_validation() {
+    use libreboox::error::Error;
+    use libreboox::settings::Field;
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    st.settings.update(&st.store, |i| i.nextcloud.push(account("acc"))).await.unwrap();
+    let field = |r: Result<(), Error>| match r {
+        Err(Error::Invalid { field, .. }) => field,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let upd = |f: Box<dyn FnOnce(&mut libreboox::settings::Integrations) + Send>| {
+        let st = st.clone();
+        async move { st.settings.update(&st.store, f).await }
+    };
+    assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "nope", "")))).await), Field::LibraryDir);
+    assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "acc", "a/../b")))).await), Field::LibraryDir);
+    assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "acc", "a\nb")))).await), Field::LibraryDir);
+    assert_eq!(
+        field(
+            upd(Box::new(|i| {
+                i.library.dirs.push(dir("1", "acc", "books"));
+                i.library.dirs.push(dir("2", "acc", "books"));
+            }))
+            .await
+        ),
+        Field::LibraryDir
+    );
+    for n in [4, 1441] {
+        assert_eq!(field(upd(Box::new(move |i| i.library.poll_minutes = n)).await), Field::LibraryInterval);
+    }
+    // Valid values are accepted and survive a restart; the refusals changed nothing.
+    assert!(st.settings.current().library.dirs.is_empty());
+    upd(Box::new(|i| {
+        i.library.dirs.push(dir("1", "acc", ""));
+        i.library.poll_minutes = 5;
+    }))
+    .await
+    .unwrap();
+    let again = Settings::load(&st.store).await.unwrap();
+    assert_eq!(again.current().library.dirs.len(), 1);
+    assert_eq!(again.current().library.poll_minutes, 5);
+}

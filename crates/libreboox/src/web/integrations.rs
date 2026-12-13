@@ -123,6 +123,8 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         Field::AiEndpoint | Field::AiEndpointHttp | Field::AiModel | Field::AiPrompt => {
             ("ai", "Check the AI settings.")
         }
+        Field::LibraryDir => ("library", "Check the library folders."),
+        Field::LibraryInterval => ("library", "Enter 5 to 1440 minutes."),
     }
 }
 

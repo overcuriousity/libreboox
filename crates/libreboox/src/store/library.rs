@@ -1,0 +1,207 @@
+//! The library mirror's journal: books published from WebDAV directories, what each remote file
+//! was when last seen, and each directory's last check. Times are Unix milliseconds.
+
+use oc_kit::OcError;
+
+use super::Store;
+use crate::error::Error;
+
+/// A book of the library. `state`: stored, record, commit, published or blocked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookRow {
+    pub book_id: String,
+    pub sha256: String,
+    pub fingerprint: String,
+    pub size: i64,
+    pub ext: String,
+    pub name: String,
+    pub account: String,
+    pub path: String,
+    pub state: String,
+    pub error: Option<String>,
+    pub published_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// A remote file as last seen. `sha256` is `None` for a skipped file, then `note` says why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRow {
+    pub account: String,
+    pub path: String,
+    pub size: i64,
+    pub etag: Option<String>,
+    pub modified: Option<i64>,
+    pub sha256: Option<String>,
+    pub note: Option<String>,
+    pub seen_at: i64,
+}
+
+/// A directory's last check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirStatus {
+    pub dir_id: String,
+    pub checked_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+impl Store {
+    pub async fn library_file(&self, account: &str, path: &str) -> Result<Option<FileRow>, Error> {
+        sqlx::query_as!(
+            FileRow,
+            r#"SELECT account, path, size, etag, modified, sha256, note, seen_at
+               FROM library_file WHERE account = ? AND path = ?"#,
+            account,
+            path
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn upsert_library_file(&self, f: &FileRow) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_file (account, path, size, etag, modified, sha256, note, seen_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(account, path) DO UPDATE SET size = excluded.size, etag = excluded.etag,
+               modified = excluded.modified, sha256 = excluded.sha256, note = excluded.note,
+               seen_at = excluded.seen_at",
+            f.account,
+            f.path,
+            f.size,
+            f.etag,
+            f.modified,
+            f.sha256,
+            f.note,
+            f.seen_at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn book_by_sha(&self, sha: &str) -> Result<Option<BookRow>, Error> {
+        sqlx::query_as!(
+            BookRow,
+            r#"SELECT book_id AS "book_id!", sha256 AS "sha256!", fingerprint, size, ext, name, account, path, state,
+                      error, published_at, created_at, updated_at FROM library_book WHERE sha256 = ?"#,
+            sha
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn book_by_fingerprint(&self, fp: &str) -> Result<Option<BookRow>, Error> {
+        sqlx::query_as!(
+            BookRow,
+            r#"SELECT book_id AS "book_id!", sha256 AS "sha256!", fingerprint, size, ext, name, account, path, state,
+                      error, published_at, created_at, updated_at FROM library_book WHERE fingerprint = ? ORDER BY created_at LIMIT 1"#,
+            fp
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Fails when the book id or the SHA-256 is taken already.
+    pub async fn insert_book(&self, b: &BookRow) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_book (book_id, sha256, fingerprint, size, ext, name, account, path, state,
+               error, published_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            b.book_id,
+            b.sha256,
+            b.fingerprint,
+            b.size,
+            b.ext,
+            b.name,
+            b.account,
+            b.path,
+            b.state,
+            b.error,
+            b.published_at,
+            b.created_at,
+            b.updated_at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Sets the state and error; `published_at` is written only when given and never changed once set.
+    pub async fn set_book_state(
+        &self,
+        book_id: &str,
+        state: &str,
+        error: Option<&str>,
+        published_at: Option<i64>,
+    ) -> Result<(), Error> {
+        let now = self.now().saturating_mul(1000);
+        sqlx::query!(
+            "UPDATE library_book SET state = ?, error = ?, published_at = COALESCE(published_at, ?),
+               updated_at = ? WHERE book_id = ?",
+            state,
+            error,
+            published_at,
+            now,
+            book_id
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Books still to publish (stored, record or commit), oldest first.
+    pub async fn unpublished_books(&self) -> Result<Vec<BookRow>, Error> {
+        sqlx::query_as!(
+            BookRow,
+            r#"SELECT book_id AS "book_id!", sha256 AS "sha256!", fingerprint, size, ext, name, account, path, state,
+                      error, published_at, created_at, updated_at FROM library_book
+               WHERE state IN ('stored', 'record', 'commit') ORDER BY created_at, book_id"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// The newest books first.
+    pub async fn recent_books(&self, limit: i64) -> Result<Vec<BookRow>, Error> {
+        sqlx::query_as!(
+            BookRow,
+            r#"SELECT book_id AS "book_id!", sha256 AS "sha256!", fingerprint, size, ext, name, account, path, state,
+                      error, published_at, created_at, updated_at FROM library_book ORDER BY created_at DESC, book_id LIMIT ?"#,
+            limit
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn set_dir_status(&self, dir_id: &str, checked_at: i64, error: Option<&str>) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_dir_status (dir_id, checked_at, error) VALUES (?, ?, ?)
+             ON CONFLICT(dir_id) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error",
+            dir_id,
+            checked_at,
+            error
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn dir_statuses(&self) -> Result<Vec<DirStatus>, Error> {
+        sqlx::query_as!(
+            DirStatus,
+            r#"SELECT dir_id AS "dir_id!", checked_at, error FROM library_dir_status ORDER BY dir_id"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+}

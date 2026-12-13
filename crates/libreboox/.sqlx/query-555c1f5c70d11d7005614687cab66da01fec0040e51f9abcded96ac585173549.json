@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_dir_status (dir_id, checked_at, error) VALUES (?, ?, ?)\n             ON CONFLICT(dir_id) DO UPDATE SET checked_at = excluded.checked_at, error = excluded.error",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "555c1f5c70d11d7005614687cab66da01fec0040e51f9abcded96ac585173549"
+}
