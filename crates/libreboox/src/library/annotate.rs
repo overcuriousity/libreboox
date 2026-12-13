@@ -1117,11 +1117,22 @@ async fn child(runner: &Runner, original: &Path, strokes: &Path, out: &Path) -> 
     None
 }
 
+/// The `annotate` child's address space for an input of `size` bytes: [`extract::CHILD_MEMORY`]
+/// (1 GiB) plus twice the input (the bytes held, and lopdf's copy of its streams).
+fn child_memory(size: u64) -> u64 {
+    extract::CHILD_MEMORY.saturating_add(size.saturating_mul(2))
+}
+
 /// The hidden `libreboox annotate <input> <strokes.json> <out>` subcommand: limits itself as
-/// `libreboox extract` does, draws the strokes and prints the [`AnnotateReport`] as JSON. Exit 0
+/// `libreboox extract` does but to [`child_memory`] of address space, draws the strokes and prints the [`AnnotateReport`] as JSON. Exit 0
 /// on success, 2 on any failure (`out` removed). No logger is installed and nothing else is written.
 pub fn run_child(input: &Path, strokes: &Path, out: &Path) -> ExitCode {
-    if !extract::limit_child() {
+    // The input is held whole and lopdf copies its streams: the limit grows with the input's size
+    // (read before the limit is set).
+    let Ok(size) = std::fs::metadata(input).map(|m| m.len()) else {
+        return ExitCode::from(EXIT_FAILED);
+    };
+    if !extract::limit_child_to(child_memory(size)) {
         return ExitCode::from(EXIT_FAILED);
     }
     let work = || -> Option<AnnotateReport> {
@@ -2161,6 +2172,15 @@ mod tests {
         let s = [stroke("o", &page_key("pdf-4-0"), 2, &[(1.0, 1.0, 1.0)])];
         assert!(annotate_pdf(&input, &s, &out).is_err());
         assert!(!out.exists());
+    }
+
+    /// The child's address space: 1 GiB plus twice the input's size.
+    #[test]
+    fn child_memory_grows_with_input() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(child_memory(0), GIB);
+        assert_eq!(child_memory(511 << 20), GIB + (1022 << 20));
+        assert_eq!(child_memory(u64::MAX), u64::MAX);
     }
 
     /// Trailing bytes after a hidden stream's entries are ignored, plain or compressed.
