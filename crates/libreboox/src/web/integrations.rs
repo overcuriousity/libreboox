@@ -1,5 +1,6 @@
 //! Integrations: WebDAV accounts, the template source, the values the tablet is given, and a
-//! link to the AI settings (`web::ai`).
+//! link to the AI settings (`web::ai`). Accounts are added in one place, the Library picker's form
+//! (`library::picker_account`); the WebDAV section lists them and opens that form.
 //!
 //! App passwords are written to the secret table and never rendered, logged or echoed back.
 //! Account state (working, failing) lives in memory only, so it reads "Not tested" after a restart.
@@ -33,7 +34,6 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(library::routes())
         .route("/integrations", get(page))
-        .route("/integrations/webdav", post(add))
         .route("/integrations/webdav/password", post(replace_password))
         .route("/integrations/webdav/{id}/test", post(test))
         .route("/integrations/webdav/{id}/remove", post(remove))
@@ -177,19 +177,23 @@ struct Row {
     user: String,
     status: Html,
     detail: Option<String>,
+    /// Why the new password was refused.
+    password_error: Option<Html>,
 }
 
 /// What the forms hold when they are rendered again after a refusal (never a password).
 #[derive(Default)]
 struct Draft {
-    add: AddDraft,
     templates: Option<TemplatesForm>,
     tablet: Option<TabletForm>,
     library: library::LibraryDraft,
+    /// The account whose new password was refused.
+    password_refused: Option<String>,
     /// Input name → message.
     errors: Vec<(&'static str, String)>,
 }
 
+/// The account form's values, shown again after a refusal (never the password).
 #[derive(Default)]
 struct AddDraft {
     label: String,
@@ -218,9 +222,6 @@ impl Draft {
 #[template(path = "integrations.html")]
 struct View {
     accounts: Vec<Row>,
-    add: AddDraft,
-    add_url: Html,
-    password_account: Option<Select>,
     source: Select,
     template_account: Option<Select>,
     path: String,
@@ -249,6 +250,9 @@ fn select(name: &str, label: &str, options: Vec<(String, String)>, selected: &st
 
 async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     let integ = st.settings.current();
+    let password_error = |id: &str| {
+        (d.password_refused.as_deref() == Some(id)).then(|| Html::from(Notice::danger("Enter the password.")))
+    };
     let accounts = integ
         .nextcloud
         .iter()
@@ -267,6 +271,7 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
                 user: a.user.clone(),
                 status,
                 detail,
+                password_error: password_error(&a.id),
             }
         })
         .collect::<Vec<_>>();
@@ -279,18 +284,15 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     let sources = [("none", "None"), ("local", "Folder on this server"), ("webdav", "WebDAV folder")]
         .map(|(v, t)| (v.to_owned(), t.to_owned()))
         .to_vec();
-    let library = library::view(st, d.library).await?;
+    let library = library::view(st, d.library, &d.errors).await?;
     Ok(View {
         lib: library,
-        password_account: (!options.is_empty()).then(|| select("id", "Account", options.clone(), "")),
         template_account: (!options.is_empty())
             .then(|| select("account", "WebDAV account", options, tpl.account.as_deref().unwrap_or(""))),
         source: select("source", "Source", sources, &tpl.source),
         path: tpl.path.unwrap_or_default(),
         dir: tpl.dir.unwrap_or_default(),
         accounts,
-        add_url: addr(&d.add.url),
-        add: d.add,
         captive: addr(&tablet.captive),
         captive_default: addr(&format!("{}/generate_204", st.cfg.base())),
         ntp: tablet.ntp,
@@ -366,20 +368,20 @@ pub(super) fn without_userinfo(s: &str) -> String {
     if scheme.is_empty() { format!("{host}{path}") } else { format!("{scheme}://{host}{path}") }
 }
 
-async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
-    match create_account(&st, f).await? {
-        Ok(a) => answer(&st, Draft::default(), vec![done(format!("Added '{}'", a.label))]).await,
-        Err(d) => answer(&st, d, vec![]).await,
-    }
+/// A refused account form: what it is shown with again (never the password) and why.
+struct Refused {
+    add: AddDraft,
+    /// Input name → message.
+    errors: Vec<(&'static str, String)>,
 }
 
 /// Validates the form, stores the app password and the account. A refusal comes back as the draft
 /// the form is shown with again (never the password).
-async fn create_account(st: &AppState, f: AddForm) -> Result<Result<NextcloudAccount, Draft>, Error> {
+async fn create_account(st: &AppState, f: AddForm) -> Result<Result<NextcloudAccount, Refused>, Error> {
     let (label, user) = (f.label.trim().to_owned(), f.user.trim().to_owned());
-    let mut d = Draft {
+    let mut d = Refused {
         add: AddDraft { label: label.clone(), url: without_userinfo(&f.url), user: user.clone() },
-        ..Draft::default()
+        errors: vec![],
     };
     if label.is_empty() {
         d.errors.push(("label", "Enter a label.".into()));
@@ -407,7 +409,12 @@ async fn create_account(st: &AppState, f: AddForm) -> Result<Result<NextcloudAcc
     let pushed = account.clone();
     if let Err(e) = st.settings.update(&st.store, move |i| i.nextcloud.push(pushed)).await {
         st.store.delete_secret(&secret).await?;
-        return Ok(Err(d.refused(e)?));
+        let Error::Invalid { field, .. } = e else {
+            return Err(e);
+        };
+        let (name, msg) = field_message(field);
+        d.errors.push((name, msg.into()));
+        return Ok(Err(d));
     }
     Ok(Ok(account))
 }
@@ -425,10 +432,13 @@ async fn replace_password(
 ) -> Result<Response, Error> {
     let a = account(&st, &f.id)?;
     if f.password.is_empty() {
-        return answer(&st, Draft::error("new-password", "Enter the password."), vec![]).await;
+        return answer(&st, Draft { password_refused: Some(a.id), ..Draft::default() }, vec![]).await;
     }
     st.store.set_secret(&secret_id(&a.id), &f.password).await?;
     st.accounts.forget(&a.id);
+    // Copies waiting after a failed or refused write are tried with the new password at the next
+    // minute.
+    st.store.retry_writes_now(Some(&a.id)).await?;
     answer(&st, Draft::default(), vec![done(format!("Replaced the password of '{}'", a.label))]).await
 }
 

@@ -1,11 +1,13 @@
 //! Integrations, Library: the WebDAV folders whose books the mirror (`crate::library`) copies into
 //! the tablet's library, how often it looks, and what it has done. Same pattern as the accounts:
-//! every change answers the whole `#integrations` section; "Check now" and the status poll answer
-//! only the `#library-status` fragment.
+//! most changes answer the whole `#integrations` section; a listed folder's mode and subfolders
+//! answer the folder list (`#library-dirs`) and the status out of band, so the picker keeps its
+//! state; "Check now" and the status poll answer only the `#library-status` fragment.
 
 use askama::Template;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderName;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
@@ -27,6 +29,7 @@ const WRITE_BACK_HINT: &str = "The PDFs in this folder get your handwriting as a
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/integrations/library/browse", get(browse))
+        .route("/integrations/library/picker", get(picker))
         .route("/integrations/library/mode-hint", get(mode_hint))
         .route("/integrations/library/picker/account", post(picker_account))
         .route("/integrations/library/dirs/batch", post(batch))
@@ -38,10 +41,12 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/integrations/library/status", get(status))
 }
 
-/// The interval form as it is shown again after a refusal.
+/// The interval form as it is shown again after a refusal, and the picker when it is not at its
+/// start.
 #[derive(Default)]
 pub(super) struct LibraryDraft {
     minutes: Option<String>,
+    picker: Option<Html>,
 }
 
 pub(super) struct DirRow {
@@ -52,9 +57,16 @@ pub(super) struct DirRow {
     pub(super) write_back: bool,
 }
 
-/// What the Library section needs besides the status fragment.
+/// The listed folders (`#library-dirs`).
+#[derive(Template)]
+#[template(path = "library_dirs.html")]
+struct DirsView {
+    dirs: Vec<DirRow>,
+}
+
+/// What the Library section needs: the folder list, the picker and the status fragments.
 pub(super) struct LibraryView {
-    pub(super) dirs: Vec<DirRow>,
+    pub(super) dirs: Html,
     pub(super) picker: Html,
     pub(super) minutes: String,
     pub(super) status: Html,
@@ -89,6 +101,8 @@ struct BookLine {
 #[derive(Template)]
 #[template(path = "library_status.html")]
 struct StatusView {
+    /// Sent along with another fragment (`hx-swap-oob`).
+    oob: bool,
     checking: bool,
     /// A folder's books are still being removed.
     removing: bool,
@@ -114,8 +128,8 @@ fn left_out(n: &InkNote) -> Option<String> {
     (!parts.is_empty()).then(|| format!("Not drawn: {}.", parts.join(", ")))
 }
 
-/// How one copy written back reads.
-fn write_line(w: &WriteRow, note: Option<&InkNote>) -> WriteLine {
+/// How one copy written back reads. `now` in Unix ms: a copy waiting to be tried again says when.
+fn write_line(w: &WriteRow, note: Option<&InkNote>, now: i64) -> WriteLine {
     let (text, danger) = match w.state.as_str() {
         writeback::WRITTEN => (
             w.written_at.map_or_else(|| "Written back".to_owned(), |ms| format!("Written back {}", utc(ms / 1000))),
@@ -125,7 +139,10 @@ fn write_line(w: &WriteRow, note: Option<&InkNote>) -> WriteLine {
         writeback::WRITING => ("Writing…".to_owned(), false),
         _ => match w.error.as_deref() {
             Some(writeback::STAT_PENDING) => (writeback::STAT_PENDING.to_owned(), false),
-            Some(e) => (format!("Could not write: {e}"), true),
+            Some(e) => match w.retry_at.filter(|t| *t > now) {
+                Some(t) => (format!("Could not write: {e} Next try {}.", utc(t / 1000)), true),
+                None => (format!("Could not write: {e}"), true),
+            },
             None => ("Could not write.".to_owned(), true),
         },
     };
@@ -158,8 +175,9 @@ fn reason(note: &str) -> Option<&'static str> {
     }
 }
 
-/// The status fragment. `checking` forces the "Checking" state (a pass was just asked for).
-async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
+/// The status fragment. `checking` forces the "Checking" state (a pass was just asked for); `oob`
+/// marks it for an out-of-band swap.
+async fn status_html(st: &AppState, checking: bool, oob: bool) -> Result<Html, Error> {
     let integ = st.settings.current();
     let stored = st.store.dir_statuses().await?;
     let lines = integ
@@ -211,15 +229,17 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
     }
     let removing = !st.store.removals().await?.is_empty();
     let notes = st.store.ink_notes().await?;
+    let now = st.store.now().saturating_mul(1000);
     let writes = st
         .store
         .library_writes()
         .await?
         .iter()
         .filter(|w| dir_of(&integ.library, &w.account, &w.path).is_some_and(|d| d.mode == LibraryMode::WriteBack))
-        .map(|w| write_line(w, notes.iter().find(|(b, _)| *b == w.book_id).map(|(_, n)| n)))
+        .map(|w| write_line(w, notes.iter().find(|(b, _)| *b == w.book_id).map(|(_, n)| n), now))
         .collect();
     Ok(Html::render(&StatusView {
+        oob,
         checking: checking || st.library.checking(),
         removing,
         waiting: removing.then(|| st.library.removal_wait()).flatten(),
@@ -230,8 +250,8 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
     }))
 }
 
-pub(super) async fn view(st: &AppState, d: LibraryDraft) -> Result<LibraryView, Error> {
-    let integ = st.settings.current();
+/// The listed folders as their fragment.
+fn dirs_html(integ: &Integrations) -> Html {
     let dirs = integ
         .library
         .dirs
@@ -248,11 +268,23 @@ pub(super) async fn view(st: &AppState, d: LibraryDraft) -> Result<LibraryView, 
             write_back: x.mode == LibraryMode::WriteBack,
         })
         .collect();
+    Html::render(&DirsView { dirs })
+}
+
+/// The Library section. A folder the settings refused (`errors`, input `library-dir`) is reported
+/// in the picker.
+pub(super) async fn view(
+    st: &AppState,
+    d: LibraryDraft,
+    errors: &[(&'static str, String)],
+) -> Result<LibraryView, Error> {
+    let integ = st.settings.current();
+    let refused: Vec<_> = errors.iter().filter(|(n, _)| *n == "library-dir").cloned().collect();
     Ok(LibraryView {
-        dirs,
-        picker: Html::render(&PickerView::start(&integ, None, vec![])),
+        dirs: dirs_html(&integ),
+        picker: d.picker.unwrap_or_else(|| Html::render(&PickerView::start(&integ, None, refused, false))),
         minutes: d.minutes.unwrap_or_else(|| integ.library.poll_minutes.to_string()),
-        status: status_html(st, false).await?,
+        status: status_html(st, false, false).await?,
     })
 }
 
@@ -284,20 +316,29 @@ struct PickerView {
     /// Accounts to browse (id, label); the first is preselected.
     accounts: Vec<(String, String)>,
     browse: Option<Browse>,
-    /// Shows the inline account form (open when it holds an error).
+    /// The inline account form's values.
     form: AddDraft,
     form_url: Html,
+    /// The account form is open: no account yet, the form was refused, or the owner asked for it.
+    form_open: bool,
+    /// The account form's first field takes the focus (the owner asked for the form).
+    focus: bool,
     errors: Vec<(&'static str, String)>,
 }
 
 impl PickerView {
-    fn start(integ: &Integrations, form: Option<AddDraft>, errors: Vec<(&'static str, String)>) -> Self {
+    /// The picker at its start: account choice, and the account form. `focus` opens the form and
+    /// puts the cursor in it.
+    fn start(integ: &Integrations, form: Option<AddDraft>, errors: Vec<(&'static str, String)>, focus: bool) -> Self {
         let form = form.unwrap_or_default();
+        let form_open = focus || integ.nextcloud.is_empty() || errors.iter().any(|(n, _)| *n != "library-dir");
         Self {
             accounts: integ.nextcloud.iter().map(|a| (a.id.clone(), a.label.clone())).collect(),
             browse: None,
             form_url: addr(&form.url),
             form,
+            form_open,
+            focus,
             errors,
         }
     }
@@ -346,13 +387,8 @@ async fn browse_view(st: &AppState, account_id: &str, raw_path: &str) -> Result<
     let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
     names.retain(|p| !leaf(p).starts_with('.'));
     names.sort_by_cached_key(|p| (leaf(p).to_lowercase(), leaf(p)));
-    let mut rows = vec![PickRow {
-        index: 0,
-        path: addr(&path),
-        name: addr(if path.is_empty() { "This folder (everything)" } else { "This folder" }),
-        open: None,
-        listed: listed(&path),
-    }];
+    let mut rows =
+        vec![PickRow { index: 0, path: addr(&path), name: addr("This folder"), open: None, listed: listed(&path) }];
     rows.extend(names.iter().enumerate().map(|(i, p)| PickRow {
         index: i + 1,
         path: addr(p),
@@ -366,6 +402,8 @@ async fn browse_view(st: &AppState, account_id: &str, raw_path: &str) -> Result<
         browse: Some(Browse { account: a.id, label: a.label, path: addr(&format!("/{path}")), up, rows, error }),
         form: AddDraft::default(),
         form_url: Html::raw(String::new()),
+        form_open: false,
+        focus: false,
         errors: vec![],
     })
 }
@@ -382,11 +420,35 @@ async fn browse(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<BrowseQue
     Ok(Html::render(&browse_view(&st, &q.account, &q.path).await?).into_response())
 }
 
-/// Adds a WebDAV account from the picker and opens the picker at its root.
+#[derive(Deserialize)]
+struct PickerQuery {
+    /// Opens the account form, as the WebDAV section's Add account does.
+    #[serde(default)]
+    new: Option<String>,
+}
+
+/// The picker at its start, as Cancel leaves a browse and Add account opens the account form.
+async fn picker(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<PickerQuery>) -> Html {
+    Html::render(&PickerView::start(&st.settings.current(), None, vec![], q.new.is_some()))
+}
+
+/// Adds a WebDAV account (the page's only way to add one) and answers the whole section, with the
+/// picker open at the new account's root. A refusal answers the picker with the form.
 async fn picker_account(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
     match create_account(&st, f).await? {
-        Ok(a) => Ok(Html::render(&browse_view(&st, &a.id, "").await?).into_response()),
-        Err(d) => Ok(Html::render(&PickerView::start(&st.settings.current(), Some(d.add), d.errors)).into_response()),
+        Ok(a) => {
+            let picker = Html::render(&browse_view(&st, &a.id, "").await?);
+            let d =
+                Draft { library: LibraryDraft { picker: Some(picker), ..LibraryDraft::default() }, ..Draft::default() };
+            let mut res = answer(&st, d, vec![done(format!("Added '{}'", a.label))]).await?;
+            let h = res.headers_mut();
+            h.insert(HeaderName::from_static("hx-retarget"), axum::http::HeaderValue::from_static("#integrations"));
+            h.insert(HeaderName::from_static("hx-reswap"), axum::http::HeaderValue::from_static("outerHTML"));
+            Ok(res)
+        }
+        Err(d) => {
+            Ok(Html::render(&PickerView::start(&st.settings.current(), Some(d.add), d.errors, false)).into_response())
+        }
     }
 }
 
@@ -496,7 +558,13 @@ async fn mode(
             }
         })
         .await?;
-    answer(&st, Draft::default(), vec![]).await
+    dirs_answer(&st).await
+}
+
+/// The folder list, and the status out of band (it shows each folder's mode).
+async fn dirs_answer(st: &AppState) -> Result<Response, Error> {
+    let status = status_html(st, false, true).await?;
+    Ok(Html::join([dirs_html(&st.settings.current()), status]).into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -522,7 +590,7 @@ async fn subfolders(
             }
         })
         .await?;
-    answer(&st, Draft::default(), vec![]).await
+    dirs_answer(&st).await
 }
 
 #[derive(Deserialize, Default)]
@@ -573,7 +641,10 @@ struct IntervalForm {
 }
 
 async fn interval(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<IntervalForm>) -> Result<Response, Error> {
-    let draft = |minutes: String| Draft { library: LibraryDraft { minutes: Some(minutes) }, ..Draft::default() };
+    let draft = |minutes: String| Draft {
+        library: LibraryDraft { minutes: Some(minutes), ..LibraryDraft::default() },
+        ..Draft::default()
+    };
     let text = f.minutes.trim().to_owned();
     // Anything that is not a number is out of range as well.
     let minutes = text.parse::<u32>().unwrap_or(0);
@@ -586,11 +657,13 @@ async fn interval(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<IntervalF
     }
 }
 
+/// Runs a pass now. Copies waiting after a failed or refused write are tried at the next minute too.
 async fn check(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
+    st.store.retry_writes_now(None).await?;
     st.library.check_now();
-    Ok(status_html(&st, true).await?.into_response())
+    Ok(status_html(&st, true, false).await?.into_response())
 }
 
 async fn status(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    Ok(status_html(&st, false).await?.into_response())
+    Ok(status_html(&st, false, false).await?.into_response())
 }

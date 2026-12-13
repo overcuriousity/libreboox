@@ -1,0 +1,17 @@
+/* Owner pages: lists whose rows hold controls (accounts, folders, endpoints) on any width. */
+
+/* A row's actions move under its text when the row is too narrow for both. */
+.lb-list > .oc-list__item { flex-wrap: wrap; align-items: flex-start; }
+.lb-list .oc-list__main { flex: 1 1 18rem; }
+.lb-list .oc-list__title { white-space: normal; }
+.lb-tight { gap: var(--space-1); }
+.lb-actions { flex-wrap: wrap; }
+
+/* Controls and buttons wrap instead of widening the page. */
+.lb-wrap { flex-wrap: wrap; }
+
+/* Addresses, paths and reasons break anywhere rather than run off the screen. */
+.lb-break { overflow-wrap: anywhere; }
+.lb-break .oc-status, .lb-list .oc-status { white-space: normal; }
+
+.lb-list details > summary { cursor: pointer; padding-block: var(--space-1); }

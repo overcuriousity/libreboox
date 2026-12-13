@@ -586,7 +586,7 @@ async fn option_text_names_endpoint_only_with_two() {
     h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", &opt(&id, "gpt-4o"))])).await;
     let page = h.page().await;
     assert!(page.contains(">gpt-4o</option>") && page.contains(" selected>old (not offered now)</option>"), "{page}");
-    assert!(page.contains(">gpt-4o</td>"), "{page}");
+    assert!(page.contains("<span class=\"oc-mono\">gpt-4o</span>"), "{page}");
     assert!(!page.contains("· Home"), "{page}");
 
     h.add(&work.url, "", "Work").await;
@@ -595,7 +595,7 @@ async fn option_text_names_endpoint_only_with_two() {
         assert!(page.contains(&format!(">{t}</option>")), "{t}: {page}");
     }
     assert!(page.contains(" selected>old (not offered now) · Home</option>"), "{page}");
-    assert!(page.contains(">gpt-4o · Home</td>"), "the tablet model table: {page}");
+    assert!(page.contains("<span class=\"oc-mono\">gpt-4o · Home</span>"), "the tablet model list: {page}");
 }
 
 /// Decodes the character references the page writes in attribute values.
@@ -1116,4 +1116,44 @@ async fn legacy_key_deleted_with_default_key() {
     h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
     h.fragment(&format!("/integrations/ai/endpoints/{other}/key"), &form(&[("key", "")])).await;
     assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY));
+}
+
+/// Before any endpoint exists the model sections say what to do first, instead of offering
+/// dropdowns with nothing to choose.
+#[tokio::test]
+async fn models_wait_for_an_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let html = h.page().await;
+    assert_eq!(html.matches("Add an endpoint first.").count(), 2, "{html}");
+    for n in ["chat", "vision", "upstream"] {
+        assert!(!html.contains(&format!("id=\"sel-{n}\"")), "{n}: {html}");
+    }
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let html = h.add(&fake.url, "", "").await;
+    assert!(!html.contains("Add an endpoint first."), "{html}");
+    assert!(html.contains("id=\"sel-chat\"") && html.contains("id=\"sel-upstream\""), "{html}");
+}
+
+/// The same address cannot be added twice, and no two endpoints share a name, so every model in a
+/// dropdown names one endpoint.
+#[tokio::test]
+async fn duplicate_endpoints_are_refused() {
+    let one = FakeAi::start();
+    one.serve_models(Script::Models(vec!["gpt-4o"]));
+    let two = FakeAi::start();
+    two.serve_models(Script::Models(vec!["gpt-4o"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&one.url, "", "Home").await;
+    let html = h.add(&format!("{}/", one.url.trim_end_matches('/')), "", "Other").await;
+    assert!(html.contains("This endpoint is added already."), "{html}");
+    let html = h.add(&two.url, "", "Home").await;
+    assert!(html.contains("Another endpoint is called &#39;Home&#39;. Enter another name."), "{html}");
+    // The form keeps what was typed.
+    assert!(html.contains("value=\"Home\""), "{html}");
+    assert_eq!(h.ai().endpoints.len(), 1);
+    h.add(&two.url, "", "Work").await;
+    assert_eq!(h.ai().endpoints.len(), 2);
 }

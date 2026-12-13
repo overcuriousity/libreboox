@@ -718,11 +718,13 @@ impl Harness {
     async fn add_account(&self, label: &str, url: &str, password: &str) -> String {
         let res = self
             .post(
-                "/integrations/webdav",
+                "/integrations/library/picker/account",
                 &form(&[("label", label), ("url", url), ("user", "ann"), ("password", password)]),
             )
             .await;
         assert_eq!(res.status(), StatusCode::OK);
+        // The whole section comes back, the picker open at the new account.
+        assert_eq!(res.headers()["hx-retarget"], "#integrations");
         let html = text(res).await;
         assert!(html.contains(label), "{html}");
         let accounts = self.settings.current().nextcloud.clone();
@@ -757,7 +759,7 @@ async fn integrations_requires_sign_in() {
     assert!(res.status().is_redirection());
     assert!(res.headers()[header::LOCATION].to_str().unwrap().starts_with("/auth/sign-in"));
     for uri in [
-        "/integrations/webdav",
+        "/integrations/library/picker/account",
         "/integrations/webdav/x/test",
         "/integrations/webdav/password",
         "/integrations/webdav/x/remove",
@@ -783,7 +785,7 @@ async fn added_account_password_is_never_rendered() {
 
     let res = h
         .post(
-            "/integrations/webdav",
+            "/integrations/library/picker/account",
             &form(&[("label", "Home"), ("url", &url), ("user", "ann"), ("password", APP_PASSWORD)]),
         )
         .await;
@@ -810,7 +812,7 @@ async fn added_account_password_is_never_rendered() {
     // A failed add (bad address) does not echo the password it was given either.
     seen.push(
         h.fragment(
-            "/integrations/webdav",
+            "/integrations/library/picker/account",
             &form(&[("label", "B"), ("url", "ftp://x/"), ("user", "u"), ("password", "other-Secret-77")]),
         )
         .await,
@@ -955,7 +957,7 @@ async fn invalid_values_are_shown_at_their_field() {
     assert!(html.contains("Enter an absolute path"), "{html}");
     let html = h
         .fragment(
-            "/integrations/webdav",
+            "/integrations/library/picker/account",
             &form(&[("label", "X"), ("url", "not a url"), ("user", "u"), ("password", "p")]),
         )
         .await;
@@ -991,7 +993,7 @@ async fn a_refused_add_does_not_echo_url_credentials() {
     ] {
         let html = h
             .fragment(
-                "/integrations/webdav",
+                "/integrations/library/picker/account",
                 &form(&[("label", label), ("url", url), ("user", "u"), ("password", "p")]),
             )
             .await;
@@ -1001,7 +1003,7 @@ async fn a_refused_add_does_not_echo_url_credentials() {
     assert!(h.settings.current().nextcloud.is_empty());
     let html = h
         .fragment(
-            "/integrations/webdav",
+            "/integrations/library/picker/account",
             &form(&[("label", "X"), ("url", "http://cloud.example/"), ("user", "u"), ("password", "p")]),
         )
         .await;
@@ -1217,7 +1219,7 @@ async fn web_remove_dialog_two_choices() {
     assert!(lib.contains("Remove folder and its books"), "{lib}");
     assert!(
         lib.contains(
-            "They disappear from the tablet's Library; their annotations are deleted too. Nothing is deleted on the WebDAV server."
+            "With its books: they disappear from the tablet's Library and their annotations are deleted. Nothing is deleted on the WebDAV server."
         ),
         "{lib}"
     );
@@ -1528,7 +1530,10 @@ async fn library_page_no_nextcloud() {
     let page = h.page("/integrations").await;
     let lib = library_section(&page);
     assert!(lib.contains("Include subfolders") && lib.contains("Also read every folder inside it."), "{lib}");
-    assert!(!lib.to_lowercase().contains("nextcloud"), "{lib}");
+    // Only the address example of the account form names Nextcloud.
+    let example = "For example Nextcloud: https&#58;//host/remote.php/dav/files/USER/";
+    assert_eq!(lib.matches(example).count(), 1, "{lib}");
+    assert!(!lib.replace(example, "").to_lowercase().contains("nextcloud"), "{lib}");
     let status = library_status(&h).await;
     assert!(!status.to_lowercase().contains("nextcloud"), "{status}");
     for uri in [
@@ -1683,7 +1688,8 @@ async fn picker_adds_account_inline() {
     assert!(html.contains("id=\"library-picker\"") && html.contains("alpha") && html.contains("Zeta"), "{html}");
     assert!(!html.contains(APP_PASSWORD), "{html}");
     // A wrong password keeps the account and says why, inside the picker.
-    let body = form(&[("label", "Wrong"), ("url", &url), ("user", "ann"), ("password", "nope")]);
+    let other = fake_dav_tree().await;
+    let body = form(&[("label", "Wrong"), ("url", &other), ("user", "ann"), ("password", "nope")]);
     let html = h.fragment("/integrations/library/picker/account", &body).await;
     assert!(html.contains("The WebDAV server refused the user name or password."), "{html}");
     assert_eq!(h.settings.current().nextcloud.len(), 2);
@@ -1788,4 +1794,223 @@ async fn mode_toggle_persists() {
         .send(h.req(Method::GET, "/integrations/library/mode-hint?mode%5B%5D=read_only").body(Body::empty()).unwrap())
         .await;
     assert!(!text(res).await.contains("handwriting"));
+}
+
+// ---- Integrations: one way to add an account, duplicates, retries ----
+
+/// The page has one form that adds a WebDAV account: the picker's. The WebDAV section opens it.
+#[tokio::test]
+async fn one_form_adds_webdav_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/integrations").await;
+    assert_eq!(page.matches("hx-post=\"/integrations/library/picker/account\"").count(), 1, "{page}");
+    assert!(!page.contains("hx-post=\"/integrations/webdav\""), "{page}");
+    assert_eq!(page.matches("autocomplete=\"new-password\"").count(), 1, "{page}");
+    // The WebDAV section's button opens the picker with that form, ready to type in.
+    assert!(page.contains("hx-get=\"/integrations/library/picker?new=1\""), "{page}");
+    let res = h
+        .send(
+            h.req(Method::GET, "/integrations/library/picker?new=1")
+                .header("hx-request", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    assert!(html.contains("id=\"library-picker\"") && html.contains("<details open>"), "{html}");
+    assert!(html.contains("id=\"pk-label\"") && html.contains("autofocus"), "{html}");
+    // The route is gone with its form.
+    let res = h.post("/integrations/webdav", &form(&[("label", "X"), ("url", "https://x.example/")])).await;
+    assert!(
+        res.status() == StatusCode::NOT_FOUND || res.status() == StatusCode::METHOD_NOT_ALLOWED,
+        "{}",
+        res.status()
+    );
+}
+
+#[tokio::test]
+async fn the_same_webdav_account_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let body = form(&[
+        ("label", "Again"),
+        ("url", "https://cloud.example/remote.php/dav/files/ann"),
+        ("user", "ann"),
+        ("password", APP_PASSWORD),
+    ]);
+    let html = h.fragment("/integrations/library/picker/account", &body).await;
+    assert!(html.contains("This WebDAV account is added already."), "{html}");
+    assert_eq!(h.settings.current().nextcloud.len(), 1);
+    // No app password is left behind for the refused one.
+    let secrets: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM secret WHERE id LIKE 'nextcloud:%'")
+        .fetch_one(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(secrets, 1);
+}
+
+/// After the owner fixes an account (a new password) or presses Check now, copies that wait after a
+/// failed upload or a refused write are tried at the next minute.
+#[tokio::test]
+async fn a_new_password_or_check_now_retries_waiting_copies() {
+    use libreboox::library::writeback::FORBIDDEN;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = write_back_folders(&h).await;
+    let other = h.add_account("Work", "https://work.example/dav/", APP_PASSWORD).await;
+    let waiting = |account: &str, path: &str, error: &str, retry: Option<i64>| {
+        let mut w = write_row(account, path, "b1", "error", Some(error), None);
+        w.written_sig = Some("sig".into());
+        w.attempts = 3;
+        w.retry_at = retry;
+        w
+    };
+    let later = Some(1_800_000_000_000 + 3_600_000);
+    let rows = [
+        waiting(&acc, "w/Net.pdf", "The WebDAV server could not be reached.", later),
+        waiting(&acc, "w/Denied.pdf", FORBIDDEN, None),
+        waiting(&other, "x/Net.pdf", "The WebDAV server could not be reached.", later),
+        waiting(&other, "x/Denied.pdf", FORBIDDEN, None),
+    ];
+    for w in &rows {
+        h.store.upsert_library_write(w).await.unwrap();
+    }
+    let row = async |account: &str, path: &str| h.store.library_write(account, path).await.unwrap().unwrap();
+    // Waiting for a time: no wait left. Refused: no longer tied to the ink it was refused for.
+    let ready = |w: &libreboox::store::library::WriteRow| {
+        w.attempts == 0 && w.retry_at.is_none() && (w.error.as_deref() != Some(FORBIDDEN) || w.written_sig.is_none())
+    };
+
+    h.fragment("/integrations/webdav/password", &form(&[("id", &acc), ("password", "new-pw")])).await;
+    assert!(ready(&row(&acc, "w/Net.pdf").await));
+    assert!(ready(&row(&acc, "w/Denied.pdf").await));
+    // Another account's copies keep waiting; the reason stays shown until the next try.
+    assert!(!ready(&row(&other, "x/Net.pdf").await));
+    assert!(!ready(&row(&other, "x/Denied.pdf").await));
+    assert_eq!(row(&acc, "w/Net.pdf").await.error.as_deref(), Some("The WebDAV server could not be reached."));
+
+    h.fragment("/integrations/library/check", "").await;
+    assert!(ready(&row(&other, "x/Net.pdf").await));
+    assert!(ready(&row(&other, "x/Denied.pdf").await));
+}
+
+/// A copy waiting after a failed upload says when it is tried next.
+#[tokio::test]
+async fn a_waiting_copy_names_its_next_try() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = write_back_folders(&h).await;
+    h.store.upsert_library_file(&pdf_copy(&acc, "w/Net.pdf")).await.unwrap();
+    let mut w = write_row(&acc, "w/Net.pdf", "b1", "error", Some("The WebDAV server could not be reached."), None);
+    w.attempts = 2;
+    // 1_800_000_000 is 2027-01-15 08:00 UTC; five minutes later.
+    w.retry_at = Some(1_800_000_300_000);
+    h.store.upsert_library_write(&w).await.unwrap();
+    let html = library_status(&h).await;
+    assert!(
+        html.contains("Could not write: The WebDAV server could not be reached. Next try 2027-01-15 08:05 UTC."),
+        "{html}"
+    );
+    // Once that time has passed, no time in the past is shown.
+    h.now.fetch_add(600, Ordering::SeqCst);
+    let html = library_status(&h).await;
+    assert!(html.contains("Could not write: The WebDAV server could not be reached."), "{html}");
+    assert!(!html.contains("Next try"), "{html}");
+}
+
+/// A folder the settings refuse is reported inside the picker.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_folder_shows_in_the_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    // Stored settings an older release could have left: a folder of an account that is gone. Every
+    // change to the folders is refused until it is removed.
+    let h = harness_with(dir.path(), &closed_port(), true, |st| {
+        tokio::task::block_in_place(|| {
+            tokio::runtime::Handle::current().block_on(async {
+                let nc = r#"[{"id":"acc","label":"Home","url":"https://cloud.example/","user":"ann"}]"#;
+                let lib = r#"{"dirs":[{"id":"d1","account":"gone","path":"old"}],"poll_minutes":30}"#;
+                for (k, v) in [("nextcloud", nc), ("library", lib)] {
+                    sqlx::query("INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES (?, ?, 0)")
+                        .bind(k)
+                        .bind(v)
+                        .execute(st.store.pool())
+                        .await
+                        .unwrap();
+                }
+                st.settings = libreboox::settings::Settings::load(&st.store).await.unwrap();
+            });
+        });
+    })
+    .await;
+    let html =
+        h.fragment("/integrations/library/dirs/batch", &batch("acc", &[("Books", "read_only")], &[0], &[])).await;
+    let picker = &html[html.find("id=\"library-picker\"").expect(&html)..];
+    let picker = &picker[..picker.find("id=\"library-checks\"").unwrap_or(picker.len())];
+    assert!(picker.contains("Choose a WebDAV account and a folder that is not listed yet."), "{html}");
+}
+
+/// Changing a listed folder's mode or subfolders answers the folder list and the status only, so a
+/// half-chosen browse in the picker stays.
+#[tokio::test]
+async fn changing_a_listed_folder_keeps_the_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.add_dir(&acc, "Books", false).await;
+    let id = h.settings.current().library.dirs[0].id.clone();
+    let page = h.page("/integrations").await;
+    assert!(page.contains(&format!("hx-post=\"/integrations/library/dirs/{id}/mode\"")), "{page}");
+    assert!(page.contains("hx-target=\"#library-dirs\""), "{page}");
+    for (uri, body) in [
+        (format!("/integrations/library/dirs/{id}/mode"), form(&[("mode", "write_back")])),
+        (format!("/integrations/library/dirs/{id}/subfolders"), form(&[("subfolders", "on")])),
+    ] {
+        let html = h.fragment(&uri, &body).await;
+        assert!(html.trim_start().starts_with("<ul id=\"library-dirs\""), "{html}");
+        assert!(!html.contains("id=\"library-picker\"") && !html.contains("id=\"integrations\""), "{html}");
+        assert!(html.contains("id=\"library-status\"") && html.contains("hx-swap-oob=\"true\""), "{html}");
+    }
+    let html = h.fragment(&format!("/integrations/library/dirs/{id}/mode"), &form(&[("mode", "read_only")])).await;
+    assert!(html.contains("Read only ·"), "the status follows: {html}");
+}
+
+/// Each block of the Library section has its heading; the picker names what Include subfolders
+/// changes.
+#[tokio::test]
+async fn library_blocks_have_headings_and_the_picker_explains_subfolders() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let page = h.page("/integrations").await;
+    let lib = library_section(&page);
+    for heading in ["Folders", "Checks", "Books"] {
+        assert!(lib.contains(&format!("\">{heading}</h3>")), "{heading}: {lib}");
+    }
+    let html = text(browse(&h, &format!("account={acc}")).await).await;
+    assert!(!html.contains("(everything)"), "{html}");
+    assert!(html.contains("This folder"), "{html}");
+    assert!(html.contains("Without Include subfolders, only the files directly in a folder are read."), "{html}");
+    // A browse can be left without adding anything.
+    assert!(html.contains("hx-get=\"/integrations/library/picker\"") && html.contains(">Cancel<"), "{html}");
+}
+
+/// Each status line says what to do when Sync Gateway is not ready.
+#[tokio::test]
+async fn status_says_what_to_do_when_sync_gateway_is_not_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/status").await;
+    assert!(
+        section(&page, "Gateway admin").contains("Sync Gateway does not answer. See the deployment guide, section 2.")
+    );
+    assert!(section(&page, "Database configured").contains("Needs Sync Gateway first."), "{page}");
+    let fake = FakeGateway::start("neocloud").await;
+    fake.state.lock().unwrap().sync = "function(doc){}".into();
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake.url, true).await;
+    let db = section(&h.page("/status").await, "Database configured").to_owned();
+    assert!(db.contains(">No<") && db.contains("See the deployment guide, section 2."), "{db}");
 }
