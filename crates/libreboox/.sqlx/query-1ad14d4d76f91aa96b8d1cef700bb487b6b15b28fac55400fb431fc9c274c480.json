@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE template_file SET deleted_at = ?, replaced_token = NULL, replaced_file = NULL, replaced_size = NULL,\n               replaced_md5 = NULL, replaced_upload = NULL, replaced_width = NULL, replaced_height = NULL,\n               replaced_version = NULL, replaced_at = NULL\n             WHERE id = ? AND deleted_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "1ad14d4d76f91aa96b8d1cef700bb487b6b15b28fac55400fb431fc9c274c480"
+}

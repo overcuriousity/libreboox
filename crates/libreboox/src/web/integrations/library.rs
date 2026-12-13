@@ -1,12 +1,13 @@
-//! Integrations, Library: the WebDAV folders whose books the mirror (`crate::library`) copies into
-//! the tablet's library, how often it looks, and what it has done. Same pattern as the accounts:
-//! most changes answer the whole `#integrations` section; a listed folder's mode and subfolders
-//! answer the folder list (`#library-dirs`) and the status out of band, so the picker keeps its
-//! state; "Check now" and the status poll answer only the `#library-status` fragment.
+//! Integrations → Library, Import from WebDAV: the WebDAV folders whose books the mirror
+//! (`crate::library`) copies into the tablet's library, how often it looks, and what it has done.
+//! Same pattern as the accounts: most changes answer the whole page (`#integrations`); a listed
+//! folder's subfolders answer the folder list (`#library-dirs`) and the status out of band, so the
+//! picker keeps its state; "Check now" and the status poll answer only the `#library-status`
+//! fragment. The books list is `super::books`.
 
 use askama::Template;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -18,22 +19,16 @@ use serde::Deserialize;
 use super::{AddDraft, AddForm, Ctx, Draft, Error, addr, answer, client, create_account, done, new_id, not_found, utc};
 use crate::app::AppState;
 use crate::library::mirror::is_note;
-use crate::library::writeback;
-use crate::settings::{Integrations, LibraryDir, LibraryMode, dir_of, normalize_dir_path};
-use crate::store::library::{InkNote, RemovalRow, WriteRow};
+use crate::settings::{Integrations, LibraryDir, normalize_dir_path};
+use crate::store::library::RemovalRow;
 use crate::webdav::WebdavError;
-
-/// What the owner is told when a folder is switched to write-back.
-const WRITE_BACK_HINT: &str = "The PDFs in this folder get your handwriting as annotations. Others with access see it.";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/integrations/library/browse", get(browse))
+        .route("/integrations/library/browse", get(picker))
         .route("/integrations/library/picker", get(picker))
-        .route("/integrations/library/mode-hint", get(mode_hint))
         .route("/integrations/library/picker/account", post(picker_account))
         .route("/integrations/library/dirs/batch", post(batch))
-        .route("/integrations/library/dirs/{id}/mode", post(mode))
         .route("/integrations/library/dirs/{id}/subfolders", post(subfolders))
         .route("/integrations/library/dirs/{id}/remove", post(remove))
         .route("/integrations/library/interval", post(interval))
@@ -49,12 +44,21 @@ pub(super) struct LibraryDraft {
     picker: Option<Html>,
 }
 
+impl LibraryDraft {
+    /// The interval dialog shows a refused value.
+    fn interval_refused(&self) -> bool {
+        self.minutes.is_some()
+    }
+}
+
 pub(super) struct DirRow {
     pub(super) id: String,
+    /// The folder's last path segment, or the account's label for its root.
+    pub(super) name: String,
     pub(super) label: String,
     pub(super) path: Html,
     pub(super) subfolders: bool,
-    pub(super) write_back: bool,
+    pub(super) books: i64,
     /// Its last check ([`DirStateView`]).
     pub(super) state: Html,
     /// The dialog that removes it with its books, after its name is typed (INT-02).
@@ -95,27 +99,19 @@ enum Part {
     Oob,
 }
 
-/// What the Library section needs: the folder list, the picker and the status fragments.
+/// What the Library page needs: the books list, the folder list, the picker, the account form and
+/// the status fragments.
 pub(super) struct LibraryView {
+    pub(super) books: Html,
     pub(super) dirs: Html,
     pub(super) picker: Html,
+    /// The picker dialog opens with the page (after an account was added, or a batch refused).
+    pub(super) picker_open: bool,
+    pub(super) account_form: Html,
     pub(super) minutes: String,
+    /// The interval dialog is shown open (its value was refused).
+    pub(super) interval_open: bool,
     pub(super) status: Html,
-}
-
-/// One copy written back, as the owner reads it.
-struct WriteLine {
-    name: String,
-    text: String,
-    /// Shown as a problem (the write failed); everything else is neutral.
-    danger: bool,
-    /// What was left out of the book (a neutral note).
-    note: Option<String>,
-}
-
-struct BookLine {
-    name: String,
-    state: String,
 }
 
 #[derive(Template)]
@@ -124,62 +120,37 @@ struct StatusView {
     /// Sent along with another fragment (`hx-swap-oob`).
     oob: bool,
     checking: bool,
+    /// "Checked …" or "Not checked yet".
+    checked: String,
+    minutes: u32,
     /// A folder's books are still being removed.
     removing: bool,
     /// Why the removal cannot finish now.
     waiting: Option<String>,
-    writes: Vec<WriteLine>,
-    books: Vec<BookLine>,
-    skipped: Vec<String>,
 }
 
-/// The left-out counts as one neutral sentence; `None` when nothing was left out.
-fn left_out(n: &InkNote) -> Option<String> {
-    let parts: Vec<String> =
-        [(n.side_notes, "on side notes"), (n.other, "typed text or shape"), (n.unplaced, "not on a page")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect();
-    (!parts.is_empty()).then(|| format!("Not drawn: {}.", parts.join(", ")))
+/// The form that adds a WebDAV account, in the page's `lib-account` dialog.
+#[derive(Template)]
+#[template(path = "library_account.html")]
+pub(super) struct AccountFormView {
+    form: AddDraft,
+    form_url: Html,
+    errors: Vec<(&'static str, String)>,
 }
 
-/// How one copy written back reads. `now` in Unix ms: a copy waiting to be tried again says when.
-fn write_line(w: &WriteRow, note: Option<&InkNote>, now: i64) -> WriteLine {
-    let (text, danger) = match w.state.as_str() {
-        writeback::WRITTEN => (
-            w.written_at.map_or_else(|| "Written back".to_owned(), |ms| format!("Written back {}", utc(ms / 1000))),
-            false,
-        ),
-        writeback::CONFLICT => (writeback::CHANGED.to_owned(), false),
-        writeback::WRITING => ("Writing…".to_owned(), false),
-        _ => match w.error.as_deref() {
-            Some(writeback::STAT_PENDING) => (writeback::STAT_PENDING.to_owned(), false),
-            Some(e) => match w.retry_at.filter(|t| *t > now) {
-                Some(t) => (format!("Could not write: {e} Next try {}.", utc(t / 1000)), true),
-                None => (format!("Could not write: {e}"), true),
-            },
-            None => ("Could not write.".to_owned(), true),
-        },
-    };
-    WriteLine {
-        name: w.path.rsplit('/').next().unwrap_or(&w.path).to_owned(),
-        text,
-        danger,
-        note: note.and_then(left_out),
+impl AccountFormView {
+    pub(super) fn new(form: Option<AddDraft>, errors: Vec<(&'static str, String)>) -> Self {
+        let form = form.unwrap_or_default();
+        Self { form_url: addr(&form.url), form, errors }
+    }
+
+    fn err(&self, name: &str) -> Option<Html> {
+        self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
     }
 }
 
 fn path_html(path: &str) -> Html {
     addr(&format!("/{path}"))
-}
-
-fn state_words(state: &str) -> &'static str {
-    match state {
-        "published" => "In library",
-        "blocked" => "Not added: record already used on the tablet",
-        _ => "Waiting",
-    }
 }
 
 fn reason(note: &str) -> Option<&'static str> {
@@ -213,16 +184,8 @@ async fn dir_states(st: &AppState, integ: &Integrations, oob: bool) -> Result<Ve
         .collect())
 }
 
-/// The status fragment. `checking` forces the "Checking" state (a pass was just asked for).
-async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, Error> {
-    let integ = st.settings.current();
-    let books = st
-        .store
-        .recent_books(20)
-        .await?
-        .into_iter()
-        .map(|b| BookLine { name: b.name, state: state_words(&b.state).to_owned() })
-        .collect();
+/// Today's one-line summary of the WebDAV files that are not books (shown under the books list).
+pub(super) async fn skipped(st: &AppState) -> Result<Vec<String>, Error> {
     let mut skipped: Vec<String> = st
         .store
         .skipped_counts()
@@ -238,25 +201,24 @@ async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, 
     if blocked > 0 {
         skipped.push(format!("{blocked} record already used on the tablet"));
     }
+    Ok(skipped)
+}
+
+/// The status fragment: the last check, the interval, Check now, waiting removals. `checking`
+/// forces the "Checking" state (a pass was just asked for).
+async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, Error> {
+    let integ = st.settings.current();
+    let listed = |id: &str| integ.library.dirs.iter().any(|d| d.id == id);
+    let last =
+        st.store.dir_statuses().await?.into_iter().filter(|s| listed(&s.dir_id)).filter_map(|s| s.checked_at).max();
     let removing = !st.store.removals().await?.is_empty();
-    let notes = st.store.ink_notes().await?;
-    let now = st.store.now().saturating_mul(1000);
-    let writes = st
-        .store
-        .library_writes()
-        .await?
-        .iter()
-        .filter(|w| dir_of(&integ.library, &w.account, &w.path).is_some_and(|d| d.mode == LibraryMode::WriteBack))
-        .map(|w| write_line(w, notes.iter().find(|(b, _)| *b == w.book_id).map(|(_, n)| n), now))
-        .collect();
     let status = Html::render(&StatusView {
         oob: part == Part::Oob,
         checking: checking || st.library.checking(),
+        checked: last.map_or_else(|| "Not checked yet".to_owned(), |ms| format!("Checked {}", utc(ms / 1000))),
+        minutes: integ.library.poll_minutes,
         removing,
         waiting: removing.then(|| st.library.removal_wait()).flatten(),
-        writes,
-        books,
-        skipped,
     });
     if part != Part::Answer {
         return Ok(status);
@@ -287,6 +249,8 @@ async fn dirs_html(st: &AppState, integ: &Integrations) -> Result<Html, Error> {
             let state = states.iter().position(|(id, _)| *id == x.id).map(|i| states.swap_remove(i).1);
             DirRow {
                 id: x.id.clone(),
+                name: purge_name(&x.path, &label),
+                books: 0,
                 purge: TypedConfirm {
                     id: format!("lib-purge-{}", x.id),
                     title: "Remove folder and its books".into(),
@@ -303,11 +267,16 @@ async fn dirs_html(st: &AppState, integ: &Integrations) -> Result<Html, Error> {
                 label,
                 path: path_html(&x.path),
                 subfolders: x.subfolders,
-                write_back: x.mode == LibraryMode::WriteBack,
                 state: state.unwrap_or_else(|| Html::raw("")),
             }
         })
-        .collect();
+        .collect::<Vec<DirRow>>();
+    let mut dirs = dirs;
+    for d in &mut dirs {
+        if let Some(x) = integ.library.dirs.iter().find(|x| x.id == d.id) {
+            d.books = st.store.folder_book_count(&x.account, &x.path).await?;
+        }
+    }
     Ok(Html::render(&DirsView { dirs, has_accounts: !integ.nextcloud.is_empty() }))
 }
 
@@ -321,8 +290,12 @@ pub(super) async fn view(
     let integ = st.settings.current();
     let refused: Vec<_> = errors.iter().filter(|(n, _)| *n == "library-dir").cloned().collect();
     Ok(LibraryView {
+        books: super::books::list_html(st, &super::books::ListQuery::default()).await?,
         dirs: dirs_html(st, &integ).await?,
-        picker: d.picker.unwrap_or_else(|| Html::render(&PickerView::start(&integ, None, refused, false))),
+        interval_open: d.interval_refused(),
+        picker_open: d.picker.is_some() || !refused.is_empty(),
+        picker: d.picker.unwrap_or_else(|| Html::render(&PickerView::start(&integ, refused))),
+        account_form: Html::render(&AccountFormView::new(None, vec![])),
         minutes: d.minutes.unwrap_or_else(|| integ.library.poll_minutes.to_string()),
         status: status_html(st, false, Part::Page).await?,
     })
@@ -330,55 +303,63 @@ pub(super) async fn view(
 
 // ---- The folder picker ----
 
-/// One folder row of the picker.
+/// One folder row of the picker: the current folder ("This folder") or one subfolder.
 struct PickRow {
-    index: usize,
-    /// Relative to the account root; the value the batch form sends back.
-    path: Html,
+    /// The `sel[]` value (`account` LF `path`), escaped for an attribute.
+    value: Html,
     name: Html,
     /// Opens this folder; `None` for the "This folder" row.
     open: Option<String>,
     listed: bool,
+    checked: bool,
+}
+
+/// One step of the folder path: the account's root, then each folder.
+struct Crumb {
+    name: Html,
+    href: String,
+}
+
+/// A ticked folder in the tray, and the request that unticks it.
+struct Chip {
+    label: String,
+    drop: String,
 }
 
 struct Browse {
     account: String,
-    label: String,
     path: Html,
-    up: Option<String>,
+    crumbs: Vec<Crumb>,
     rows: Vec<PickRow>,
+    /// Ticks made at other levels or accounts, carried as hidden `sel[]` inputs.
+    carried: Vec<Html>,
     error: Option<Html>,
 }
 
 #[derive(Template)]
 #[template(path = "library_picker.html")]
 struct PickerView {
-    /// Accounts to browse (id, label); the first is preselected.
-    accounts: Vec<(String, String)>,
+    /// Accounts to browse (id, label, shown now).
+    accounts: Vec<(String, String, bool)>,
     browse: Option<Browse>,
-    /// The inline account form's values.
-    form: AddDraft,
-    form_url: Html,
-    /// The account form is open: no account yet, the form was refused, or the owner asked for it.
-    form_open: bool,
-    /// The account form's first field takes the focus (the owner asked for the form).
-    focus: bool,
+    chips: Vec<Chip>,
+    subfolders: bool,
     errors: Vec<(&'static str, String)>,
 }
 
 impl PickerView {
-    /// The picker at its start: account choice, and the account form. `focus` opens the form and
-    /// puts the cursor in it.
-    fn start(integ: &Integrations, form: Option<AddDraft>, errors: Vec<(&'static str, String)>, focus: bool) -> Self {
-        let form = form.unwrap_or_default();
-        let form_open = focus || integ.nextcloud.is_empty() || errors.iter().any(|(n, _)| *n != "library-dir");
+    /// The picker before it browses: the account choice (and a refused batch's message).
+    fn start(integ: &Integrations, errors: Vec<(&'static str, String)>) -> Self {
         Self {
-            accounts: integ.nextcloud.iter().map(|a| (a.id.clone(), a.label.clone())).collect(),
+            accounts: integ
+                .nextcloud
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id.clone(), a.label.clone(), i == 0))
+                .collect(),
             browse: None,
-            form_url: addr(&form.url),
-            form,
-            form_open,
-            focus,
+            chips: vec![],
+            subfolders: false,
             errors,
         }
     }
@@ -387,6 +368,41 @@ impl PickerView {
         self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
     }
 }
+
+/// A ticked folder: account id and normalized path.
+#[derive(Clone, PartialEq, Eq)]
+struct Sel {
+    account: String,
+    path: String,
+}
+
+impl Sel {
+    /// From a `sel[]` value: account, a line feed, the path.
+    fn parse(v: &str) -> Result<Self, Error> {
+        let (account, path) = v.split_once('\n').ok_or_else(|| bad_request("Not a folder choice."))?;
+        Ok(Self { account: account.to_owned(), path: checked_path(path)? })
+    }
+
+    fn value(&self) -> String {
+        format!("{}\n{}", self.account, self.path)
+    }
+
+    /// The value escaped for an attribute (the line feed as `&#10;`).
+    fn attr(&self) -> Html {
+        Html::raw(format!("{}&#10;{}", addr(&self.account), addr(&self.path)))
+    }
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// The picker request for the folder `to`; the form brings account and ticks along.
+fn to_href(path: &str) -> String {
+    format!("{PICKER}?to={}", enc(path))
+}
+
+const PICKER: &str = "/integrations/library/picker";
 
 fn bad_request(msg: &str) -> Error {
     Error::Kit(OcError::BadRequest(msg.to_owned()))
@@ -402,13 +418,15 @@ fn checked_path(raw: &str) -> Result<String, Error> {
     if bad { Err(bad_request("Not a folder path.")) } else { Ok(normalize_dir_path(raw)) }
 }
 
-fn browse_href(account: &str, path: &str) -> String {
-    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    format!("/integrations/library/browse?account={}&path={}", enc(account), enc(path))
-}
-
-/// The picker open at `path` of one account. A listing that fails is shown inside it.
-async fn browse_view(st: &AppState, account_id: &str, raw_path: &str) -> Result<PickerView, Error> {
+/// The picker open at `path` of one account, with the ticks `sel`. A listing that fails is shown
+/// inside it.
+async fn browse_view(
+    st: &AppState,
+    account_id: &str,
+    raw_path: &str,
+    sel: Vec<Sel>,
+    subfolders: bool,
+) -> Result<PickerView, Error> {
     let path = checked_path(raw_path)?;
     let a = super::account(st, account_id)?;
     let integ = st.settings.current();
@@ -427,64 +445,88 @@ async fn browse_view(st: &AppState, account_id: &str, raw_path: &str) -> Result<
     let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
     names.retain(|p| !leaf(p).starts_with('.'));
     names.sort_by_cached_key(|p| (leaf(p).to_lowercase(), leaf(p)));
-    let mut rows =
-        vec![PickRow { index: 0, path: addr(&path), name: addr("This folder"), open: None, listed: listed(&path) }];
-    rows.extend(names.iter().enumerate().map(|(i, p)| PickRow {
-        index: i + 1,
-        path: addr(p),
-        name: addr(&leaf(p)),
-        open: Some(browse_href(&a.id, p)),
-        listed: listed(p),
-    }));
-    let up = (!path.is_empty()).then(|| browse_href(&a.id, path.rsplit_once('/').map_or("", |(p, _)| p)));
+    let here = |p: &str| Sel { account: a.id.clone(), path: p.to_owned() };
+    let row = |p: &str, name: &str, open: Option<String>| {
+        let s = here(p);
+        PickRow { value: s.attr(), checked: sel.contains(&s), name: addr(name), open, listed: listed(p) }
+    };
+    let mut rows = vec![row(&path, "This folder", None)];
+    rows.extend(names.iter().map(|p| row(p, &leaf(p), Some(to_href(p)))));
+    let shown: Vec<Sel> = std::iter::once(path.clone()).chain(names.iter().cloned()).map(|p| here(&p)).collect();
+    let carried = sel.iter().filter(|s| !shown.contains(s)).map(Sel::attr).collect();
+    let mut crumbs = vec![Crumb { name: addr(&a.label), href: to_href("") }];
+    let mut at = String::new();
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        if !at.is_empty() {
+            at.push('/');
+        }
+        at.push_str(seg);
+        crumbs.push(Crumb { name: addr(seg), href: to_href(&at) });
+    }
+    let several = sel.iter().any(|s| s.account != a.id);
+    let label = |id: &str| integ.nextcloud.iter().find(|x| x.id == id).map_or(id, |x| x.label.as_str()).to_owned();
+    let chips = sel
+        .iter()
+        .map(|s| Chip {
+            label: if several { format!("{} · /{}", label(&s.account), s.path) } else { format!("/{}", s.path) },
+            drop: format!("{PICKER}?drop={}", enc(&s.value())),
+        })
+        .collect();
     Ok(PickerView {
-        accounts: vec![],
-        browse: Some(Browse { account: a.id, label: a.label, path: addr(&format!("/{path}")), up, rows, error }),
-        form: AddDraft::default(),
-        form_url: Html::raw(String::new()),
-        form_open: false,
-        focus: false,
+        accounts: integ.nextcloud.iter().map(|x| (x.id.clone(), x.label.clone(), x.id == a.id)).collect(),
+        browse: Some(Browse { account: a.id.clone(), path: addr(&path), crumbs, rows, carried, error }),
+        chips,
+        subfolders,
         errors: vec![],
     })
 }
 
-#[derive(Deserialize)]
-struct BrowseQuery {
-    #[serde(default)]
-    account: String,
-    #[serde(default)]
-    path: String,
+/// The picker: `account` and `path` (or `to`, the folder to open), the ticks `sel[]` less `drop`,
+/// and Include subfolders. Without an account given, the first one's root.
+async fn picker(State(st): State<AppState>, _ctx: Ctx, uri: axum::http::Uri) -> Result<Response, Error> {
+    let (mut account, mut path, mut to, mut drop) = (None, String::new(), None, None);
+    let (mut sel, mut subfolders) = (Vec::<Sel>::new(), false);
+    for (k, v) in url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
+        match k.as_ref() {
+            "account" => account = Some(v.into_owned()),
+            "path" => path = v.into_owned(),
+            "to" => to = Some(v.into_owned()),
+            "drop" => drop = Some(v.into_owned()),
+            "sel[]" => {
+                let s = Sel::parse(&v)?;
+                if !sel.contains(&s) {
+                    sel.push(s);
+                }
+            }
+            "subfolders" => subfolders = v == "on",
+            _ => {}
+        }
+    }
+    if let Some(d) = drop {
+        let d = Sel::parse(&d)?;
+        sel.retain(|s| *s != d);
+    }
+    let integ = st.settings.current();
+    let Some(account) = account.or_else(|| integ.nextcloud.first().map(|a| a.id.clone())) else {
+        return Ok(Html::render(&PickerView::start(&integ, vec![])).into_response());
+    };
+    let path = to.unwrap_or(path);
+    Ok(Html::render(&browse_view(&st, &account, &path, sel, subfolders).await?).into_response())
 }
 
-async fn browse(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<BrowseQuery>) -> Result<Response, Error> {
-    Ok(Html::render(&browse_view(&st, &q.account, &q.path).await?).into_response())
-}
-
-#[derive(Deserialize)]
-struct PickerQuery {
-    /// Opens the account form, as the WebDAV section's Add account does.
-    #[serde(default)]
-    new: Option<String>,
-}
-
-/// The picker at its start, as Cancel leaves a browse and Add account opens the account form.
-async fn picker(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<PickerQuery>) -> Html {
-    Html::render(&PickerView::start(&st.settings.current(), None, vec![], q.new.is_some()))
-}
-
-/// Adds a WebDAV account (the page's only way to add one) and answers the whole section, with the
-/// picker open at the new account's root. A refusal answers the picker with the form.
+/// Adds a WebDAV account (the page's only way to add one) and answers the whole page, with the
+/// picker open at the new account's root. A refusal answers the form again (422, so its dialog
+/// stays open).
 async fn picker_account(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
     match create_account(&st, f).await? {
         Ok(a) => {
-            let picker = Html::render(&browse_view(&st, &a.id, "").await?);
+            let picker = Html::render(&browse_view(&st, &a.id, "", vec![], false).await?);
             let d =
                 Draft { library: LibraryDraft { picker: Some(picker), ..LibraryDraft::default() }, ..Draft::default() };
             Ok(whole_section(answer(&st, d, vec![done(format!("Added '{}'", a.label))]).await?))
         }
-        Err(d) => {
-            Ok(Html::render(&PickerView::start(&st.settings.current(), Some(d.add), d.errors, false)).into_response())
-        }
+        Err(d) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Html::render(&AccountFormView::new(Some(d.add), d.errors)))
+            .into_response()),
     }
 }
 
@@ -496,52 +538,29 @@ fn whole_section(mut res: Response) -> Response {
     res
 }
 
-/// The hint under a row's mode select, as the select changes.
-async fn mode_hint(_ctx: Ctx, Query(q): Query<Vec<(String, String)>>) -> Html {
-    let write_back = q.iter().any(|(k, v)| k == "mode[]" && v == "write_back");
-    Html::raw(if write_back { WRITE_BACK_HINT.to_owned() } else { String::new() })
-}
-
-fn parse_mode(s: &str) -> Result<LibraryMode, Error> {
-    match s {
-        "read_only" => Ok(LibraryMode::ReadOnly),
-        "write_back" => Ok(LibraryMode::WriteBack),
-        _ => Err(bad_request("Unknown mode.")),
-    }
-}
-
-/// The ticked rows: `path[]` and `mode[]` hold every row, `pick[]` and `subfolders[]` the row
-/// numbers that are ticked.
+/// Adds the ticked folders (`sel[]`: account, a line feed, the path), each with Include subfolders
+/// as `subfolders` says.
 async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Response, Error> {
-    let (mut account, mut paths, mut modes) = (String::new(), vec![], vec![]);
-    let (mut pick, mut subs) = (vec![], vec![]);
-    let index = |v: &str| v.parse::<usize>().map_err(|_| bad_request("Not a row number."));
+    let (mut sel, mut subfolders) = (Vec::<Sel>::new(), false);
     for (k, v) in url::form_urlencoded::parse(&body) {
         match k.as_ref() {
-            "account" => account = v.into_owned(),
-            "path[]" => paths.push(v.into_owned()),
-            "mode[]" => modes.push(v.into_owned()),
-            "pick[]" => pick.push(index(&v)?),
-            "subfolders[]" => subs.push(index(&v)?),
+            "sel[]" => {
+                let s = Sel::parse(&v)?;
+                if !sel.contains(&s) {
+                    sel.push(s);
+                }
+            }
+            "subfolders" => subfolders = v == "on",
             _ => {}
         }
     }
-    super::account(&st, &account)?;
-    let mut wanted: Vec<LibraryDir> = vec![];
-    for i in pick {
-        let raw = paths.get(i).ok_or_else(|| bad_request("Not a row number."))?;
-        let path = checked_path(raw)?;
-        let mode = parse_mode(modes.get(i).map_or("read_only", String::as_str))?;
-        if !wanted.iter().any(|d| d.path == path) {
-            wanted.push(LibraryDir {
-                id: String::new(),
-                account: account.clone(),
-                path,
-                subfolders: subs.contains(&i),
-                mode,
-            });
-        }
+    for s in &sel {
+        super::account(&st, &s.account)?;
     }
+    let mut wanted: Vec<LibraryDir> = sel
+        .into_iter()
+        .map(|s| LibraryDir { id: String::new(), account: s.account, path: s.path, subfolders })
+        .collect();
     if wanted.is_empty() {
         return answer(&st, Draft::default(), vec![Notice::warning("Tick at least one folder.")]).await;
     }
@@ -579,33 +598,7 @@ async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Res
     }
 }
 
-#[derive(Deserialize, Default)]
-struct ModeForm {
-    #[serde(default)]
-    mode: String,
-}
-
-async fn mode(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Path(id): Path<String>,
-    Form(f): Form<ModeForm>,
-) -> Result<Response, Error> {
-    if !st.settings.current().library.dirs.iter().any(|d| d.id == id) {
-        return Err(not_found());
-    }
-    let mode = parse_mode(&f.mode)?;
-    st.settings
-        .update(&st.store, |i| {
-            if let Some(d) = i.library.dirs.iter_mut().find(|d| d.id == id) {
-                d.mode = mode;
-            }
-        })
-        .await?;
-    dirs_answer(&st).await
-}
-
-/// The folder list, and the status out of band (it shows each folder's mode).
+/// The folder list, and the status out of band.
 async fn dirs_answer(st: &AppState) -> Result<Response, Error> {
     let status = status_html(st, false, Part::Oob).await?;
     Ok(Html::join([dirs_html(st, &st.settings.current()).await?, status]).into_response())
@@ -711,13 +704,18 @@ async fn interval(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<IntervalF
     }
 }
 
-/// Runs a pass now. Copies waiting after a failed or refused write are tried at the next minute too.
+/// Runs a pass now.
 async fn check(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    st.store.retry_writes_now(None).await?;
     st.library.check_now();
     Ok(status_html(&st, true, Part::Answer).await?.into_response())
 }
 
+/// The status poll. Once the check is over, the books list is asked to reload (`lb-books`).
 async fn status(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    Ok(status_html(&st, false, Part::Answer).await?.into_response())
+    let mut res = status_html(&st, false, Part::Answer).await?.into_response();
+    if !st.library.checking() {
+        res.headers_mut()
+            .insert(HeaderName::from_static("hx-trigger"), axum::http::HeaderValue::from_static("lb-books"));
+    }
+    Ok(res)
 }

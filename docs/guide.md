@@ -78,11 +78,11 @@ cargo zigbuild --release --locked --target x86_64-unknown-linux-musl --bin libre
 
 Settings live in `/etc/libreboox/config.toml`; see `config.example.toml`. The file is world-readable, so it holds no secrets: put a secret in a root-only file and hand it over with `LoadCredential=` (see the comment in `libreboox.service`).
 
-What the tablet uses (template source, the NTP host, the captive-portal address) is not in this file: set it in Integrations (web app). The old keys `templates_dir`, `ntp_hosts` and `captive_portal_url` are refused by `check-config`. Without a setting, NTP answers `ptbtime1/2/3.ptb.de` and the captive-portal address is `<public_url>/generate_204`.
+What the tablet uses (templates, the NTP host, the captive-portal address) is not in this file: set it in Integrations (web app). The old keys `templates_dir`, `ntp_hosts` and `captive_portal_url` are refused by `check-config`. Without a setting, NTP answers `ptbtime1/2/3.ptb.de` and the captive-portal address is `<public_url>/generate_204`.
 
-**Template folder.** A "Folder on this server" must be readable by the service, which runs as a dynamic user with `ProtectHome=yes`: put it outside `/home`, `/root` and `/run/user`, and make it and its files world-readable, for example `/srv/libreboox-templates` with mode `0755` and the files `0644`. A folder under `/home`, or one only its owner can read, shows "The folder cannot be read". The Template Hub page and its files need no sign-in: every file in the chosen folder (on this server or on a WebDAV server) can be fetched by anyone who knows the host name, so keep only templates there.
+**Templates.** **Integrations, Templates** takes uploads: PDF or PNG, at most 64 MiB each. Each template has **Preview**, **Download** and **Delete** (with **Restore** under **Deleted (n)** for 30 days); uploading a file with the same name replaces it (with **Undo**). They appear in the tablet's Template Hub. The Template Hub page and its files need no sign-in: anyone who knows the host name can fetch them, so upload only templates.
 
-**WebDAV accounts.** Integrations, **WebDAV** lists the accounts, each with **Test**, **Remove** and **Replace password**. **Add account** opens the one account form, **New WebDAV account** under **Library** (with no account yet that form is already open there) (Label, WebDAV address, User, app password); after adding, the folder picker opens at the account's root, and **Cancel** leaves it for an account used only for templates. The same address and user cannot be added twice ("This WebDAV account is added already."). A WebDAV account over plain `http` is accepted only for an address on your own network (loopback, private or link-local addresses, `localhost`, single-label names and names under `.lan`, `.local`, `.home.arpa` or `.internal`), because the password goes along with every request. Use `https` for anything else. The first time the Template Hub opens with a WebDAV folder, libreboox downloads every template before it can list them; with a large folder the notes app may show its retry page. The download continues, and a retry a little later shows the list.
+**WebDAV accounts** live under **Integrations, Library, Import from WebDAV** (section 14). The same address and user cannot be added twice ("This WebDAV account is added already."). A WebDAV account over plain `http` is accepted only for an address on your own network (loopback, private or link-local addresses, `localhost`, single-label names and names under `.lan`, `.local`, `.home.arpa` or `.internal`), because the password goes along with every request. Use `https` for anything else.
 
 ## 2. Sync Gateway
 
@@ -221,7 +221,7 @@ After the switch these paths answer 404 and show up under Requests as refused or
 
 The USB setup installs **libreboox Companion**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh --system` writes sets it (for a kept config or a user install it prints the line to add), and the default is `/usr/local/share/libreboox/companion.apk`. If the companion cannot be put in place, the installer warns and prints the command that finishes the job. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
 
-**Integrations, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start (Undo still works). A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
+**Integrations, Tablet, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start (Undo still works). A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
 
 A tablet set up with one signing key can only be updated with an APK signed by the same key. Keep the key (section 8) and the certificate fingerprint you see on that page; if a newer libreboox bundles a companion with another certificate, the tablet refuses the update.
 
@@ -278,7 +278,7 @@ Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Com
 
 4. Paste those four lines into `companion.lock` at the root of the libreboox repository (keep the comment lines), commit, and release libreboox as usual (CHANGELOG section, version in `Cargo.toml`, tag `vYYYY.M.N`). The release workflow refuses to run while `companion.lock` is empty. It downloads the APK over https, refuses it unless its SHA-256 matches, checks package, version and certificate with `libreboox inspect-apk`, and puts it into every release bundle as `companion.apk` (listed in `SHA256SUMS`). CI accepts an empty `companion.lock`.
 
-5. Install or update libreboox from that release (section 1). **Integrations, Tablet apps** then shows the certificate SHA-256 from step 3.
+5. Install or update libreboox from that release (section 1). **Integrations, Tablet, Tablet apps** then shows the certificate SHA-256 from step 3.
 
 To check an APK by hand: `$ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs FILE` prints `Signer #1 certificate SHA-256 digest`; `libreboox inspect-apk FILE` prints the same certificate with package, version and SHA-256.
 
@@ -288,7 +288,7 @@ The debug build is for development and tests only; never put it on a tablet you 
 
 One operation from libreboox's web app does all of it: the companion is installed, enabled, granted, enrolled and connected without typing anything on the tablet; the BOOX shop and app store are disabled; and USB debugging ends off.
 
-**Before.** Do section 6 first (stock BOOX) and check that **Integrations, Tablet apps** shows the bundled companion (section 7). A tablet that already runs the old PowerSync must have it uninstalled first.
+**Before.** Do section 6 first (stock BOOX) and check that **Integrations, Tablet, Tablet apps** shows the bundled companion (section 7). A tablet that already runs the old PowerSync must have it uninstalled first.
 
 **On the tablet, once:**
 1. Settings, About: tap the build number until developer options appear.
@@ -355,7 +355,7 @@ The manual way, typing libreboox's address and an enrollment code into the compa
 - `https://<your libreboox>/blocklist.txt`: one host per line (for DNS blockers and firewalls that take a domain list).
 - `https://<your libreboox>/blocklist-hosts.txt`: hosts-file format, `0.0.0.0 <host>` per line.
 
-Both are linked on **Integrations** (Tablet) and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. Each file's header names two IP addresses of Onyx test servers, which only a firewall rule can block, and the NTP and connectivity-check hosts that are deliberately not listed yet (below).
+Both are linked on **Integrations, Tablet** and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. Each file's header names two IP addresses of Onyx test servers, which only a firewall rule can block, and the NTP and connectivity-check hosts that are deliberately not listed yet (below).
 
 **How, with any firewall or DNS blocker:**
 
@@ -437,51 +437,45 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 - Keys, tokens, passwords, device ids and the values of other request headers are replaced by `[removed]`. The rule is broad and may hide more than needed, for example an OSS object `key`.
 - Turn it off and **Delete files** after the test. The files hold your prompts and the AI's answers.
 
-## 14. Books from WebDAV folders
+## 14. Books
 
-EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on the tablet. A tap downloads and opens them.
+libreboox is the tablet's cloud library: books need no other server. **Integrations, Library** lists every book it holds, newest first, with a search field that filters as you type (any part of the title or file name, case does not matter). 50 books show per page.
 
-**Set up:** **Integrations**, **Library**, **Folders** (a WebDAV account is added there too, under **New WebDAV account**).
-- **Folders**: under **Add folders** pick the account, **Choose folders**, open folders and tick the ones you want (each with its own Include subfolders and mode: Read only, or Annotations go into the file); **Add folders**. **This folder** is the folder the picker is in. **Cancel** closes the picker. Any number of folders. A listed folder's Include subfolders and mode change in place. Each folder shows its last check ("Not checked yet" until the first) and what went wrong; **Remove** asks whether its books stay (see Changes).
-- **Include subfolders**: off by default. Off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 folders and 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
-- **Check every (minutes)**: 5 to 1440, default 30. **Check now** runs a pass at once. One pass runs at a time. Removing a folder stops a running check for it.
+**Adding books.**
+- **Upload books** (or drop files on the box): EPUB or PDF, at most 512 MiB each, any number at once. Each file is reported on its own; one bad file does not stop the others ("notes.txt: Not an EPUB or PDF file.", "Copy.epub: Already in the library as 'Snow Crash.epub'."). An uploaded book appears in the cloud library of every tablet signed in to this libreboox; a tap downloads and opens it.
+- **From the tablet**: a book the tablet uploads to its cloud library ("upload to cloud") is stored by libreboox and reaches the other tablets. It shows in the list as "From the tablet" within a minute, with **Download** only, until the tablet test has confirmed what such a record looks like.
+- **Import from WebDAV** (optional, below): books from folders on a WebDAV server.
 
-**What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped ("too large"), and so is one that is not a valid EPUB or PDF.
+Identical content is added once, whatever its name or where it came from. Reading progress, handwriting and annotations are kept by libreboox and the tablets, never written into the book file.
 
-**Two modes per folder.**
-- **Read only** (the default): libreboox only lists and downloads from WebDAV (PROPFIND and GET). It never writes, moves or deletes there. Deleting a book on the tablet leaves the WebDAV file alone.
-- **Annotations go into the file**: your handwriting on a PDF in that folder is written into the PDF on WebDAV, as annotations. Everyone with access to that folder sees the annotations when they open the file, in any PDF viewer that shows them. Choose it per folder; a folder can be switched back to Read only at any time, which stops writing and leaves the files as last written.
+**Each book** shows its title, file name and size, where it came from ("Uploaded here", "From the tablet", "WebDAV · <folder>", "+n" when more folders hold it) and its state where that is not plain "In library" ("Waiting", "Removing…", "Not added: record already used on the tablet"). **Download** gives libreboox's copy of the file.
+- **Remove** (uploaded books) takes the book out of every tablet's cloud library and deletes libreboox's copy and its annotations. The notice offers **Undo** for 6 seconds; after that it runs within a minute ("Removing…" until then).
+- **Hide** (books from WebDAV folders) does the same, and libreboox remembers the book's content so no folder brings those bytes back. **Hidden (n)** lists hidden books; **Show** brings one back at the next check, as a new book without the old annotations.
+- A book whose Library record on the tablet was not published by libreboox is left on the tablet, and libreboox keeps its copy.
 
-**How write-back works** (PDF only; an EPUB is never written).
-- After you write on a book's pages, libreboox waits until the handwriting has been quiet for 3 minutes, then writes the book. It looks every minute, so the file changes about 3 to 4 minutes after your last stroke. The tablet must have synced the strokes first.
-- libreboox draws onto its own stored copy of the book, never onto the WebDAV file, so erasing on the tablet removes the strokes at the next write, and erasing everything uploads the clean original.
-- **A write replaces the file on the server.** Nextcloud usually keeps the older version (Versions); a generic WebDAV server may not, so the previous bytes may be gone. libreboox sends only `PUT` to that one file, with the ETag it last saw (`If-Match`); it sends no create, delete, move or copy.
-- Copies of the same book in several write-back folders are all written. A copy in a Read only folder is never touched.
-- If the file was changed on the server since libreboox last saw it (someone edited it), libreboox does not overwrite it: that copy shows "Changed on the WebDAV server, not written back.", and the changed file appears as a new book at the next check. The old version's handwriting is never written over the edited file. Handwriting on the new book is written back to that file as usual. A server that gives no ETag, or only weak ones (`W/"…"`), is never written ("This server gives no usable ETag; libreboox cannot write safely.").
+To keep a copy of an annotated PDF elsewhere, share it from the tablet (Android **Share**, for example to KDE Connect).
 
-**What is and isn't drawn.**
-- Drawn: pen and marker strokes written on the page itself (marker strokes darken what is under them). Each stroke becomes one ink annotation; the page's own content is not changed. The annotations are appended to the original file as an update: the original's bytes, including the range a signature covers, stay unchanged at the start of the written file, and the file grows by little more than the annotations. A signature over the original stays valid; a PDF certified to forbid changes or annotations will show its certification as broken. A rare file with bytes before its `%PDF-` header is rewritten whole instead, and a signature in it does not survive. A PDF whose cross-reference form libreboox cannot update safely shows "Could not write: could not draw on this PDF."
-- Not drawn: strokes on side notes, typed text, shapes and erasers, and strokes on a page this PDF does not have. The status counts them ("Not drawn: 2 on side notes, 1 typed text or shape, 3 not on a page.").
-- A PDF that is password-protected or encrypted cannot be drawn on: its copy shows "Could not write: could not draw on this PDF." and is tried again only after the handwriting changes. A PDF libreboox cannot read shows the same.
+### Import from WebDAV
+
+Without a WebDAV account this is one line, **Import books from a WebDAV server**, and **Add account**. libreboox only reads from these folders (PROPFIND and GET). It never writes, moves or deletes there; deleting a book on the tablet leaves the WebDAV file alone.
+
+- **WebDAV accounts**: **Add account** (Label, WebDAV address, User, app password). Each account's **Edit** has **Test**, **Replace password** and **Remove** (with Undo; refused while a folder uses the account).
+- **Folders**: **Add folders** opens the picker at the account's root, one level at a time. The path at the top goes back up; **Open ›** goes into a folder; **This folder** is the folder shown. Ticks stay while you move between folders and accounts and collect under **Selected (n)**, each removable. **Include subfolders** applies to every folder added; **Add n folders** adds them. A folder already listed shows "already listed" and cannot be ticked. The picker only lists folders; it creates nothing. Each folder shows its account and path, "With subfolders" or "This folder only", its number of books and its last check ("Not checked yet" until the first) with what went wrong. Its **Edit** switches Include subfolders and has **Remove…** (see Changes).
+- **Include subfolders**: off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 folders and 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
+- **Checked <time> · every n minutes**: **change** sets 5 to 1440 minutes (default 30). **Check now** runs a pass at once. One pass runs at a time. Removing a folder stops a running check for it.
+
+**What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped ("too large"), and so is one that is not a valid EPUB or PDF; the line under the books list counts skipped files by reason.
 
 **Changes**
-- Identical content is added once, whatever its name or folder.
 - A file with changed content is a new book; the old one stays.
 - A file removed from WebDAV leaves its book in the library.
-- **Remove** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library. **Remove folder and its books…** asks for the folder's name (the last part of its path, or the account's label for the account's root) and cannot be undone. It takes the books out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations. A book that a folder still listed also holds stays. A book whose Library record on the tablet was not published by libreboox is left on the tablet, and libreboox keeps its copy. Nothing is deleted on the WebDAV server; in a write-back folder the files keep the annotations already written into them. Adding the folder again brings the books back as new books, without the tablet's old handwriting (annotations already written into a file are part of that file).
+- **Remove…** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library. **Remove folder and its books…** asks for the folder's name (the last part of its path, or the account's label for the account's root) and cannot be undone. It takes the books out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations. A book that a folder still listed also holds stays. Nothing is deleted on the WebDAV server. Adding the folder again brings the books back as new books, without the tablet's old handwriting.
 - Otherwise libreboox keeps its own copy of every book, even after the book is deleted on the tablet. The server needs disk space for the whole library.
 - A file still being uploaded is skipped and tried again at the next check.
 - libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
-- libreboox cannot see books already stored on the tablet. The same book copied there by hand may appear twice.
+- libreboox cannot see books stored only on the tablet. The same book copied there by hand may appear twice.
 
-The status under the form lists each book in a write-back folder with its state, the 20 newest books and the skipped files by reason. A write-back book reads one of:
-- "Written back <time>" (UTC).
-- "Writing…" while the file is being sent.
-- "Changed on the WebDAV server, not written back." (see above).
-- "Written; the next library check confirms it.": the file was sent but its new state was not read back; the next check settles it, and nothing more is sent to it until then.
-- "Could not write: <reason>", for example "This server gives no usable ETag; libreboox cannot write safely." or "The stored book could not be read.". When the server refuses the write ("The WebDAV server refused (no write permission).") it is tried again only after the handwriting changes. Any other failed upload is tried again after 1, 5 and 15 minutes, then every hour, and at once (after the quiet time) when the handwriting changes; the line then ends with "Next try <time>." (UTC). After **Replace password** on the account, or **Check now**, both kinds are tried again within a minute.
-
-While **Removing books…** shows, the removal is running. If it cannot finish, the status says "Waiting to remove books: <reason>." and libreboox tries again every minute. The reason is "Sync Gateway is not answering", or "a step on this server failed, see the log" for any other failing step.
+While **Removing books…** shows, a folder's removal is running. If it cannot finish, the line says "Waiting to remove books: <reason>." and libreboox tries again every minute. The reason is "Sync Gateway is not answering", or "a step on this server failed, see the log" for any other failing step.
 
 ## Logs and privacy
 

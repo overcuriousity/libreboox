@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_hidden SET name_fold = ? WHERE sha256 = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a711796a8c5e37e9db08dcb9c81c639c844180a18a981abab6f1c6b5b2fe38cf"
+}

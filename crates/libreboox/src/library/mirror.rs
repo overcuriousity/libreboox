@@ -1,7 +1,7 @@
 //! The library mirror (phase 3c): copies the EPUB and PDF files of the owner's WebDAV directories
-//! into the tablet's cloud library. The pass sends PROPFIND and GET, nothing else; only write-back
-//! ([`super::writeback`], run by [`run`] every minute under the same lock) sends PUT. The same
-//! minute tick first runs pending folder removals ([`super::removal`]).
+//! into the tablet's cloud library. It sends PROPFIND and GET, nothing else: WebDAV is read only.
+//! A minute tick, under the same lock, runs pending removals ([`super::removal`]) and reads the
+//! books the tablet uploaded ([`super::tablet_books`]).
 //!
 //! A pass first resumes books whose publishing stopped half-way, then reads each directory: a new
 //! or changed file is downloaded into `blobs/tmp/` while its SHA-256 is computed; new bytes become a
@@ -30,12 +30,11 @@ use super::book::{
     MARKER, commit_doc, ext_of, fingerprint, looks_valid, message_doc, metadata_doc, native_key, new_book_id,
 };
 use super::removal::{self, RemovalReport};
-use super::writeback::{self, CHANGED, CONFLICT, TickReport, WRITEBACK_TICK_SECS, WRITTEN};
 use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
 use crate::settings::{Integrations, LibraryDir};
-use crate::store::library::{BookRow, FileRow, WriteRow};
+use crate::store::library::{BookRow, FileRow, SOURCE_UPLOAD, SOURCE_WEBDAV};
 use crate::webdav::{RemoteFile, Webdav, WebdavError, secret_id};
 
 /// A larger file is skipped (`too_large`).
@@ -46,6 +45,8 @@ pub const MAX_DEPTH: usize = 10;
 pub const MAX_FILES: usize = 10_000;
 /// At most this many folders are listed per directory and pass (with "Include subfolders").
 pub const MAX_FOLDERS: usize = 10_000;
+/// The minute tick that runs pending folder removals.
+pub const TICK_SECS: u64 = 60;
 /// A directory's status after a limit was hit; not an error.
 pub const LIMIT_NOTE: &str = "Stopped at the limit.";
 
@@ -74,7 +75,7 @@ struct Inner {
     /// The interval changed: [`run`] recomputes its deadline, without a pass.
     reschedule: Notify,
     pass: Mutex<()>,
-    /// A library pass (not a write-back tick) holds `pass`.
+    /// A library pass (not a removal tick) holds `pass`.
     in_pass: AtomicBool,
     /// Why the last minute tick could not finish a folder removal.
     removal_wait: std::sync::Mutex<Option<String>>,
@@ -112,12 +113,12 @@ impl Mirror {
         self.0.reschedule.notify_one();
     }
 
-    /// Whether a pass (or a write-back tick) is running.
+    /// Whether a pass (or a removal tick) is running.
     pub fn running(&self) -> bool {
         self.0.pass.try_lock().is_err()
     }
 
-    /// Whether a library pass is running. Unlike [`Mirror::running`], a write-back or removal tick
+    /// Whether a library pass is running. Unlike [`Mirror::running`], a removal tick
     /// does not count.
     pub fn pass_running(&self) -> bool {
         self.0.in_pass.load(Ordering::SeqCst)
@@ -153,7 +154,7 @@ impl Mirror {
         }
     }
 
-    /// The one lock passes and write-back ticks run under.
+    /// The one lock passes and removal ticks run under.
     pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.pass.lock().await
     }
@@ -171,9 +172,9 @@ pub struct PassReport {
 }
 
 /// Runs a pass, then waits `poll_minutes` (read again each round) or until [`Mirror::check_now`].
-/// While it waits, the write-back tick runs every [`WRITEBACK_TICK_SECS`].
+/// While it waits, the minute tick runs every [`TICK_SECS`].
 pub async fn run(st: AppState) {
-    let mut ticks = tokio::time::interval(Duration::from_secs(WRITEBACK_TICK_SECS));
+    let mut ticks = tokio::time::interval(Duration::from_secs(TICK_SECS));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let r = pass(&st).await;
@@ -196,8 +197,8 @@ pub async fn run(st: AppState) {
     }
 }
 
-/// The work of one [`WRITEBACK_TICK_SECS`] tick, under the mirror's lock: pending folder
-/// removals first ([`removal::run_removals`]), then write-back.
+/// The work of one [`TICK_SECS`] tick, under the mirror's lock: pending removals
+/// ([`removal::run_removals`]), then the books the tablet uploaded ([`super::tablet_books::sync`]).
 async fn on_tick(st: &AppState) {
     let _one = st.library.lock().await;
     let removals = removal::run_removals(st).await;
@@ -216,14 +217,15 @@ async fn on_tick(st: &AppState) {
         Ok(_) => {}
         Err(e) => tracing::warn!("Library: the pending folder removals could not be read: {e}"),
     }
-    let r = writeback::tick_locked(st).await;
-    if r != TickReport::default() {
-        tracing::info!(
-            "Write-back: {} file(s) written, {} changed on the server, {} problem(s)",
-            r.written,
-            r.conflicts,
-            r.errors
-        );
+    match super::tablet_books::sync(st).await {
+        Ok(()) => {
+            st.library.gateway_failed(false);
+        }
+        Err(e) => {
+            if st.library.gateway_failed(true) {
+                tracing::warn!("Library: the books the tablet uploaded could not be read: {e}");
+            }
+        }
     }
 }
 
@@ -504,9 +506,6 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     };
     let size = i64::try_from(f.size).map_err(|_| Fail::Other("The file is too large.".into()))?;
     let modified = f.modified.and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok());
-    // A write-back copy that changed: libreboox's own bytes (a write whose result was not stored,
-    // or one whose PUT answer and listing disagree) or someone else's, decided after the download.
-    let mut ours = None;
     let old = st.store.library_file(account, &f.path).await?;
     if let Some(old) = &old {
         let same = match &f.etag {
@@ -515,15 +514,6 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         };
         if old.size == size && same {
             return Ok(Outcome::Unchanged);
-        }
-        if let Some(w) = st.store.library_write(account, &f.path).await?
-            && w.state != CONFLICT
-        {
-            if w.pending_sha256.is_some() || w.written_sha256.is_some() {
-                ours = Some(w);
-            } else if w.written_at.is_some() {
-                conflict(st, w, &f.name).await?;
-            }
         }
     }
     let row = |sha256: Option<String>, note: Option<&str>| FileRow {
@@ -551,44 +541,72 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
             return Ok(Outcome::Skipped);
         }
     };
-    let book_size = i64::try_from(len).map_err(|_| Fail::Other("The file is too large.".into()))?;
-    if let (Some(w), Some(old)) = (ours, &old) {
-        let pending = w.pending_sha256.as_deref() == Some(sha.as_str());
-        if pending || w.written_sha256.as_deref() == Some(sha.as_str()) {
-            // libreboox's own write: the row takes the new state and keeps the original's hash.
-            st.store.upsert_library_file(&row(old.sha256.clone(), old.note.as_deref())).await?;
-            let w = if pending {
-                let at = w.written_at.unwrap_or_else(|| now_ms(st));
-                Some(WriteRow { written_at: Some(at), written_sha256: Some(sha.clone()), ..w })
-            } else if w.pending_sha256.is_some() {
-                // The last write that landed; the attempt after it did not.
-                Some(WriteRow { written_sig: None, ..w })
-            } else if w.state == WRITTEN {
-                Some(w)
-            } else {
-                // The last write that landed, but a later drawing or upload failed (its signature
-                // was never written): the copy keeps that failure.
-                None
-            };
-            if let Some(w) = w {
-                let w = WriteRow {
-                    state: WRITTEN.into(),
-                    error: None,
-                    pending_sha256: None,
-                    attempts: 0,
-                    retry_at: None,
-                    ..w
-                };
-                st.store.upsert_library_write(&w).await?;
-            }
-            tracing::info!("Write-back: {:?} holds libreboox's last write", f.name);
-            return Ok(Outcome::Unchanged);
-        }
-        conflict(st, w, &f.name).await?;
-    }
-    if st.store.book_by_sha(&sha).await?.is_some() {
-        st.store.upsert_library_file(&row(Some(sha), None)).await?;
+    if st.store.is_hidden(&sha).await? {
+        // Hidden by the owner: those bytes are never published again, from any folder.
+        st.store.upsert_library_file(&row(Some(sha), Some("hidden"))).await?;
         return Ok(Outcome::Skipped);
+    }
+    let source = BookSource::Webdav { account: account.to_owned(), path: f.path.clone() };
+    match store_new_book(st, tmp.take(), &f.name, ext, &sha, len, source).await? {
+        NewBook::Added(book) => {
+            st.store.upsert_library_file(&row(Some(sha), None)).await?;
+            tracing::info!("Library: added {:?}", f.name);
+            Ok(Outcome::New(book))
+        }
+        NewBook::Duplicate { .. } => {
+            st.store.upsert_library_file(&row(Some(sha), None)).await?;
+            Ok(Outcome::Skipped)
+        }
+        NewBook::Invalid => {
+            st.store.upsert_library_file(&row(None, Some("invalid"))).await?;
+            Ok(Outcome::Skipped)
+        }
+        NewBook::FingerprintTaken { .. } => {
+            st.store.upsert_library_file(&row(None, Some("fingerprint_taken"))).await?;
+            Ok(Outcome::Skipped)
+        }
+    }
+}
+
+/// Where a new book comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BookSource {
+    /// A file in a WebDAV folder.
+    Webdav { account: String, path: String },
+    /// Uploaded in the web app.
+    Upload,
+}
+
+/// What became of a file offered as a new book.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewBook {
+    /// Stored in the blob store and journalled (`stored`); not published yet.
+    Added(Box<BookRow>),
+    /// The same bytes are a book already.
+    Duplicate { existing_name: String },
+    /// Not a valid EPUB or PDF.
+    Invalid,
+    /// Another book has the same fingerprint (the tablet's identity for a book).
+    FingerprintTaken { existing_name: String },
+}
+
+/// Checks the downloaded or uploaded file `tmp` (in `blobs/tmp/`, SHA-256 `sha`, `len` bytes) and,
+/// when it is a new valid book, stores it at its native OSS key and journals it as `stored`. `tmp`
+/// is gone afterwards in every case.
+pub(crate) async fn store_new_book(
+    st: &AppState,
+    tmp: PathBuf,
+    name: &str,
+    ext: &'static str,
+    sha: &str,
+    len: u64,
+    source: BookSource,
+) -> Result<NewBook, Error> {
+    let tmp = Tmp(Some(tmp));
+    let io = |e: std::io::Error| Error::from(oc_kit::OcError::internal(format!("a book file: {e}")));
+    let book_size = i64::try_from(len).map_err(|_| oc_kit::OcError::internal("the file is too large"))?;
+    if let Some(b) = st.store.book_by_sha(sha).await? {
+        return Ok(NewBook::Duplicate { existing_name: b.name });
     }
     let path = tmp.path().to_owned();
     let checked =
@@ -598,47 +616,55 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
             },
         )
         .await
-        .map_err(|_| Fail::Other("The file check stopped.".into()))??;
+        .map_err(|_| oc_kit::OcError::internal("the file check stopped"))?
+        .map_err(io)?;
     let Some(fp) = checked else {
-        st.store.upsert_library_file(&row(None, Some("invalid"))).await?;
-        return Ok(Outcome::Skipped);
+        return Ok(NewBook::Invalid);
     };
-    if st.store.book_by_fingerprint(&fp).await?.is_some() {
-        st.store.upsert_library_file(&row(None, Some("fingerprint_taken"))).await?;
-        return Ok(Outcome::Skipped);
+    if let Some(b) = st.store.book_by_fingerprint(&fp).await? {
+        return Ok(NewBook::FingerprintTaken { existing_name: b.name });
     }
-
     let book_id = new_book_id();
     let key = native_key(st.store.uid(), &book_id, ext);
     oss::store_own_file(st, &key, &tmp.take(), content_type(ext)).await?;
     let now = now_ms(st);
+    let (account, path, from) = match source {
+        BookSource::Webdav { account, path } => (account, path, SOURCE_WEBDAV),
+        BookSource::Upload => (String::new(), String::new(), SOURCE_UPLOAD),
+    };
     let book = BookRow {
         book_id: book_id.clone(),
-        sha256: sha.clone(),
+        sha256: sha.to_owned(),
         fingerprint: fp,
         size: book_size,
         ext: ext.to_owned(),
-        name: f.name.clone(),
-        account: account.to_owned(),
-        path: f.path.clone(),
+        name: name.to_owned(),
+        account,
+        path,
         state: "stored".into(),
         error: None,
         published_at: None,
         created_at: now,
         updated_at: now,
     };
-    st.store.insert_book(&book).await?;
-    st.store.upsert_library_file(&row(Some(sha), None)).await?;
-    tracing::info!("Library: added {:?}", f.name);
-    Ok(Outcome::New(Box::new(book)))
+    if let Err(e) = st.store.insert_book_from(&book, from).await {
+        // Not journalled: the stored object would be no book's.
+        let _ = oss::delete_own_prefix(st, &format!("{}/reader/{book_id}/", st.store.uid())).await;
+        return Err(e);
+    }
+    Ok(NewBook::Added(Box::new(book)))
 }
 
-/// A file libreboox wrote back (or was writing) was changed by someone else: never written again.
-async fn conflict(st: &AppState, w: WriteRow, name: &str) -> Result<(), Error> {
-    let w = WriteRow { state: CONFLICT.into(), error: Some(CHANGED.into()), pending_sha256: None, ..w };
-    st.store.upsert_library_write(&w).await?;
-    tracing::warn!("Write-back: {name:?} changed on the WebDAV server; it is not written again");
-    Ok(())
+/// Publishes one stored book (metadata, commit, MESSAGE) through Sync Gateway; the caller holds
+/// the mirror's lock. A book whose record id is in use becomes `blocked`.
+pub(crate) async fn publish_one(st: &AppState, b: &BookRow) -> Result<(), Error> {
+    match Publisher::new(st).publish(b).await? {
+        Published::Done => Ok(()),
+        Published::Blocked => {
+            tracing::warn!("Library: {:?} was not published: its record id is in use", b.name);
+            Ok(())
+        }
+    }
 }
 
 /// What [`download`] got.

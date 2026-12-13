@@ -3,7 +3,7 @@
 //! The library journal: books, remote files and directory status.
 
 use libreboox::store::Store;
-use libreboox::store::library::{BookRow, FileRow, InkState, NoteMap, WriteRow};
+use libreboox::store::library::{BookRow, FileRow};
 
 fn book(n: u8, state: &str) -> BookRow {
     BookRow {
@@ -100,13 +100,24 @@ fn file(account: &str, path: &str, sha: Option<&str>) -> FileRow {
 }
 
 #[tokio::test]
-async fn library_write_roundtrip() {
+async fn checkpoint_roundtrip() {
+    let d = tempfile::tempdir().unwrap();
+    let store = Store::open(d.path()).await.unwrap();
+    assert_eq!(store.checkpoint("reader").await.unwrap(), None);
+    store.set_checkpoint("reader", "12").await.unwrap();
+    store.set_checkpoint("reader", "34").await.unwrap();
+    store.set_checkpoint("other", "1").await.unwrap();
+    assert_eq!(store.checkpoint("reader").await.unwrap().as_deref(), Some("34"));
+    assert_eq!(store.checkpoint("other").await.unwrap().as_deref(), Some("1"));
+}
+
+#[tokio::test]
+async fn copies_of_lists_every_file_with_the_books_bytes() {
     let d = tempfile::tempdir().unwrap();
     let store = Store::open(d.path()).await.unwrap();
     let b = book(1, "published");
     store.insert_book(&b).await.unwrap();
     store.insert_book(&book(2, "published")).await.unwrap();
-
     // Every file with the book's bytes is a copy, in any folder; others are not.
     for f in [
         file("acc", "z/b1.pdf", Some(&b.sha256)),
@@ -117,61 +128,9 @@ async fn library_write_roundtrip() {
     ] {
         store.upsert_library_file(&f).await.unwrap();
     }
-    let copies = store.writable_copies(&b.book_id).await.unwrap();
+    let copies = store.copies_of(&b.book_id).await.unwrap();
     let paths: Vec<_> = copies.iter().map(|f| (f.account.as_str(), f.path.as_str())).collect();
     assert_eq!(paths, [("acc", "b1.pdf"), ("acc", "z/b1.pdf"), ("other", "copy.pdf")]);
     assert_eq!(copies[0], file("acc", "b1.pdf", Some(&b.sha256)));
-    assert!(store.writable_copies("nope").await.unwrap().is_empty());
-
-    // Ink signatures start empty; seen and written are kept apart.
-    assert_eq!(store.ink_state(&b.book_id).await.unwrap(), Some(InkState::default()));
-    assert_eq!(store.ink_state("nope").await.unwrap(), None);
-    store.set_ink_seen(&b.book_id, "s1", 1000).await.unwrap();
-    store.set_ink_written(&b.book_id, "s0").await.unwrap();
-    let ink = store.ink_state(&b.book_id).await.unwrap().unwrap();
-    assert_eq!(ink, InkState { sig: Some("s0".into()), seen_sig: Some("s1".into()), seen_at: Some(1000) });
-    let other = store.ink_state(&book(2, "").book_id).await.unwrap().unwrap();
-    assert_eq!(other, InkState::default(), "only that book changed");
-
-    // One write row per copy, replaced in place.
-    assert!(store.library_write("acc", "b1.pdf").await.unwrap().is_none());
-    let mut w = WriteRow {
-        account: "acc".into(),
-        path: "b1.pdf".into(),
-        book_id: b.book_id.clone(),
-        state: "written".into(),
-        error: None,
-        written_sig: Some("s1".into()),
-        written_at: Some(2000),
-        pending_sha256: Some("abc".into()),
-        written_sha256: Some("def".into()),
-        attempts: 3,
-        retry_at: Some(9000),
-    };
-    store.upsert_library_write(&w).await.unwrap();
-    assert_eq!(store.library_write("acc", "b1.pdf").await.unwrap().unwrap(), w);
-    w.state = "conflict".into();
-    w.error = Some("Changed on the WebDAV server, not written back.".into());
-    store.upsert_library_write(&w).await.unwrap();
-    assert_eq!(store.library_write("acc", "b1.pdf").await.unwrap().unwrap(), w);
-    assert!(store.library_write("acc", "z/b1.pdf").await.unwrap().is_none());
-}
-
-#[tokio::test]
-async fn note_map_and_checkpoint_roundtrip() {
-    let d = tempfile::tempdir().unwrap();
-    let store = Store::open(d.path()).await.unwrap();
-    assert_eq!(store.note_map("b1").await.unwrap(), None);
-    store.upsert_note_map("b1", r#"{"a":1}"#, 10).await.unwrap();
-    store.upsert_note_map("b2", "{}", 5).await.unwrap();
-    store.upsert_note_map("b1", r#"{"a":2}"#, 20).await.unwrap();
-    assert_eq!(store.note_map("b1").await.unwrap(), Some(NoteMap { map_json: r#"{"a":2}"#.into(), updated_at: 20 }));
-    assert_eq!(store.note_map("b2").await.unwrap(), Some(NoteMap { map_json: "{}".into(), updated_at: 5 }));
-
-    assert_eq!(store.checkpoint("reader").await.unwrap(), None);
-    store.set_checkpoint("reader", "12").await.unwrap();
-    store.set_checkpoint("reader", "34").await.unwrap();
-    store.set_checkpoint("other", "1").await.unwrap();
-    assert_eq!(store.checkpoint("reader").await.unwrap().as_deref(), Some("34"));
-    assert_eq!(store.checkpoint("other").await.unwrap().as_deref(), Some("1"));
+    assert!(store.copies_of("nope").await.unwrap().is_empty());
 }

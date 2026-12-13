@@ -12,7 +12,6 @@ use sqlx::SqlitePool;
 use crate::error::Error;
 
 pub mod library;
-mod note_records;
 
 /// A fresh secret: 32 random bytes as base64url without padding (43 characters).
 pub fn token() -> String {
@@ -68,13 +67,15 @@ impl Store {
             .ok()
             .and_then(|k| k.try_into().ok())
             .ok_or_else(|| Error::Config("The stored device key is not 64 bytes of hex.".into()))?;
-        Ok(Self {
+        let store = Self {
             pool,
             uid: uid.into(),
             device_key: Arc::new(key),
             data_dir: Arc::new(data_dir.to_path_buf()),
             clock: system_clock(),
-        })
+        };
+        store.refold_names().await?;
+        Ok(store)
     }
 
     /// Inserts the identity row if absent (a concurrent first start cannot create two), gives it a

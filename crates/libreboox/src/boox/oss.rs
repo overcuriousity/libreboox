@@ -777,6 +777,22 @@ pub async fn delete_own_prefix(st: &AppState, prefix: &str) -> Result<usize, Err
     }
 }
 
+/// The stored object `key` opened for reading, with its size and content type.
+pub async fn open_own(st: &AppState, key: &str) -> Result<Option<(tokio::fs::File, u64, String)>, Error> {
+    let blobs = root(&st.cfg.data_dir);
+    let _commit = COMMIT.lock().await;
+    let Some(meta) = st.store.blob_meta(key).await? else {
+        return Ok(None);
+    };
+    let file = tokio::fs::File::open(blobs.join(&meta.file)).await.map_err(OcError::internal)?;
+    Ok(Some((file, u64::try_from(meta.size).unwrap_or(0), meta.content_type)))
+}
+
+/// The size of the object stored at `key`, if one is.
+pub async fn stored_size(st: &AppState, key: &str) -> Result<Option<i64>, Error> {
+    Ok(st.store.blob_meta(key).await?.map(|m| m.size))
+}
+
 /// Copies the stored object `key` into a fresh file in `blobs/tmp/` (see [`tmp_path`]) and returns
 /// it with the copy's SHA-256 (hex). `Ok(None)` for an object that is not stored. The file is opened
 /// under the commit lock and copied after it, so a concurrent replace cannot mix two versions.

@@ -1,7 +1,7 @@
 //! The library mirror's journal: books published from WebDAV directories, what each remote file
-//! was when last seen, and each directory's last check; for write-back, each book's ink signatures,
-//! each copy written back, the tablet's page-name maps and the Gateway feeds' checkpoints; folders
-//! removed together with their books. Times are Unix milliseconds.
+//! was when last seen, and each directory's last check; the Gateway feeds' checkpoints; folders
+//! removed together with their books; single books to remove or hide, and the hidden hashes. Times
+//! are Unix milliseconds.
 
 use oc_kit::OcError;
 
@@ -47,54 +47,60 @@ pub struct DirStatus {
     pub error: Option<String>,
 }
 
-/// A book's ink signatures (write-back).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InkState {
-    /// Last written; `None`: never.
-    pub sig: Option<String>,
-    /// Last observed.
-    pub seen_sig: Option<String>,
-    /// When `seen_sig` was first observed.
-    pub seen_at: Option<i64>,
-}
+/// [`Store::insert_book_from`]: a book from a WebDAV folder.
+pub const SOURCE_WEBDAV: &str = "webdav";
+/// [`Store::insert_book_from`]: a book uploaded in the web app.
+pub const SOURCE_UPLOAD: &str = "upload";
 
-/// A copy written back. `state`: writing (a PUT under way), written, conflict or error. `written_sig`/`written_at`: the
-/// signature last written and when; on an error row (drawing failed, the stored original unreadable,
-/// the server refused the write, an upload that failed), `written_sig` is the signature that failed,
-/// so the same ink is not drawn again, or only after `retry_at` (see `library::writeback`).
+/// One book of the catalog: a journalled book (source `webdav` or `upload`) or a book a tablet put
+/// into the cloud library (source `tablet`, `state` "published").
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteRow {
+pub struct CatalogBook {
+    pub book_id: String,
+    pub name: String,
+    pub size: i64,
+    pub source: String,
+    pub state: String,
+    /// A Remove or Hide waits for its Undo window.
+    pub removing: bool,
+    /// Where a WebDAV book was found first (empty otherwise).
     pub account: String,
     pub path: String,
-    pub book_id: String,
-    pub state: String,
-    pub error: Option<String>,
-    pub written_sig: Option<String>,
-    pub written_at: Option<i64>,
-    /// SHA-256 of the bytes of a PUT that is under way or whose result was not stored yet.
-    pub pending_sha256: Option<String>,
-    /// SHA-256 of the last write known to have landed.
-    pub written_sha256: Option<String>,
-    /// Failed uploads in a row of `written_sig` (an error row); 0 otherwise.
-    pub attempts: i64,
-    /// Unix ms before which `written_sig` is not uploaded again (after a failed upload).
-    pub retry_at: Option<i64>,
+    pub created_at: i64,
 }
 
-/// What the last write-back of a book left out: strokes on side notes, other marks (typed text,
-/// shapes, erasers) and strokes that matched no page of the PDF.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InkNote {
-    pub side_notes: i64,
-    pub other: i64,
-    pub unplaced: i64,
-}
+/// [`CatalogBook::source`] of a book a tablet uploaded.
+pub const SOURCE_TABLET: &str = "tablet";
 
-/// A book's page-name map as the tablet last stored it (`updated_at` is the tablet's).
+/// A book a tablet put into the cloud library (`tablet_book`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NoteMap {
-    pub map_json: String,
+pub struct TabletBook {
+    pub doc_id: String,
+    pub book_id: String,
+    pub name: String,
+    pub size: i64,
+    pub ext: String,
+    pub oss_key: String,
+    pub created_at: i64,
     pub updated_at: i64,
+    /// False while the record's file is not in libreboox's store yet: kept, not listed.
+    pub stored: bool,
+}
+
+/// A content hash the mirror does not publish (Hide), with the name it had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenRow {
+    pub sha256: String,
+    pub name: String,
+    pub hidden_at: i64,
+}
+
+/// A Remove or Hide of one book whose Undo window has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookRemoval {
+    pub book_id: String,
+    pub requested_at: i64,
+    pub hide: bool,
 }
 
 /// A folder removed together with its books, until they are all removed (`library::removal`).
@@ -167,12 +173,19 @@ impl Store {
         .map_err(|e| OcError::from(e).into())
     }
 
-    /// Fails when the book id or the SHA-256 is taken already.
+    /// A book from a WebDAV folder. Fails when the book id or the SHA-256 is taken already.
     pub async fn insert_book(&self, b: &BookRow) -> Result<(), Error> {
+        self.insert_book_from(b, SOURCE_WEBDAV).await
+    }
+
+    /// A book with its source ([`SOURCE_WEBDAV`] or [`SOURCE_UPLOAD`]). Fails when the book id or
+    /// the SHA-256 is taken already.
+    pub async fn insert_book_from(&self, b: &BookRow, source: &str) -> Result<(), Error> {
+        let fold = fold(&b.name);
         sqlx::query!(
             "INSERT INTO library_book (book_id, sha256, fingerprint, size, ext, name, account, path, state,
-               error, published_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               error, published_at, created_at, updated_at, source, name_fold)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             b.book_id,
             b.sha256,
             b.fingerprint,
@@ -185,12 +198,26 @@ impl Store {
             b.error,
             b.published_at,
             b.created_at,
-            b.updated_at
+            b.updated_at,
+            source,
+            fold
         )
         .execute(self.pool())
         .await
         .map_err(OcError::from)?;
         Ok(())
+    }
+
+    pub async fn book_by_id(&self, book_id: &str) -> Result<Option<BookRow>, Error> {
+        sqlx::query_as!(
+            BookRow,
+            r#"SELECT book_id AS "book_id!", sha256 AS "sha256!", fingerprint, size, ext, name, account, path, state,
+                      error, published_at, created_at, updated_at FROM library_book WHERE book_id = ?"#,
+            book_id
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
     }
 
     /// Sets the state and error; `published_at` is written only when given and never changed once set.
@@ -298,8 +325,8 @@ impl Store {
         .map_err(|e| OcError::from(e).into())
     }
 
-    /// The remote files holding this book's bytes (any folder; the caller filters by mode).
-    pub async fn writable_copies(&self, book_id: &str) -> Result<Vec<FileRow>, Error> {
+    /// The remote files holding this book's bytes (any folder).
+    pub async fn copies_of(&self, book_id: &str) -> Result<Vec<FileRow>, Error> {
         sqlx::query_as!(
             FileRow,
             r#"SELECT f.account AS "account!", f.path AS "path!", f.size, f.etag, f.modified, f.sha256, f.note,
@@ -311,190 +338,6 @@ impl Store {
         .fetch_all(self.pool())
         .await
         .map_err(|e| OcError::from(e).into())
-    }
-
-    /// Every remote file holding a PDF book's bytes, with that book's id; book by book (oldest
-    /// first), each book's files by account and path. The caller filters by folder mode.
-    pub async fn pdf_copies(&self) -> Result<Vec<(String, FileRow)>, Error> {
-        let rows = sqlx::query!(
-            r#"SELECT b.book_id AS "book_id!", f.account AS "account!", f.path AS "path!", f.size, f.etag, f.modified,
-                      f.sha256, f.note, f.seen_at
-               FROM library_file f JOIN library_book b ON b.sha256 = f.sha256
-               WHERE b.ext = 'pdf' ORDER BY b.created_at, b.book_id, f.account, f.path"#
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| {
-                let file = FileRow {
-                    account: r.account,
-                    path: r.path,
-                    size: r.size,
-                    etag: r.etag,
-                    modified: r.modified,
-                    sha256: r.sha256,
-                    note: r.note,
-                    seen_at: r.seen_at,
-                };
-                (r.book_id, file)
-            })
-            .collect())
-    }
-
-    /// `None` when there is no such book.
-    pub async fn ink_state(&self, book_id: &str) -> Result<Option<InkState>, Error> {
-        sqlx::query_as!(
-            InkState,
-            "SELECT ink_sig AS sig, ink_seen_sig AS seen_sig, ink_seen_at AS seen_at FROM library_book WHERE book_id = ?",
-            book_id
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|e| OcError::from(e).into())
-    }
-
-    /// Records `sig` as observed first at `at`.
-    pub async fn set_ink_seen(&self, book_id: &str, sig: &str, at: i64) -> Result<(), Error> {
-        sqlx::query!("UPDATE library_book SET ink_seen_sig = ?, ink_seen_at = ? WHERE book_id = ?", sig, at, book_id)
-            .execute(self.pool())
-            .await
-            .map_err(OcError::from)?;
-        Ok(())
-    }
-
-    /// Records `sig` as written.
-    pub async fn set_ink_written(&self, book_id: &str, sig: &str) -> Result<(), Error> {
-        sqlx::query!("UPDATE library_book SET ink_sig = ? WHERE book_id = ?", sig, book_id)
-            .execute(self.pool())
-            .await
-            .map_err(OcError::from)?;
-        Ok(())
-    }
-
-    /// Every copy written back (or tried), for the status.
-    pub async fn library_writes(&self) -> Result<Vec<WriteRow>, Error> {
-        sqlx::query_as!(
-            WriteRow,
-            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at,
-                      pending_sha256, written_sha256, attempts, retry_at
-               FROM library_write ORDER BY account, path"#
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(|e| OcError::from(e).into())
-    }
-
-    /// Records what the last write-back of the book left out.
-    pub async fn set_ink_note(&self, book_id: &str, n: &InkNote) -> Result<(), Error> {
-        sqlx::query!(
-            "INSERT INTO library_ink_note (book_id, side_notes, other, unplaced) VALUES (?, ?, ?, ?)
-             ON CONFLICT(book_id) DO UPDATE SET side_notes = excluded.side_notes, other = excluded.other,
-               unplaced = excluded.unplaced",
-            book_id,
-            n.side_notes,
-            n.other,
-            n.unplaced
-        )
-        .execute(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(())
-    }
-
-    /// The left-out counts of every book that has any.
-    pub async fn ink_notes(&self) -> Result<Vec<(String, InkNote)>, Error> {
-        let rows = sqlx::query!(r#"SELECT book_id AS "book_id!", side_notes, other, unplaced FROM library_ink_note"#)
-            .fetch_all(self.pool())
-            .await
-            .map_err(OcError::from)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| (r.book_id, InkNote { side_notes: r.side_notes, other: r.other, unplaced: r.unplaced }))
-            .collect())
-    }
-
-    pub async fn library_write(&self, account: &str, path: &str) -> Result<Option<WriteRow>, Error> {
-        sqlx::query_as!(
-            WriteRow,
-            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at,
-                      pending_sha256, written_sha256, attempts, retry_at
-               FROM library_write WHERE account = ? AND path = ?"#,
-            account,
-            path
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|e| OcError::from(e).into())
-    }
-
-    pub async fn upsert_library_write(&self, w: &WriteRow) -> Result<(), Error> {
-        sqlx::query!(
-            "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at, pending_sha256,
-               written_sha256, attempts, retry_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(account, path) DO UPDATE SET book_id = excluded.book_id, state = excluded.state,
-               error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at,
-               pending_sha256 = excluded.pending_sha256, written_sha256 = excluded.written_sha256,
-               attempts = excluded.attempts, retry_at = excluded.retry_at",
-            w.account,
-            w.path,
-            w.book_id,
-            w.state,
-            w.error,
-            w.written_sig,
-            w.written_at,
-            w.pending_sha256,
-            w.written_sha256,
-            w.attempts,
-            w.retry_at
-        )
-        .execute(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(())
-    }
-
-    /// Copies of `account` (every account when `None`) that wait after a failed upload or a refused
-    /// write are tried again at the next write-back tick: the owner changed the account or asked
-    /// for a check. Their error stays shown until then.
-    pub async fn retry_writes_now(&self, account: Option<&str>) -> Result<(), Error> {
-        let forbidden = crate::library::writeback::FORBIDDEN;
-        sqlx::query!(
-            "UPDATE library_write SET attempts = 0, retry_at = NULL,
-               written_sig = CASE WHEN error = ? THEN NULL ELSE written_sig END
-             WHERE state = 'error' AND (retry_at IS NOT NULL OR error = ?) AND (? IS NULL OR account = ?)",
-            forbidden,
-            forbidden,
-            account,
-            account
-        )
-        .execute(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(())
-    }
-
-    pub async fn note_map(&self, book_id: &str) -> Result<Option<NoteMap>, Error> {
-        sqlx::query_as!(NoteMap, "SELECT map_json, updated_at FROM reader_note_map WHERE book_id = ?", book_id)
-            .fetch_optional(self.pool())
-            .await
-            .map_err(|e| OcError::from(e).into())
-    }
-
-    pub async fn upsert_note_map(&self, book_id: &str, map_json: &str, updated_at: i64) -> Result<(), Error> {
-        sqlx::query!(
-            "INSERT INTO reader_note_map (book_id, map_json, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(book_id) DO UPDATE SET map_json = excluded.map_json, updated_at = excluded.updated_at",
-            book_id,
-            map_json,
-            updated_at
-        )
-        .execute(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(())
     }
 
     /// The `since` value a Gateway changes feed was last read up to.
@@ -566,33 +409,20 @@ impl Store {
         .map_err(|e| OcError::from(e).into())
     }
 
-    /// Forgets one remote file: its `library_file` row and its write-back row.
+    /// Forgets one remote file: its `library_file` row.
     pub async fn forget_library_file(&self, account: &str, path: &str) -> Result<(), Error> {
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
-        sqlx::query!("DELETE FROM library_write WHERE account = ? AND path = ?", account, path)
-            .execute(&mut *tx)
-            .await
-            .map_err(OcError::from)?;
         sqlx::query!("DELETE FROM library_file WHERE account = ? AND path = ?", account, path)
-            .execute(&mut *tx)
+            .execute(self.pool())
             .await
             .map_err(OcError::from)?;
-        tx.commit().await.map_err(OcError::from)?;
         Ok(())
     }
 
-    /// Forgets a book: the rows of every file holding its bytes, its write-back and page-map rows,
-    /// then the book itself. The same bytes seen again later become a new book.
+    /// Forgets a book: the rows of every file holding its bytes, a waiting Remove or Hide, then the
+    /// book itself. The same bytes
+    /// seen again later become a new book.
     pub async fn forget_book(&self, book_id: &str) -> Result<(), Error> {
         let mut tx = self.pool().begin().await.map_err(OcError::from)?;
-        sqlx::query!(
-            "DELETE FROM library_write WHERE book_id = ?1 OR (account, path) IN (SELECT f.account, f.path
-               FROM library_file f JOIN library_book b ON b.sha256 = f.sha256 WHERE b.book_id = ?1)",
-            book_id
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(OcError::from)?;
         sqlx::query!(
             "DELETE FROM library_file WHERE sha256 = (SELECT sha256 FROM library_book WHERE book_id = ?)",
             book_id
@@ -600,11 +430,7 @@ impl Store {
         .execute(&mut *tx)
         .await
         .map_err(OcError::from)?;
-        sqlx::query!("DELETE FROM reader_note_map WHERE book_id = ?", book_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(OcError::from)?;
-        sqlx::query!("DELETE FROM library_ink_note WHERE book_id = ?", book_id)
+        sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ?", book_id)
             .execute(&mut *tx)
             .await
             .map_err(OcError::from)?;
@@ -615,4 +441,300 @@ impl Store {
         tx.commit().await.map_err(OcError::from)?;
         Ok(())
     }
+
+    /// Books (journalled and the tablet's stored ones) whose folded name ([`fold`]) matches
+    /// `pattern` (a `LIKE` pattern over folded text, `\` escapes), newest first.
+    pub async fn catalog(&self, pattern: &str, limit: i64, offset: i64) -> Result<Vec<CatalogBook>, Error> {
+        sqlx::query_as!(
+            CatalogBook,
+            r#"SELECT book_id AS "book_id!", name AS "name!", size AS "size!", source AS "source!", state AS "state!",
+                      removing AS "removing!: bool", account AS "account!", path AS "path!",
+                      created_at AS "created_at!"
+               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,
+                            b.account, b.path, b.created_at,
+                            b.name_fold
+                     FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id
+                     UNION ALL
+                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at, t.name_fold
+                     FROM tablet_book t WHERE t.stored = 1)
+               WHERE name_fold LIKE ?1 ESCAPE '\'
+               ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3"#,
+            pattern,
+            limit,
+            offset
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn catalog_count(&self, pattern: &str) -> Result<i64, Error> {
+        sqlx::query_scalar!(
+            r#"SELECT (SELECT COUNT(*) FROM library_book WHERE name_fold LIKE ?1 ESCAPE '\')
+                    + (SELECT COUNT(*) FROM tablet_book WHERE stored = 1 AND name_fold LIKE ?1 ESCAPE '\') AS "n!: i64""#,
+            pattern
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn upsert_tablet_book(&self, t: &TabletBook) -> Result<(), Error> {
+        let fold = fold(&t.name);
+        sqlx::query!(
+            "INSERT INTO tablet_book (doc_id, book_id, name, size, ext, oss_key, created_at, updated_at, name_fold,
+               stored)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(doc_id) DO UPDATE SET book_id = excluded.book_id, name = excluded.name, size = excluded.size,
+               ext = excluded.ext, oss_key = excluded.oss_key, created_at = excluded.created_at,
+               updated_at = excluded.updated_at, name_fold = excluded.name_fold, stored = excluded.stored",
+            t.doc_id,
+            t.book_id,
+            t.name,
+            t.size,
+            t.ext,
+            t.oss_key,
+            t.created_at,
+            t.updated_at,
+            fold,
+            t.stored
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// The tablet's records still waiting for their file: (document id, OSS key).
+    pub async fn unstored_tablet_books(&self) -> Result<Vec<(String, String)>, Error> {
+        let rows = sqlx::query!(r#"SELECT doc_id AS "doc_id!", oss_key FROM tablet_book WHERE stored = 0"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(rows.into_iter().map(|r| (r.doc_id, r.oss_key)).collect())
+    }
+
+    /// The file of a waiting record arrived: list it with the stored size.
+    pub async fn tablet_book_stored(&self, doc_id: &str, size: i64) -> Result<(), Error> {
+        sqlx::query!("UPDATE tablet_book SET stored = 1, size = ? WHERE doc_id = ?", size, doc_id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn forget_tablet_book(&self, doc_id: &str) -> Result<(), Error> {
+        sqlx::query!("DELETE FROM tablet_book WHERE doc_id = ?", doc_id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Asks for a book's Remove (or Hide); the minute tick runs it once `now + UNDO_MS` passed.
+    /// Asking again starts the window again.
+    pub async fn request_book_removal(&self, book_id: &str, hide: bool, now: i64) -> Result<(), Error> {
+        let until = now + i64::from(oc_kit::trash::UNDO_MS);
+        sqlx::query!(
+            "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until) VALUES (?, ?, ?, ?)
+             ON CONFLICT(book_id) DO UPDATE SET requested_at = excluded.requested_at, hide = excluded.hide,
+               undo_until = excluded.undo_until",
+            book_id,
+            now,
+            hide,
+            until
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Undo: false when nothing waits for that book within its Undo window (`now` is before
+    /// `undo_until`). Once the window ended the minute tick may be removing it already, so Undo is
+    /// refused then.
+    pub async fn cancel_book_removal(&self, book_id: &str, now: i64) -> Result<bool, Error> {
+        let n = sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ? AND undo_until > ?", book_id, now)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?
+            .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// Drops a pending Remove or Hide whatever its window (the tick is done with it).
+    pub async fn drop_book_removal(&self, book_id: &str) -> Result<bool, Error> {
+        let n = sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ?", book_id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?
+            .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// The Removes and Hides whose Undo window ended by `now`, oldest first.
+    pub async fn due_book_removals(&self, now: i64) -> Result<Vec<BookRemoval>, Error> {
+        sqlx::query_as!(
+            BookRemoval,
+            r#"SELECT book_id AS "book_id!", requested_at, hide AS "hide: bool" FROM library_book_removal
+               WHERE undo_until <= ? ORDER BY requested_at, book_id"#,
+            now
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn hide(&self, sha256: &str, name: &str, at: i64) -> Result<(), Error> {
+        let fold = fold(name);
+        sqlx::query!(
+            "INSERT INTO library_hidden (sha256, name, hidden_at, name_fold) VALUES (?, ?, ?, ?)
+             ON CONFLICT(sha256) DO UPDATE SET name = excluded.name, hidden_at = excluded.hidden_at,
+               name_fold = excluded.name_fold",
+            sha256,
+            name,
+            at,
+            fold
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn is_hidden(&self, sha256: &str) -> Result<bool, Error> {
+        let n = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_hidden WHERE sha256 = ?"#, sha256)
+            .fetch_one(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(n > 0)
+    }
+
+    /// Hidden hashes whose name contains `pattern` (`LIKE`, `\` escapes), most recently hidden first.
+    pub async fn hidden(&self, pattern: &str, limit: i64, offset: i64) -> Result<Vec<HiddenRow>, Error> {
+        sqlx::query_as!(
+            HiddenRow,
+            r#"SELECT sha256 AS "sha256!", name, hidden_at FROM library_hidden WHERE name_fold LIKE ?1 ESCAPE '\'
+               ORDER BY hidden_at DESC, sha256 LIMIT ?2 OFFSET ?3"#,
+            pattern,
+            limit,
+            offset
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn hidden_count(&self, pattern: &str) -> Result<i64, Error> {
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!: i64" FROM library_hidden WHERE name_fold LIKE ? ESCAPE '\'"#,
+            pattern
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Shows a hidden hash again: its row goes, and so do the rows of files holding it, so the next
+    /// pass downloads them and publishes a new book. False when it was not hidden.
+    pub async fn unhide(&self, sha256: &str) -> Result<bool, Error> {
+        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let n = sqlx::query!("DELETE FROM library_hidden WHERE sha256 = ?", sha256)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?
+            .rows_affected();
+        sqlx::query!("DELETE FROM library_file WHERE sha256 = ?", sha256)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        tx.commit().await.map_err(OcError::from)?;
+        Ok(n > 0)
+    }
+
+    pub async fn tablet_book(&self, book_id: &str) -> Result<Option<TabletBook>, Error> {
+        sqlx::query_as!(
+            TabletBook,
+            r#"SELECT doc_id AS "doc_id!", book_id, name, size, ext, oss_key, created_at, updated_at,
+                      stored AS "stored: bool"
+               FROM tablet_book WHERE book_id = ? AND stored = 1 LIMIT 1"#,
+            book_id
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// How many books the files of `account` at or under `path` (relative, no slashes around)
+    /// hold, counting each content once.
+    pub async fn folder_book_count(&self, account: &str, path: &str) -> Result<i64, Error> {
+        let prefix = if path.is_empty() { "%".to_owned() } else { format!("{}/%", like_escape(path)) };
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(DISTINCT f.sha256) AS "n!: i64" FROM library_file f
+               JOIN library_book b ON b.sha256 = f.sha256
+               WHERE f.account = ? AND f.path LIKE ? ESCAPE '\' AND f.note IS NULL"#,
+            account,
+            prefix
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+}
+
+/// `s` with `%`, `_` and `\` escaped for `LIKE … ESCAPE '\'`.
+/// A name as the books search compares it: lower case beyond ASCII (Über and über match).
+pub fn fold(name: &str) -> String {
+    name.to_lowercase()
+}
+
+impl Store {
+    /// Fills `name_fold` where a migration left it empty (rows from before it existed).
+    pub(crate) async fn refold_names(&self) -> Result<(), Error> {
+        let books = sqlx::query!(r#"SELECT book_id AS "id!", name FROM library_book WHERE name_fold = ''"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        for r in books {
+            let f = fold(&r.name);
+            sqlx::query!("UPDATE library_book SET name_fold = ? WHERE book_id = ?", f, r.id)
+                .execute(self.pool())
+                .await
+                .map_err(OcError::from)?;
+        }
+        let tablet = sqlx::query!(r#"SELECT doc_id AS "id!", name FROM tablet_book WHERE name_fold = ''"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        for r in tablet {
+            let f = fold(&r.name);
+            sqlx::query!("UPDATE tablet_book SET name_fold = ? WHERE doc_id = ?", f, r.id)
+                .execute(self.pool())
+                .await
+                .map_err(OcError::from)?;
+        }
+        let hidden = sqlx::query!(r#"SELECT sha256 AS "id!", name FROM library_hidden WHERE name_fold = ''"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        for r in hidden {
+            let f = fold(&r.name);
+            sqlx::query!("UPDATE library_hidden SET name_fold = ? WHERE sha256 = ?", f, r.id)
+                .execute(self.pool())
+                .await
+                .map_err(OcError::from)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn like_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
 }

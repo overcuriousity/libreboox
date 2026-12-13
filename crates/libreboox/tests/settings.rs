@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libreboox::app::{AppState, build};
-use libreboox::settings::{Settings, TemplateSource};
+use libreboox::settings::Settings;
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -32,7 +32,6 @@ async fn defaults_without_rows() {
     let d = tempfile::tempdir().unwrap();
     let st = state(d.path()).await;
     let cur = st.settings.current();
-    assert_eq!(cur.templates, TemplateSource::None);
     assert_eq!(cur.ntp_override, None);
     assert_eq!(cur.captive_portal_url, None);
     assert!(cur.nextcloud.is_empty());
@@ -93,7 +92,7 @@ async fn snapshot_is_never_mixed() {
             settings
                 .update(&store, |i| {
                     i.ntp_override = Some("ntp.example.org".into());
-                    i.templates = TemplateSource::Local("/srv/t".into());
+                    i.library.poll_minutes = 45;
                     i.captive_portal_url = Some("https://c.example/x".parse().unwrap());
                 })
                 .await
@@ -105,7 +104,7 @@ async fn snapshot_is_never_mixed() {
         let cur = st.settings.current();
         let is_old = *cur == *old;
         let is_new = cur.ntp_override.as_deref() == Some("ntp.example.org")
-            && cur.templates == TemplateSource::Local("/srv/t".into())
+            && cur.library.poll_minutes == 45
             && cur.captive_portal_url.as_ref().map(url::Url::as_str) == Some("https://c.example/x");
         assert!(is_old || is_new, "mixed snapshot: {cur:?}");
         seen_new |= is_new;
@@ -164,8 +163,6 @@ async fn invalid_values_are_refused_and_change_nothing() {
         Box::new(|i| i.ntp_override = Some("a b".into())),
         Box::new(|i| i.captive_portal_url = Some("ftp://x.example/".parse().unwrap())),
         Box::new(move |i| i.nextcloud.push(nc("a", "file:///etc"))),
-        Box::new(|i| i.templates = TemplateSource::Local("relative/dir".into())),
-        Box::new(|i| i.templates = TemplateSource::Nextcloud { account: "missing".into(), dir: "/t".into() }),
     ];
     for (n, f) in cases.into_iter().enumerate() {
         assert!(st.settings.update(&st.store, f).await.is_err(), "case {n} was accepted");
@@ -177,14 +174,8 @@ async fn invalid_values_are_refused_and_change_nothing() {
         .await
         .unwrap();
     assert_eq!(rows, 0);
-    // A valid Nextcloud source with its account is accepted.
-    st.settings
-        .update(&st.store, |i| {
-            i.nextcloud.push(nc("a", "https://cloud.example/"));
-            i.templates = TemplateSource::Nextcloud { account: "a".into(), dir: "/t".into() };
-        })
-        .await
-        .unwrap();
+    // A valid account is accepted.
+    st.settings.update(&st.store, |i| i.nextcloud.push(nc("a", "https://cloud.example/"))).await.unwrap();
 }
 
 #[tokio::test]
@@ -192,13 +183,13 @@ async fn an_unreadable_row_falls_back_and_stays_until_saved() {
     let d = tempfile::tempdir().unwrap();
     let st = state(d.path()).await;
     st.settings.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
-    sqlx::query("INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES ('templates', '{\"Old\":1}', 0)")
+    sqlx::query("INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES ('library', '{\"dirs\":5}', 0)")
         .execute(st.store.pool())
         .await
         .unwrap();
     let again = Settings::load(&st.store).await.unwrap();
     let cur = again.current();
-    assert_eq!(cur.templates, TemplateSource::None);
+    assert_eq!(cur.library, libreboox::settings::LibrarySettings::default());
     assert_eq!(cur.ntp_override.as_deref(), Some("ntp.example.org"));
     // Saving another key leaves the bad row alone; saving that key replaces it.
     again.update(&st.store, |i| i.captive_portal_url = Some("https://c.example/".parse().unwrap())).await.unwrap();
@@ -212,9 +203,9 @@ async fn an_unreadable_row_falls_back_and_stays_until_saved() {
                 .unwrap()
         }
     };
-    assert_eq!(raw("templates").await, "{\"Old\":1}");
-    again.update(&st.store, |i| i.templates = TemplateSource::Local("/srv/t".into())).await.unwrap();
-    assert_ne!(raw("templates").await, "{\"Old\":1}");
+    assert_eq!(raw("library").await, "{\"dirs\":5}");
+    again.update(&st.store, |i| i.library.poll_minutes = 45).await.unwrap();
+    assert_ne!(raw("library").await, "{\"dirs\":5}");
 }
 
 /// The NTP override is a host name or IP literal, with an optional port in 1..=65535.
@@ -303,11 +294,9 @@ async fn an_unreadable_nextcloud_row_keeps_the_app_passwords() {
 }
 
 /// Installed servers (2026.12.5 and earlier) keep these stored names although the pages say WebDAV:
-/// the `nextcloud` setting key, the `Nextcloud` source variant and the `nextcloud:<id>` secret id.
+/// the `nextcloud` setting key and the `nextcloud:<id>` secret id.
 #[test]
 fn stored_names_keep_their_legacy_spelling() {
-    let src: TemplateSource = serde_json::from_str(r#"{"Nextcloud":{"account":"a","dir":"/t"}}"#).unwrap();
-    assert_eq!(src, TemplateSource::Nextcloud { account: "a".into(), dir: "/t".into() });
     assert_eq!(libreboox::settings::K_NEXTCLOUD, "nextcloud");
     assert_eq!(libreboox::webdav::secret_id("a1"), "nextcloud:a1");
 }
@@ -322,13 +311,7 @@ fn account(id: &str) -> libreboox::settings::NextcloudAccount {
 }
 
 fn dir(id: &str, account: &str, path: &str) -> libreboox::settings::LibraryDir {
-    libreboox::settings::LibraryDir {
-        id: id.into(),
-        account: account.into(),
-        path: path.into(),
-        subfolders: false,
-        mode: libreboox::settings::LibraryMode::ReadOnly,
-    }
+    libreboox::settings::LibraryDir { id: id.into(), account: account.into(), path: path.into(), subfolders: false }
 }
 
 #[tokio::test]
@@ -416,34 +399,36 @@ fn library_paths_are_normalised() {
     assert_eq!(normalize_dir_path(""), "");
 }
 
+/// Folders stored by 2026.12.7 and 2026.12.8 may carry `mode` (`read_only` or `write_back`).
+/// Write-back is gone: they load as plain read-only folders and are saved without `mode`.
 #[test]
-fn library_mode_default_and_old_json() {
-    use libreboox::settings::{LibraryDir, LibraryMode, LibrarySettings};
-    // 2026.12.6 stored folders without `mode`: read only.
-    let old: LibrarySettings =
-        serde_json::from_str(r#"{"dirs":[{"id":"a","account":"x","path":"b","subfolders":true}],"poll_minutes":30}"#)
-            .unwrap();
-    assert_eq!(old.dirs[0].mode, LibraryMode::ReadOnly);
-    assert_eq!(LibraryMode::default(), LibraryMode::ReadOnly);
-    let wb = LibraryDir { mode: LibraryMode::WriteBack, ..old.dirs[0].clone() };
-    let json = serde_json::to_value(&wb).unwrap();
-    assert_eq!(json["mode"], "write_back");
-    assert_eq!(serde_json::to_value(LibraryMode::ReadOnly).unwrap(), "read_only");
-    assert_eq!(serde_json::from_value::<LibraryDir>(json).unwrap(), wb);
+fn old_write_back_folder_loads_read_only() {
+    use libreboox::settings::LibrarySettings;
+    let old: LibrarySettings = serde_json::from_str(
+        r#"{"dirs":[{"id":"d1","account":"a","path":"Books","subfolders":false,"mode":"write_back"},{"id":"d2","account":"a","path":"Other","subfolders":true,"mode":"read_only"}],"poll_minutes":30}"#,
+    )
+    .unwrap();
+    assert_eq!(old.dirs.len(), 2);
+    assert_eq!((old.dirs[0].id.as_str(), old.dirs[0].path.as_str(), old.dirs[0].subfolders), ("d1", "Books", false));
+    assert!(old.dirs[1].subfolders);
+    let json = serde_json::to_value(&old).unwrap();
+    assert!(json["dirs"][0].get("mode").is_none(), "{json}");
+    assert_eq!(serde_json::from_value::<LibrarySettings>(json).unwrap(), old);
 }
 
 #[test]
 fn dir_of_deepest_wins() {
-    use libreboox::settings::{LibraryMode, LibrarySettings, dir_of};
-    let d = |id: &str, account: &str, path: &str, subfolders: bool, mode: LibraryMode| {
-        libreboox::settings::LibraryDir { subfolders, mode, ..dir(id, account, path) }
+    use libreboox::settings::{LibrarySettings, dir_of};
+    let d = |id: &str, account: &str, path: &str, subfolders: bool| libreboox::settings::LibraryDir {
+        subfolders,
+        ..dir(id, account, path)
     };
     let lib = LibrarySettings {
         dirs: vec![
-            d("root", "a", "", true, LibraryMode::ReadOnly),
-            d("books", "a", "Books", true, LibraryMode::WriteBack),
-            d("deep", "a", "Books/Shared/Club", false, LibraryMode::ReadOnly),
-            d("flat", "b", "Flat", false, LibraryMode::WriteBack),
+            d("root", "a", "", true),
+            d("books", "a", "Books", true),
+            d("deep", "a", "Books/Shared/Club", false),
+            d("flat", "b", "Flat", false),
         ],
         poll_minutes: 30,
     };
@@ -453,7 +438,6 @@ fn dir_of_deepest_wins() {
     assert_eq!(id("a", "Books/x.pdf"), Some("books"));
     assert_eq!(id("a", "/Books//Shared/x.pdf"), Some("books"), "paths are normalised");
     assert_eq!(id("a", "Books/Shared/Club/x.pdf"), Some("deep"), "the deepest wins");
-    assert_eq!(dir_of(&lib, "a", "Books/Shared/Club/x.pdf").unwrap().mode, LibraryMode::ReadOnly);
     assert_eq!(id("a", "Books/Shared/Club/Old/x.pdf"), Some("books"), "deep has no subfolders");
     assert_eq!(id("a", "Bookshelf/x.pdf"), Some("root"), "a prefix is not a parent");
     assert_eq!(id("b", "Flat/x.pdf"), Some("flat"));

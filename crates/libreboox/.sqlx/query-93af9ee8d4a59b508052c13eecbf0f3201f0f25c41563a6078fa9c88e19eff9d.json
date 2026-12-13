@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT doc_id AS \"doc_id!\", oss_key FROM tablet_book WHERE stored = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "doc_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "doc_id"
+          }
+        }
+      },
+      {
+        "name": "oss_key",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "oss_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "93af9ee8d4a59b508052c13eecbf0f3201f0f25c41563a6078fa9c88e19eff9d"
+}

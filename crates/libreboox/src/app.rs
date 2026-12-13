@@ -41,8 +41,8 @@ pub struct AppState {
     pub settings: Settings,
     /// Nextcloud account state and pending removals (memory only).
     pub accounts: crate::web::Accounts,
-    /// The Template Hub's index: local MD5s and the Nextcloud cache (memory plus `templates-cache/`).
-    pub template_cache: crate::boox::template_source::TemplateCache,
+    /// The owner's uploaded templates (`<data_dir>/templates/`), which the Template Hub offers.
+    pub templates: crate::boox::template_store::TemplateStore,
     /// The companion APK shipped in the release bundle (`[app] companion_apk`).
     pub companion_apk: crate::bundled::BundledCompanion,
     /// The AI features' runtime state: client, limits, the endpoint's last check, running streams.
@@ -78,7 +78,9 @@ impl AppState {
             tracing::info!("Rewrote {scrubbed} request record row(s) that held identifiers");
         }
         let accounts = crate::web::Accounts::default();
-        let template_cache = crate::boox::template_source::TemplateCache::default();
+        let templates = crate::boox::template_store::TemplateStore::open(&store).await?;
+        // The template source settings' caches (before 2026.12.9): uploads replaced them.
+        remove_old_template_cache(&cfg.data_dir);
         crate::tablet_apps::remove_uploaded(&cfg.data_dir);
         // Inspected now so the log says what setup will install; again whenever the file changes.
         let companion_apk = crate::bundled::BundledCompanion::new(cfg.companion_apk.clone());
@@ -88,18 +90,18 @@ impl AppState {
         // No job survives a restart: a poll reads "failed", never "generating" forever.
         crate::ai::jobs::fail_unfinished(&store).await?;
         let library = crate::library::Mirror::default();
-        Ok(Self {
-            cfg: Arc::new(cfg),
-            store,
-            auth,
-            gateway,
-            settings,
-            accounts,
-            template_cache,
-            companion_apk,
-            ai,
-            library,
-        })
+        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, templates, companion_apk, ai, library })
+    }
+}
+
+/// Deletes `<data_dir>/templates-cache/`, the local and WebDAV template caches of the retired
+/// template sources.
+fn remove_old_template_cache(data_dir: &std::path::Path) {
+    let dir = data_dir.join("templates-cache");
+    match std::fs::remove_dir_all(&dir) {
+        Ok(()) => tracing::info!("Deleted the old template cache {}", dir.display()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("Could not delete the old template cache {}: {e}", dir.display()),
     }
 }
 
@@ -126,6 +128,8 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let dep = st.cfg.kit.deployment()?;
     // Old AI jobs and files go now and hourly, by the store's clock (a test's, if it set one).
     crate::ai::jobs::start_pruning(&st.store).await;
+    // Templates in Trash for 30 days are deleted, hourly.
+    oc_kit::trash::spawn_purger(st.templates.clone(), std::time::Duration::from_secs(3600));
     // The tablet learns where to upload books from a Sync Gateway document (R§6.1).
     crate::ai::cloud_config::publish_at_start(&st).await;
     let sessions = oc_kit::session::session_layer(st.store.pool(), APP, &dep).await?;
@@ -140,8 +144,22 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let unknown = Router::new().fallback(unknown).with_state(st.clone());
     let icon = Router::new().route("/favicon.ico", get(favicon));
     let ui = owner.merge(icon).merge(asset_router()).merge(assets().1.clone()).merge(unknown);
-    // Every route keeps the kit's limits (1 MiB bodies).
-    let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, Limits::default());
+    // Every route keeps the kit's limits (1 MiB bodies), but template and book uploads.
+    let uploads = Limits {
+        body_bytes: crate::web::TEMPLATE_BATCH,
+        timeout: std::time::Duration::from_secs(600),
+        overrides: Vec::new(),
+    };
+    let books = Limits {
+        body_bytes: crate::web::BOOK_BATCH,
+        timeout: std::time::Duration::from_secs(3600),
+        overrides: Vec::new(),
+    };
+    let limits = Limits {
+        overrides: vec![("/integrations/templates/upload", uploads), (crate::web::BOOK_UPLOAD, books)],
+        ..Limits::default()
+    };
+    let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, limits);
     // Every owner route is merged above: a route merged after this layer would bypass the dispatch.
     Ok(ui.layer(from_fn_with_state(Boox::new(st, dep), boox::dispatch)))
 }

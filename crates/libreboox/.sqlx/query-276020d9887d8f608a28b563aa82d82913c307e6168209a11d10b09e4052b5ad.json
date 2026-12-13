@@ -1,0 +1,62 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT name, file, replaced_md5 AS \"replaced_md5!\", replaced_version AS \"replaced_version!\"\n               FROM template_file\n               WHERE replaced_token = ? AND deleted_at IS NULL AND replaced_file IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "name",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "file",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "file"
+          }
+        }
+      },
+      {
+        "name": "replaced_md5!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "replaced_md5"
+          }
+        }
+      },
+      {
+        "name": "replaced_version!",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "replaced_version"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "276020d9887d8f608a28b563aa82d82913c307e6168209a11d10b09e4052b5ad"
+}

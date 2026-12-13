@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio_util::io::ReaderStream;
 
-use super::template_source as tsrc;
+use super::template_store::{self as tstore, StoredTemplate};
 use crate::app::{AppState, assets};
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'";
@@ -52,7 +52,6 @@ struct Copy {
     intro: &'static str,
     empty: &'static str,
     no_bridge: &'static str,
-    stale: &'static str,
     add: &'static str,
     added: &'static str,
     retry: &'static str,
@@ -64,7 +63,6 @@ const EN: Copy = Copy {
     intro: "Tap Add to put a template into Notes.",
     empty: "No templates configured.",
     no_bridge: "Open this page from Notes on the tablet.",
-    stale: "The WebDAV server could not be read. This is the last list.",
     add: "Add",
     added: "Added",
     retry: "Retry",
@@ -76,7 +74,6 @@ const DE: Copy = Copy {
     intro: "Tippe auf Hinzufügen, um eine Vorlage in Notizen zu übernehmen.",
     empty: "Keine Vorlagen eingerichtet.",
     no_bridge: "Öffne diese Seite in Notizen auf dem Tablet.",
-    stale: "Der WebDAV-Server konnte nicht gelesen werden. Dies ist die letzte Liste.",
     add: "Hinzufügen",
     added: "Hinzugefügt",
     retry: "Erneut",
@@ -88,7 +85,6 @@ struct Hub<'a> {
     c: &'a Copy,
     css: String,
     js: String,
-    stale: bool,
     items: Vec<Item>,
 }
 
@@ -153,9 +149,9 @@ fn library_id(name: &str) -> String {
     format!("libreboox-{}", &h[..16])
 }
 
-fn item(base: &str, t: &tsrc::Template) -> Option<Item> {
+fn item(base: &str, t: &StoredTemplate) -> Option<Item> {
     let id = library_id(&t.name);
-    let title = t.name.rsplit_once('.').map_or(t.name.as_str(), |(stem, _)| stem);
+    let title = t.title();
     let lib = Library {
         id: &id,
         name: &t.name,
@@ -170,7 +166,7 @@ fn item(base: &str, t: &tsrc::Template) -> Option<Item> {
             value: format!("{base}/templates/files/{}", utf8_percent_encode(&t.name, SEGMENT)),
             md5: &t.md5,
             size: t.size,
-            format: tsrc::format(&t.name)?,
+            format: tstore::format(&t.name)?,
             display_name: [Title { locale: "en", value: title }],
         }],
     };
@@ -189,29 +185,29 @@ fn german(headers: &HeaderMap) -> bool {
 }
 
 fn content_type(name: &str) -> Option<&'static str> {
-    match tsrc::format(name)? {
+    match tstore::format(name)? {
         "pdf" => Some("application/pdf"),
         _ => Some("image/png"),
     }
 }
 
-/// Opening the hub refreshes a Nextcloud index older than 60 s (see [`tsrc`]).
+/// The live uploads, by name.
 pub async fn hub(st: &AppState, method: &Method, headers: &HeaderMap) -> Response {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return method_not_allowed();
     }
-    let Ok(listing) = st.template_cache.listing(st, true).await else {
+    let Ok(mut listing) = st.templates.list().await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    listing.sort_by(|a, b| a.name.cmp(&b.name));
     let base = st.cfg.public_url.as_str().trim_end_matches('/');
-    let Some(items) = listing.templates.iter().map(|t| item(base, t)).collect::<Option<Vec<_>>>() else {
+    let Some(items) = listing.iter().map(|t| item(base, t)).collect::<Option<Vec<_>>>() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let page = Hub {
         c: if german(headers) { &DE } else { &EN },
         css: assets().0.url("hub.css"),
         js: assets().0.url("hub.js"),
-        stale: listing.stale,
         items,
     };
     let Ok(html) = page.render() else {
@@ -226,10 +222,9 @@ pub async fn hub(st: &AppState, method: &Method, headers: &HeaderMap) -> Respons
     res
 }
 
-/// `raw` is the path after `/templates/files/`, still percent-encoded. It must name one listed
+/// `raw` is the path after `/templates/files/`, still percent-encoded. It must name one live
 /// template, so a name with `/`, `..` or a NUL never matches anything. The bytes come from the file
-/// the advertised MD5 was computed over (the local file, or the Nextcloud cache file). No refresh
-/// happens here: only opening the hub reaches out to Nextcloud.
+/// the advertised MD5 was computed over.
 pub async fn file(st: &AppState, method: &Method, raw: &str) -> Response {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return method_not_allowed();
@@ -238,12 +233,26 @@ pub async fn file(st: &AppState, method: &Method, raw: &str) -> Response {
     let Ok(name) = percent_decode_str(raw).decode_utf8() else {
         return not_found();
     };
-    let Ok(listing) = st.template_cache.listing(st, false).await else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let t = match st.templates.get(&name).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return not_found(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
-    let Some(t) = listing.templates.into_iter().find(|t| *t.name == *name) else {
-        return not_found();
-    };
+    serve(&t, method, Disposition::Attachment).await
+}
+
+/// How a template file is handed to the browser.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    /// Shown in the browser (the owner's preview).
+    Inline,
+    /// Saved under its name.
+    Attachment,
+}
+
+/// The template's bytes, with its type, length and name.
+pub async fn serve(t: &StoredTemplate, method: &Method, disposition: Disposition) -> Response {
+    let not_found = || StatusCode::NOT_FOUND.into_response();
     let (Some(ctype), Ok(f)) = (content_type(&t.name), tokio::fs::File::open(&t.file).await) else {
         return not_found();
     };
@@ -255,7 +264,8 @@ pub async fn file(st: &AppState, method: &Method, raw: &str) -> Response {
     if let Some(l) = len {
         h.insert(header::CONTENT_LENGTH, HeaderValue::from(l));
     }
-    let disp = format!("attachment; filename*=UTF-8''{}", utf8_percent_encode(&t.name, ATTR));
+    let kind = if disposition == Disposition::Inline { "inline" } else { "attachment" };
+    let disp = format!("{kind}; filename*=UTF-8''{}", utf8_percent_encode(&t.name, ATTR));
     if let Ok(v) = HeaderValue::from_str(&disp) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }

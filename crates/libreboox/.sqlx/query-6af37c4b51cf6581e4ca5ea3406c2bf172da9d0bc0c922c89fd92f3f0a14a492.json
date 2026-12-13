@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO template_version (name, md5, version) VALUES (?, ?, ?)\n             ON CONFLICT(name) DO UPDATE SET md5 = excluded.md5, version = excluded.version",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "6af37c4b51cf6581e4ca5ea3406c2bf172da9d0bc0c922c89fd92f3f0a14a492"
+}

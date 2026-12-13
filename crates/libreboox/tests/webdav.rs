@@ -261,3 +261,33 @@ async fn secrets_roundtrip() {
     store.delete_secret(&id).await.unwrap();
     assert_eq!(store.secret(&id).await.unwrap(), None);
 }
+
+/// WebDAV stays read only: the client lists and downloads, nothing else (owner, 2026-12-13).
+#[tokio::test]
+async fn client_sends_only_propfind_and_get() {
+    use std::sync::{Arc, Mutex};
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let log = seen.clone();
+    let app = Router::new().fallback(move |req: Request| {
+        let log = log.clone();
+        async move {
+            log.lock().unwrap().push(req.method().as_str().to_owned());
+            handler("ann", "secret", req).await
+        }
+    });
+    let addr = serve_router(app).await;
+    let dav = Webdav::new(&account(&format!("http://{addr}{ROOT}"), "ann"), "secret").unwrap();
+    dav.check().await.unwrap();
+    dav.list("Templates").await.unwrap();
+    dav.list_entries("Templates").await.unwrap();
+    let _ = dav.stat("Templates/plain.png").await;
+    let _ = dav.get("Templates/Gr%C3%BC%C3%9Fe%20%231.pdf").await;
+    let methods = seen.lock().unwrap().clone();
+    assert!(!methods.is_empty());
+    assert!(methods.iter().all(|m| m == "PROPFIND" || m == "GET"), "{methods:?}");
+    let src = include_str!("../src/webdav.rs");
+    for verb in ["Method::PUT", "\"MKCOL\"", "Method::DELETE", "\"MOVE\"", "\"COPY\"", "\"PROPPATCH\"", "put_if_match"]
+    {
+        assert!(!src.contains(verb), "the WebDAV client must not offer {verb}");
+    }
+}

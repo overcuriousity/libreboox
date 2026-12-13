@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT doc_id AS \"id!\", name FROM tablet_book WHERE name_fold = ''",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "doc_id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "193ff39727b3db160c02bf172d350e02961150409357cced459ca6879e87ce96"
+}
