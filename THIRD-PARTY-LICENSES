@@ -1126,7 +1126,7 @@ limitations under the License.
 Apache License 2.0 (Apache-2.0)
 
 Used by:
-- libreboox 2026.12.5
+- libreboox 2026.12.6
 - constant_time_eq 0.6.2
 - ryu 1.0.23
 - sync_wrapper 1.0.3
@@ -1444,6 +1444,7 @@ BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
 Used by:
 - alloc-stdlib 0.3.0
 - curve25519-dalek 4.1.3
+- sha1_smol 1.0.1
 
 Copyright (c) &lt;year&gt; &lt;owner&gt;. 
 
