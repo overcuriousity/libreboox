@@ -2173,3 +2173,19 @@ async fn removing_a_folder_with_its_books_asks_for_its_name() {
     assert!(h.settings.current().library.dirs.is_empty());
     assert_eq!(h.store.removals().await.unwrap().len(), 1);
 }
+
+/// Browsers ask every site for `/favicon.ico` on their own, the sign-in page included: it is the
+/// logo, served to anyone, and not recorded as an unknown request.
+#[tokio::test]
+async fn the_favicon_is_the_logo() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), false).await;
+    let res = h.get("/favicon.ico").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()[header::CONTENT_TYPE], "image/x-icon");
+    assert!(res.headers().contains_key(header::CACHE_CONTROL));
+    let body = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+    assert!(body.starts_with(&[0, 0, 1, 0]), "an ICO file");
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM unknown_request").fetch_one(h.store.pool()).await.unwrap();
+    assert_eq!(n, 0);
+}
