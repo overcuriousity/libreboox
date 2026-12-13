@@ -314,7 +314,7 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     let bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
     // lopdf reads a copy without `/XRefStm`; `load_hidden` adds what those streams list, and the
     // update is written after the original bytes.
-    let (copy, renamed) = hide_xrefstm(&bytes);
+    let (copy, renamed) = hide_xrefstm(&bytes)?;
     let doc = Document::load_mem(&copy).map_err(|_| AnnotateError("unreadable PDF"))?;
     drop(copy);
     if doc.is_encrypted() || doc.was_encrypted() {
@@ -533,7 +533,7 @@ fn section_dict(buf: &[u8], at: usize) -> Option<(bool, DictInts)> {
     } else {
         rest.windows(3).position(|w| w == b"obj")? + 3
     };
-    let (_, dict) = parse_dict(rest, from, 0)?;
+    let (_, dict) = parse_dict(&rest[..rest.len().min(from + DICT_WINDOW)], from, 0)?;
     Some((table, dict.into_iter().map(|(k, (v, pos))| (k, (v, start + pos))).collect()))
 }
 
@@ -542,22 +542,55 @@ fn section_dict(buf: &[u8], at: usize) -> Option<(bool, DictInts)> {
 /// itself (strictly, unbounded); [`load_hidden`] reads them from the original bytes. Every
 /// `trailer` keyword counts, whatever chain is followed; [`save`] refuses output that would carry
 /// a renamed byte.
-fn hide_xrefstm(bytes: &[u8]) -> (Vec<u8>, Vec<usize>) {
+fn hide_xrefstm(bytes: &[u8]) -> Result<(Vec<u8>, Vec<usize>), AnnotateError> {
     let mut copy = bytes.to_vec();
     let mut renamed = Vec::new();
+    let mut rename = |copy: &mut Vec<u8>, pos: usize| {
+        if !renamed.contains(&pos) {
+            copy[pos..pos + HIDDEN_KEY.len()].copy_from_slice(HIDDEN_KEY);
+            renamed.push(pos);
+        }
+    };
+    // Every `trailer` dictionary, each read within DICT_WINDOW bytes; the scan goes on from the
+    // furthest byte read, so no byte is read twice (a `trailer` inside an unclosed dictionary is
+    // skipped with it; the chain below catches one lopdf would read).
     let mut from = 0;
     while let Some(found) = bytes[from..].windows(7).position(|w| w == b"trailer") {
         let at = from + found + 7;
-        if let Some((_, dict)) = parse_dict(bytes, at, 0)
-            && let Some((_, pos)) = dict.get(b"XRefStm".as_slice())
-        {
-            copy[*pos..*pos + 8].copy_from_slice(HIDDEN_KEY);
-            renamed.push(*pos);
+        let window = &bytes[..bytes.len().min(at + DICT_WINDOW)];
+        let mut reach = at;
+        if let Some((end, dict)) = parse_dict_reach(window, at, 0, &mut reach) {
+            if let Some((_, pos)) = dict.get(b"XRefStm".as_slice()) {
+                rename(&mut copy, *pos);
+            }
+            reach = reach.max(end);
         }
-        from = at;
+        from = reach.max(at);
     }
-    (copy, renamed)
+    // The chain lopdf reads, from where lopdf starts it: each section's dictionary must be read,
+    // and its `/XRefStm` (a table's trailer, or a cross-reference stream's dictionary) is renamed.
+    let head = bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
+    let buf = &bytes[head..];
+    let mut at = xref_start(buf);
+    let mut seen = HashSet::new();
+    while let Some(offset) = at {
+        if !seen.insert(offset) || seen.len() > 10_000 {
+            return Err(UNSUPPORTED_XREF);
+        }
+        let (_, dict) = section_dict(buf, offset).ok_or(UNSUPPORTED_XREF)?;
+        if let Some((_, pos)) = dict.get(b"XRefStm".as_slice()) {
+            rename(&mut copy, head + pos);
+        }
+        at = dict.get(b"Prev".as_slice()).and_then(|(v, _)| usize::try_from(*v).ok());
+    }
+    Ok((copy, renamed))
 }
+
+/// How far after `trailer` (or a cross-reference stream's `obj`) its dictionary is looked for.
+const DICT_WINDOW: usize = 64 * 1024;
+
+/// A cross-reference form libreboox does not read.
+const UNSUPPORTED_XREF: AnnotateError = AnnotateError("unsupported cross-reference form");
 
 /// `doc` with every object whose bytes hold a position [`hide_xrefstm`] renamed (a `trailer`
 /// look-alike inside an object, e.g. in a string) read again from the original `bytes`, and with
@@ -683,7 +716,14 @@ fn regular_end(b: &[u8], mut i: usize) -> usize {
 /// top-level entries whose value is a plain integer (not a reference). Strings, hex strings,
 /// comments, arrays and nested dictionaries are skipped whole.
 fn parse_dict(b: &[u8], i: usize, depth: usize) -> Option<(usize, DictInts)> {
+    parse_dict_reach(b, i, depth, &mut 0)
+}
+
+/// [`parse_dict`], also noting in `reach` the furthest byte it looked at (the end of `b` when it
+/// ran out of input).
+fn parse_dict_reach(b: &[u8], i: usize, depth: usize, reach: &mut usize) -> Option<(usize, DictInts)> {
     let mut i = skip_space(b, i);
+    *reach = (*reach).max(i);
     if depth > 32 || !b.get(i..)?.starts_with(b"<<") {
         return None;
     }
@@ -691,6 +731,7 @@ fn parse_dict(b: &[u8], i: usize, depth: usize) -> Option<(usize, DictInts)> {
     let mut out = HashMap::new();
     loop {
         i = skip_space(b, i);
+        *reach = (*reach).max(i);
         if b.get(i..)?.starts_with(b">>") {
             return Some((i + 2, out));
         }
@@ -699,7 +740,7 @@ fn parse_dict(b: &[u8], i: usize, depth: usize) -> Option<(usize, DictInts)> {
         }
         let end = regular_end(b, i + 1);
         let key = b[i + 1..end].to_vec();
-        let (next, int) = parse_value(b, end, depth)?;
+        let (next, int) = parse_value(b, end, depth, reach)?;
         if let Some(v) = int {
             out.insert(key, (v, i));
         }
@@ -707,23 +748,29 @@ fn parse_dict(b: &[u8], i: usize, depth: usize) -> Option<(usize, DictInts)> {
     }
 }
 
-/// One value at `i`: where it ends, and the number when it is a plain integer.
-fn parse_value(b: &[u8], i: usize, depth: usize) -> Option<(usize, Option<i64>)> {
+/// One value at `i`: where it ends, and the number when it is a plain integer; `reach` as in
+/// [`parse_dict_reach`].
+fn parse_value(b: &[u8], i: usize, depth: usize, reach: &mut usize) -> Option<(usize, Option<i64>)> {
     let i = skip_space(b, i);
-    let c = *b.get(i)?;
-    match c {
-        b'<' if b.get(i + 1) == Some(&b'<') => parse_dict(b, i, depth + 1).map(|(e, _)| (e, None)),
-        b'<' => Some((i + b[i..].iter().position(|c| *c == b'>')? + 1, None)),
+    *reach = (*reach).max(i);
+    let Some(&c) = b.get(i) else {
+        *reach = b.len();
+        return None;
+    };
+    let found = match c {
+        b'<' if b.get(i + 1) == Some(&b'<') => return parse_dict_reach(b, i, depth + 1, reach).map(|(e, _)| (e, None)),
+        b'<' => b[i..].iter().position(|c| *c == b'>').map(|k| (i + k + 1, None)),
         b'(' => {
             let (mut j, mut nest) = (i, 0usize);
             loop {
-                match *b.get(j)? {
+                let Some(&d) = b.get(j) else { break None };
+                match d {
                     b'\\' => j += 1,
                     b'(' => nest += 1,
                     b')' => {
                         nest -= 1;
                         if nest == 0 {
-                            return Some((j + 1, None));
+                            break Some((j + 1, None));
                         }
                     }
                     _ => {}
@@ -738,15 +785,18 @@ fn parse_value(b: &[u8], i: usize, depth: usize) -> Option<(usize, Option<i64>)>
             let mut j = i + 1;
             loop {
                 j = skip_space(b, j);
-                if *b.get(j)? == b']' {
-                    return Some((j + 1, None));
+                *reach = (*reach).max(j);
+                match b.get(j) {
+                    None => break None,
+                    Some(b']') => break Some((j + 1, None)),
+                    Some(_) => j = parse_value(b, j, depth + 1, reach)?.0,
                 }
-                j = parse_value(b, j, depth + 1)?.0;
             }
         }
         b'/' => Some((regular_end(b, i + 1), None)),
         _ if is_regular(c) => {
             let end = regular_end(b, i);
+            *reach = (*reach).max(end);
             let word = std::str::from_utf8(&b[i..end]).ok()?;
             let Ok(n) = word.parse::<i64>() else {
                 return Some((end, None)); // a real, true, false or null
@@ -754,16 +804,21 @@ fn parse_value(b: &[u8], i: usize, depth: usize) -> Option<(usize, Option<i64>)>
             // `<n> <g> R` is a reference, not an integer.
             let j = skip_space(b, end);
             let g_end = regular_end(b, j);
+            *reach = (*reach).max(g_end);
             if g_end > j && b[j..g_end].iter().all(u8::is_ascii_digit) {
                 let k = skip_space(b, g_end);
+                *reach = (*reach).max(k);
                 if b.get(k) == Some(&b'R') && b.get(k + 1).is_none_or(|c| !is_regular(*c)) {
                     return Some((k + 1, None));
                 }
             }
             Some((end, Some(n)))
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    // Not closed before the end of `b`: every byte was looked at.
+    *reach = (*reach).max(found.map_or(b.len(), |(e, _)| e));
+    found
 }
 
 /// A cross-reference stream's decoded bytes, at most `cap` of them, decoded here and never by lopdf
@@ -1863,7 +1918,7 @@ mod tests {
         let (b, c) = (std::fs::read(path("b.pdf")).unwrap(), std::fs::read(path("c.pdf")).unwrap());
         assert!(b.starts_with(&original) && c.starts_with(&b));
         // Loaded as libreboox loads it, page 4 carries both strokes.
-        let doc = Document::load_mem(&hide_xrefstm(&c).0).unwrap();
+        let doc = Document::load_mem(&hide_xrefstm(&c).unwrap().0).unwrap();
         let (doc, _) = load_hidden(&c, doc).unwrap();
         let names: Vec<_> =
             annots(&doc, (4, 0)).iter().map(|a| a.get(b"NM").unwrap().as_str().unwrap().to_vec()).collect();
@@ -1989,6 +2044,82 @@ mod tests {
         assert!(update.windows(23).any(|w| w == b"(trailer<</XRefStm 5>>)"), "string changed");
         let doc = Document::load(b.out()).unwrap();
         assert_eq!(annots(&doc, b.pages[0]).len(), 1);
+    }
+
+    /// A comment holding `trailer<</A(` over and over (each dictionary unclosed) is scanned in
+    /// linear time, the real trailer after it still hidden from lopdf.
+    #[test]
+    fn many_unclosed_trailers_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let mut bytes = hybrid_with(Xs::Predicted(12, 1, true));
+        // Inserted just before the table: only `startxref` moves.
+        let at = bytes.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+        let mut junk = b"%".to_vec();
+        junk.extend(b"trailer<</A(".repeat(250_000));
+        junk.push(b'\n');
+        let shift = junk.len();
+        bytes.splice(at..at, junk);
+        let sx = bytes.windows(10).rposition(|w| w == b"startxref\n").unwrap() + 10;
+        let end = sx + bytes[sx..].iter().take_while(|c| c.is_ascii_digit()).count();
+        let moved = (at + shift).to_string();
+        bytes.splice(sx..end, moved.into_bytes());
+        std::fs::write(&input, &bytes).unwrap();
+        let s = [stroke("u", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        let started = std::time::Instant::now();
+        let r = annotate_pdf(&input, &s, &out);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "took {:?}", started.elapsed());
+        assert_eq!(r.unwrap().unplaced, 0);
+    }
+
+    /// A third party's update written as a cross-reference stream whose dictionary has `/Prev`
+    /// and `/XRefStm` (lopdf reads that too) over a padded, predicted hidden stream: annotated.
+    #[test]
+    fn stream_section_xrefstm_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let base = hybrid_with(Xs::Predicted(12, 1, true));
+        let num = |key: &[u8]| -> usize {
+            let at = base.windows(key.len()).rposition(|w| w == key).unwrap() + key.len();
+            let d: Vec<u8> =
+                base[at..].iter().copied().skip_while(u8::is_ascii_whitespace).take_while(u8::is_ascii_digit).collect();
+            std::str::from_utf8(&d).unwrap().parse().unwrap()
+        };
+        let (prev, xrefstm) = (num(b"startxref"), num(b"/XRefStm"));
+        let mut bytes = base.clone();
+        let at = bytes.len();
+        let mut entry = vec![1u8];
+        entry.extend(u32::try_from(at).unwrap().to_be_bytes());
+        entry.extend(0u16.to_be_bytes());
+        bytes.extend_from_slice(
+            format!("9 0 obj\n<</Type/XRef/Size 10/W[1 4 2]/Index[9 1]/Root 1 0 R/Prev {prev}/XRefStm {xrefstm}/Length 7>>stream\n").as_bytes(),
+        );
+        bytes.extend_from_slice(&entry);
+        bytes.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+        std::fs::write(&input, &bytes).unwrap();
+        let s = [stroke("x", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0);
+        let written = std::fs::read(&out).unwrap();
+        assert!(written.starts_with(&bytes));
+        assert!(!written.windows(7).any(|w| w == b"XRefSt_"));
+    }
+
+    /// A trailer on the chain whose dictionary does not close within 64 KiB is refused, never
+    /// left for lopdf to read with its `/XRefStm`.
+    #[test]
+    fn oversized_trailer_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let mut bytes = hybrid();
+        let at = bytes.windows(10).rposition(|w| w == b"trailer\n<<").unwrap() + 10;
+        let mut big = b"/LbxBig (".to_vec();
+        big.extend(vec![b'a'; 70_000]);
+        big.extend(b")");
+        bytes.splice(at..at, big);
+        std::fs::write(&input, &bytes).unwrap();
+        let s = [stroke("o", &page_key("pdf-4-0"), 2, &[(1.0, 1.0, 1.0)])];
+        assert!(annotate_pdf(&input, &s, &out).is_err());
+        assert!(!out.exists());
     }
 
     /// Trailing bytes after a hidden stream's entries are ignored, plain or compressed.
