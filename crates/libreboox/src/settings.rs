@@ -121,6 +121,28 @@ pub struct AiEndpoint {
     pub url: Url,
 }
 
+impl AiEndpoint {
+    /// How the endpoint is called on the page: its name, or its address's host (and port).
+    pub fn label(&self) -> String {
+        match self.name.trim() {
+            "" => self.url.host_str().map_or_else(
+                || self.url.to_string(),
+                |h| match self.url.port() {
+                    Some(p) => format!("{h}:{p}"),
+                    None => h.to_owned(),
+                },
+            ),
+            n => n.to_owned(),
+        }
+    }
+}
+
+/// An address as duplicates are told: parsed (scheme and host lower case, default port dropped),
+/// without the closing `/`.
+fn same_address(a: &Url, b: &Url) -> bool {
+    a.as_str().trim_end_matches('/') == b.as_str().trim_end_matches('/')
+}
+
 /// The id of the endpoint migrated from the single endpoint of 2026.12.6.
 pub const DEFAULT_ENDPOINT: &str = "default";
 
@@ -335,6 +357,8 @@ pub enum Field {
     NextcloudUrl,
     /// An http address outside the local network.
     NextcloudHttp,
+    /// A new WebDAV account has the address and user of one already added.
+    NextcloudDuplicate,
     TemplatePath,
     TemplateAccount,
     /// The AI endpoint is not an http or https address.
@@ -345,6 +369,10 @@ pub enum Field {
     AiEndpointName,
     /// The AI endpoint is plain http outside the local network.
     AiEndpointHttp,
+    /// A new AI endpoint has the address of one already added.
+    AiEndpointDuplicate,
+    /// A new AI endpoint would be shown under the name of another; the message names it.
+    AiEndpointNameTaken,
     /// A removed AI endpoint is still chosen for a feature or tablet model; the message lists the
     /// uses.
     AiEndpointInUse,
@@ -445,11 +473,12 @@ fn is_hostname(h: &str) -> bool {
 impl Integrations {
     /// What the owner may save. Called by [`Settings::update`] before anything is stored.
     pub fn validate(&self) -> Result<(), Error> {
-        self.validate_from(&AiSettings::default())
+        self.validate_from(&Integrations::default())
     }
 
-    /// [`Integrations::validate`], told what the AI settings were before this change.
-    fn validate_from(&self, old_ai: &AiSettings) -> Result<(), Error> {
+    /// [`Integrations::validate`], told what the settings were before this change. Duplicates are
+    /// refused only for what this change adds, so ones an older release stored never block a save.
+    fn validate_from(&self, old: &Integrations) -> Result<(), Error> {
         if let Some(h) = &self.ntp_override
             && !is_host_port(h)
         {
@@ -479,7 +508,17 @@ impl Integrations {
                 format!("The WebDAV address of {:?} must use https outside the local network.", a.label),
             ));
         }
-        self.ai.validate(old_ai)?;
+        let added = |id: &str| !old.nextcloud.iter().any(|o| o.id == id);
+        for (i, a) in self.nextcloud.iter().enumerate() {
+            let twin = |o: &NextcloudAccount| o.id != a.id && o.user == a.user && same_address(&o.url, &a.url);
+            if added(&a.id) && self.nextcloud[..i].iter().chain(&self.nextcloud[i + 1..]).any(twin) {
+                return Err(invalid(
+                    Field::NextcloudDuplicate,
+                    format!("The WebDAV account {:?} is added already.", a.label),
+                ));
+            }
+        }
+        self.ai.validate(&old.ai)?;
         self.library.validate(&self.nextcloud)?;
         match &self.templates {
             TemplateSource::None => {}
@@ -541,6 +580,19 @@ impl AiSettings {
                     Field::AiEndpointHttp,
                     "The AI endpoint must use https outside the local network.".into(),
                 ));
+            }
+            if old.endpoint(&e.id).is_none() {
+                let others = || self.endpoints.iter().filter(|o| o.id != e.id);
+                if others().any(|o| same_address(&o.url, &e.url)) {
+                    return Err(invalid(Field::AiEndpointDuplicate, "This endpoint is added already.".into()));
+                }
+                let label = e.label();
+                if others().any(|o| o.label() == label) {
+                    return Err(invalid(
+                        Field::AiEndpointNameTaken,
+                        format!("Another endpoint is called '{label}'. Enter another name."),
+                    ));
+                }
             }
         }
         for r in self.refs() {
@@ -780,7 +832,7 @@ impl Settings {
         let old = self.current();
         let mut next = (*old).clone();
         f(&mut next);
-        next.validate_from(&old.ai)?;
+        next.validate_from(&old)?;
         let mut changed: Vec<(&'static str, String)> = Vec::new();
         let mut put = |key: &'static str, differs: bool, v: serde_json::Result<String>| -> Result<(), Error> {
             if differs {

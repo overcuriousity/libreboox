@@ -121,6 +121,7 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         Field::CaptivePortal => ("captive", "Use an http or https address."),
         Field::NextcloudUrl => ("url", "Use an http or https address."),
         Field::NextcloudHttp => ("url", "Use https. Plain http is accepted only for an address on your own network."),
+        Field::NextcloudDuplicate => ("url", "This WebDAV account is added already."),
         Field::TemplatePath => ("path", "Enter an absolute path, like /srv/templates."),
         Field::TemplateAccount => ("account", "Choose a WebDAV account."),
         // Refused on the AI page only (`web::ai`).
@@ -128,6 +129,8 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         | Field::AiEndpointId
         | Field::AiEndpointName
         | Field::AiEndpointHttp
+        | Field::AiEndpointDuplicate
+        | Field::AiEndpointNameTaken
         | Field::AiEndpointInUse
         | Field::AiModel
         | Field::AiPrompt => ("ai", "Check the AI settings."),

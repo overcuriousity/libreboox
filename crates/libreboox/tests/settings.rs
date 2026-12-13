@@ -461,3 +461,71 @@ fn dir_of_deepest_wins() {
     assert_eq!(id("b", "x.pdf"), None);
     assert_eq!(id("c", "x.pdf"), None, "another account");
 }
+
+/// The same WebDAV account (address and user) or AI endpoint (address) cannot be added twice, and
+/// no two endpoints are shown under one name. Duplicates an older release stored do not block other
+/// saves.
+#[tokio::test]
+async fn duplicates_are_refused_but_stored_ones_do_not_block() {
+    use libreboox::error::Error;
+    use libreboox::settings::{AiEndpoint, Field, NextcloudAccount};
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let field = |r: Result<(), Error>| match r {
+        Err(Error::Invalid { field, .. }) => field,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let nc = |id: &str, url: &str, user: &str| NextcloudAccount {
+        id: id.into(),
+        label: id.into(),
+        url: url.parse().unwrap(),
+        user: user.into(),
+    };
+    let ep =
+        |id: &str, name: &str, url: &str| AiEndpoint { id: id.into(), name: name.into(), url: url.parse().unwrap() };
+    let a = nc("a", "https://dav.example/remote.php/dav/files/ann/", "ann");
+    st.settings.update(&st.store, move |i| i.nextcloud.push(a)).await.unwrap();
+    // Same address (with or without the closing slash) and user: refused. Another user: fine.
+    for url in ["https://dav.example/remote.php/dav/files/ann/", "https://DAV.example/remote.php/dav/files/ann"] {
+        let b = nc("b", url, "ann");
+        assert_eq!(field(st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await), Field::NextcloudDuplicate);
+    }
+    let b = nc("b", "https://dav.example/remote.php/dav/files/ann/", "bob");
+    st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await.unwrap();
+
+    let e1 = ep("e1", "Home", "https://ai.example/v1");
+    st.settings.update(&st.store, move |i| i.ai.endpoints.push(e1)).await.unwrap();
+    let dup = ep("e2", "Other", "https://ai.example/v1/");
+    assert_eq!(
+        field(st.settings.update(&st.store, move |i| i.ai.endpoints.push(dup)).await),
+        Field::AiEndpointDuplicate
+    );
+    let same_name = ep("e2", "Home", "https://two.example/v1");
+    assert_eq!(
+        field(st.settings.update(&st.store, move |i| i.ai.endpoints.push(same_name)).await),
+        Field::AiEndpointNameTaken
+    );
+    // Without a name an endpoint is shown as its host: the same host needs a name.
+    let e3 = ep("e3", "", "https://three.example/v1");
+    st.settings.update(&st.store, move |i| i.ai.endpoints.push(e3)).await.unwrap();
+    let same_host = ep("e4", "", "https://three.example/other/v1");
+    assert_eq!(
+        field(st.settings.update(&st.store, move |i| i.ai.endpoints.push(same_host)).await),
+        Field::AiEndpointNameTaken
+    );
+    let named = ep("e4", "Three, other", "https://three.example/other/v1");
+    st.settings.update(&st.store, move |i| i.ai.endpoints.push(named)).await.unwrap();
+
+    // Duplicates stored before this check existed stay, and other settings still save.
+    let twin =
+        serde_json::to_string(&vec![nc("x", "https://dav.example/", "ann"), nc("y", "https://dav.example/", "ann")])
+            .unwrap();
+    sqlx::query("UPDATE setting SET value = ? WHERE key = 'nextcloud'")
+        .bind(twin)
+        .execute(st.store.pool())
+        .await
+        .unwrap();
+    let again = Settings::load(&st.store).await.unwrap();
+    assert_eq!(again.current().nextcloud.len(), 2);
+    again.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+}

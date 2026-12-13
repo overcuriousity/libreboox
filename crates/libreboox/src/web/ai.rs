@@ -85,20 +85,6 @@ pub(super) fn state_word(st: &AppState) -> &'static str {
     }
 }
 
-/// How an endpoint is called on the page: its name, or its address's host.
-fn shown(e: &AiEndpoint) -> String {
-    match e.name.trim() {
-        "" => e.url.host_str().map_or_else(
-            || e.url.to_string(),
-            |h| match e.url.port() {
-                Some(p) => format!("{h}:{p}"),
-                None => h.to_owned(),
-            },
-        ),
-        n => n.to_owned(),
-    }
-}
-
 /// A dropdown's option value: the endpoint id, a line break (written `&#10;`), the model.
 fn option_value(r: &ModelRef) -> Html {
     Html::join([addr(&r.endpoint), Html::raw("&#10;"), addr(&r.model)])
@@ -158,7 +144,7 @@ fn model_text(ai: &AiSettings, e: &AiEndpoint, model: &str, offered: bool) -> Ht
     }
     if ai.endpoints.len() > 1 {
         t.push_str(" · ");
-        t.push_str(&shown(e));
+        t.push_str(&e.label());
     }
     addr(&t)
 }
@@ -186,7 +172,7 @@ fn model_select(
             if let Some(c) = chosen.filter(|c| c.endpoint == e.id && !models.contains(&c.model)) {
                 options.push(Opt { value: option_value(c), text: model_text(ai, e, &c.model, false), selected: true });
             }
-            Group { label: addr(&shown(e)), options }
+            Group { label: addr(&e.label()), options }
         })
         .collect();
     ModelSelect { name, label, empty, groups, none: chosen.is_none(), required: false }
@@ -315,7 +301,7 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     for e in &ai.endpoints {
         endpoints.push(EndpointRow {
             id: e.id.clone(),
-            label: addr(&shown(e)),
+            label: addr(&e.label()),
             url: addr(e.url.as_str()),
             state: endpoint_state(st, e),
             key_stored: st.store.secret(&ai_key_id(&e.id)).await?.is_some(),
@@ -439,7 +425,7 @@ async fn add_endpoint(State(st): State<AppState>, _ctx: Ctx, Form(mut f): Form<A
         }
     };
     let e = AiEndpoint { id: new_id(), name: f.name.trim().to_owned(), url };
-    let added = shown(&e);
+    let added = e.label();
     let id = e.id.clone();
     if let Err(err) = st.settings.update(&st.store, |i| i.ai.endpoints.push(e)).await {
         return answer(&st, Draft { add: Some(f), ..Draft::default() }.refused("add", err)?, vec![]).await;
@@ -516,7 +502,7 @@ async fn remove_endpoint(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<S
     let key = st.store.secret(&key_id).await?;
     st.store.delete_secret(&key_id).await?;
     forget_legacy_key(&st, &id).await?;
-    let label = shown(&e);
+    let label = e.label();
     removed(&st, &label, Removed::Endpoint(e, index, key)).await
 }
 
