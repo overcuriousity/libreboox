@@ -5,7 +5,7 @@
 use crate::app::AppState;
 use crate::error::Error;
 use crate::settings::{LibrarySettings, dir_of};
-use crate::store::library::SOURCE_UPLOAD;
+use crate::store::library::{SOURCE_TABLET, SOURCE_UPLOAD};
 
 /// Books on one page.
 pub const PAGE_SIZE: u32 = 50;
@@ -34,6 +34,9 @@ pub struct CatalogRow {
     /// "Hidden".
     pub state: String,
     pub created_at: i64,
+    /// Remove (or Hide) is offered. A tablet's book is Download only until the tablet test
+    /// confirms the record shape (spec, "Open for the tablet test").
+    pub can_remove: bool,
 }
 
 /// `query` as a `LIKE` pattern matching it anywhere, literally: `%`, `_` and `\` are escaped with
@@ -100,6 +103,7 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
                 source: Source::Webdav { folder: String::new(), more: 0 },
                 state: "Hidden".to_owned(),
                 created_at: h.hidden_at,
+                can_remove: false,
             })
             .collect();
         return Ok((rows, u64::try_from(total).unwrap_or(0)));
@@ -108,26 +112,28 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
     let labels: Vec<(String, String)> = settings.nextcloud.iter().map(|a| (a.id.clone(), a.label.clone())).collect();
     let total = st.store.catalog_count(&pattern).await?;
     let mut rows = Vec::new();
-    for c in st.store.catalog(&pattern, limit, offset).await? {
-        let b = c.book;
-        let source = if c.source == SOURCE_UPLOAD {
-            Source::Upload
-        } else {
-            let mut folders: Vec<String> = Vec::new();
-            for f in st.store.copies_of(&b.book_id).await? {
-                let name = folder_name(&settings.library, &labels, &f.account, &f.path);
-                if !folders.contains(&name) {
-                    folders.push(name);
+    for b in st.store.catalog(&pattern, limit, offset).await? {
+        let source = match b.source.as_str() {
+            SOURCE_UPLOAD => Source::Upload,
+            SOURCE_TABLET => Source::Tablet,
+            _ => {
+                let mut folders: Vec<String> = Vec::new();
+                for f in st.store.copies_of(&b.book_id).await? {
+                    let name = folder_name(&settings.library, &labels, &f.account, &f.path);
+                    if !folders.contains(&name) {
+                        folders.push(name);
+                    }
                 }
+                if folders.is_empty() {
+                    folders.push(folder_name(&settings.library, &labels, &b.account, &b.path));
+                }
+                Source::Webdav { more: folders.len() - 1, folder: folders.swap_remove(0) }
             }
-            if folders.is_empty() {
-                folders.push(folder_name(&settings.library, &labels, &b.account, &b.path));
-            }
-            Source::Webdav { more: folders.len() - 1, folder: folders.swap_remove(0) }
         };
         rows.push(CatalogRow {
             title: title(&b.name).to_owned(),
-            state: state_words(&b.state, c.removing).to_owned(),
+            state: state_words(&b.state, b.removing).to_owned(),
+            can_remove: source != Source::Tablet && !b.removing,
             book_id: b.book_id,
             name: b.name,
             size: b.size,

@@ -1,6 +1,7 @@
 //! The library mirror (phase 3c): copies the EPUB and PDF files of the owner's WebDAV directories
 //! into the tablet's cloud library. It sends PROPFIND and GET, nothing else: WebDAV is read only.
-//! A minute tick, under the same lock, runs pending folder removals ([`super::removal`]).
+//! A minute tick, under the same lock, runs pending removals ([`super::removal`]) and reads the
+//! books the tablet uploaded ([`super::tablet_books`]).
 //!
 //! A pass first resumes books whose publishing stopped half-way, then reads each directory: a new
 //! or changed file is downloaded into `blobs/tmp/` while its SHA-256 is computed; new bytes become a
@@ -80,6 +81,8 @@ struct Inner {
     removal_wait: std::sync::Mutex<Option<String>>,
     /// "Check now" was asked for and its pass has not started.
     requested: AtomicBool,
+    /// The last minute tick could not read the tablet's changes from Sync Gateway.
+    gateway_down: AtomicBool,
 }
 
 /// Marks a pass as running, for as long as it lives.
@@ -130,6 +133,13 @@ impl Mirror {
     /// A pass started: the "Check now" it answers is no longer pending.
     fn pass_started(&self) {
         self.0.requested.store(false, Ordering::SeqCst);
+    }
+
+    /// Records whether the minute tick could read the tablet's changes from Sync Gateway; true when
+    /// it just failed after working (or at the first failure), so an outage is logged once.
+    pub(crate) fn gateway_failed(&self, failed: bool) -> bool {
+        let was = self.0.gateway_down.swap(failed, Ordering::SeqCst);
+        failed && !was
     }
 
     /// Why the last minute tick left a folder removal unfinished, if it did.
@@ -187,8 +197,8 @@ pub async fn run(st: AppState) {
     }
 }
 
-/// The work of one [`TICK_SECS`] tick, under the mirror's lock: pending folder removals
-/// ([`removal::run_removals`]).
+/// The work of one [`TICK_SECS`] tick, under the mirror's lock: pending removals
+/// ([`removal::run_removals`]), then the books the tablet uploaded ([`super::tablet_books::sync`]).
 async fn on_tick(st: &AppState) {
     let _one = st.library.lock().await;
     let removals = removal::run_removals(st).await;
@@ -206,6 +216,16 @@ async fn on_tick(st: &AppState) {
         ),
         Ok(_) => {}
         Err(e) => tracing::warn!("Library: the pending folder removals could not be read: {e}"),
+    }
+    match super::tablet_books::sync(st).await {
+        Ok(()) => {
+            st.library.gateway_failed(false);
+        }
+        Err(e) => {
+            if st.library.gateway_failed(true) {
+                tracing::warn!("Library: the books the tablet uploaded could not be read: {e}");
+            }
+        }
     }
 }
 

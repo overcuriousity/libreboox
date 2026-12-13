@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM tablet_book WHERE doc_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "f068738f87aca544e8c4ed49e35b1a9ab2524c2e7c33f3fb213227feb14f22dc"
+}

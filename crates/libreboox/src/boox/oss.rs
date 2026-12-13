@@ -777,6 +777,11 @@ pub async fn delete_own_prefix(st: &AppState, prefix: &str) -> Result<usize, Err
     }
 }
 
+/// The size of the object stored at `key`, if one is.
+pub async fn stored_size(st: &AppState, key: &str) -> Result<Option<i64>, Error> {
+    Ok(st.store.blob_meta(key).await?.map(|m| m.size))
+}
+
 /// Copies the stored object `key` into a fresh file in `blobs/tmp/` (see [`tmp_path`]) and returns
 /// it with the copy's SHA-256 (hex). `Ok(None)` for an object that is not stored. The file is opened
 /// under the commit lock and copied after it, so a concurrent replace cannot mix two versions.

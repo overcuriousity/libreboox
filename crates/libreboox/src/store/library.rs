@@ -52,12 +52,37 @@ pub const SOURCE_WEBDAV: &str = "webdav";
 /// [`Store::insert_book_from`]: a book uploaded in the web app.
 pub const SOURCE_UPLOAD: &str = "upload";
 
-/// One book of the catalog: the journal row, its source and whether a Remove or Hide waits.
+/// One book of the catalog: a journalled book (source `webdav` or `upload`) or a book a tablet put
+/// into the cloud library (source `tablet`, `state` "published").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogBook {
-    pub book: BookRow,
+    pub book_id: String,
+    pub name: String,
+    pub size: i64,
     pub source: String,
+    pub state: String,
+    /// A Remove or Hide waits for its Undo window.
     pub removing: bool,
+    /// Where a WebDAV book was found first (empty otherwise).
+    pub account: String,
+    pub path: String,
+    pub created_at: i64,
+}
+
+/// [`CatalogBook::source`] of a book a tablet uploaded.
+pub const SOURCE_TABLET: &str = "tablet";
+
+/// A book a tablet put into the cloud library (`tablet_book`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabletBook {
+    pub doc_id: String,
+    pub book_id: String,
+    pub name: String,
+    pub size: i64,
+    pub ext: String,
+    pub oss_key: String,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// A content hash the mirror does not publish (Hide), with the name it had.
@@ -413,51 +438,70 @@ impl Store {
         Ok(())
     }
 
-    /// Books whose name contains `pattern` (a `LIKE` pattern, `\` escapes), newest first.
+    /// Books (journalled and the tablet's) whose name contains `pattern` (a `LIKE` pattern, `\`
+    /// escapes), newest first.
     pub async fn catalog(&self, pattern: &str, limit: i64, offset: i64) -> Result<Vec<CatalogBook>, Error> {
-        let rows = sqlx::query!(
-            r#"SELECT b.book_id AS "book_id!", b.sha256 AS "sha256!", b.fingerprint, b.size, b.ext, b.name, b.account,
-                      b.path, b.state, b.error, b.published_at, b.created_at, b.updated_at, b.source,
-                      r.book_id IS NOT NULL AS "removing!: bool"
-               FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id
-               WHERE b.name LIKE ?1 ESCAPE '\'
-               ORDER BY b.created_at DESC, b.book_id LIMIT ?2 OFFSET ?3"#,
+        sqlx::query_as!(
+            CatalogBook,
+            r#"SELECT book_id AS "book_id!", name AS "name!", size AS "size!", source AS "source!", state AS "state!",
+                      removing AS "removing!: bool", account AS "account!", path AS "path!",
+                      created_at AS "created_at!"
+               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,
+                            b.account, b.path, b.created_at
+                     FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id
+                     UNION ALL
+                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at
+                     FROM tablet_book t)
+               WHERE name LIKE ?1 ESCAPE '\'
+               ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3"#,
             pattern,
             limit,
             offset
         )
         .fetch_all(self.pool())
         .await
-        .map_err(OcError::from)?;
-        Ok(rows
-            .into_iter()
-            .map(|r| CatalogBook {
-                book: BookRow {
-                    book_id: r.book_id,
-                    sha256: r.sha256,
-                    fingerprint: r.fingerprint,
-                    size: r.size,
-                    ext: r.ext,
-                    name: r.name,
-                    account: r.account,
-                    path: r.path,
-                    state: r.state,
-                    error: r.error,
-                    published_at: r.published_at,
-                    created_at: r.created_at,
-                    updated_at: r.updated_at,
-                },
-                source: r.source,
-                removing: r.removing,
-            })
-            .collect())
+        .map_err(|e| OcError::from(e).into())
     }
 
     pub async fn catalog_count(&self, pattern: &str) -> Result<i64, Error> {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book WHERE name LIKE ? ESCAPE '\'"#, pattern)
-            .fetch_one(self.pool())
+        sqlx::query_scalar!(
+            r#"SELECT (SELECT COUNT(*) FROM library_book WHERE name LIKE ?1 ESCAPE '\')
+                    + (SELECT COUNT(*) FROM tablet_book WHERE name LIKE ?1 ESCAPE '\') AS "n!: i64""#,
+            pattern
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn upsert_tablet_book(&self, t: &TabletBook) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO tablet_book (doc_id, book_id, name, size, ext, oss_key, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(doc_id) DO UPDATE SET book_id = excluded.book_id, name = excluded.name, size = excluded.size,
+               ext = excluded.ext, oss_key = excluded.oss_key, created_at = excluded.created_at,
+               updated_at = excluded.updated_at",
+            t.doc_id,
+            t.book_id,
+            t.name,
+            t.size,
+            t.ext,
+            t.oss_key,
+            t.created_at,
+            t.updated_at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn forget_tablet_book(&self, doc_id: &str) -> Result<(), Error> {
+        sqlx::query!("DELETE FROM tablet_book WHERE doc_id = ?", doc_id)
+            .execute(self.pool())
             .await
-            .map_err(|e| OcError::from(e).into())
+            .map_err(OcError::from)?;
+        Ok(())
     }
 
     /// Asks for a book's Remove (or Hide); the minute tick runs it once `now + UNDO_MS` passed.

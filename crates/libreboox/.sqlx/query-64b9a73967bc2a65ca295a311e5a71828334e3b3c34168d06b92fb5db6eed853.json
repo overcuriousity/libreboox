@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT COUNT(*) FROM library_book WHERE name LIKE ?1 ESCAPE '\\')\n                    + (SELECT COUNT(*) FROM tablet_book WHERE name LIKE ?1 ESCAPE '\\') AS \"n!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "64b9a73967bc2a65ca295a311e5a71828334e3b3c34168d06b92fb5db6eed853"
+}
