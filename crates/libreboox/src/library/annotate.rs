@@ -641,8 +641,9 @@ fn parse_value(b: &[u8], i: usize, depth: usize) -> Option<(usize, Option<i64>)>
 /// (whose decoders are unbounded). Only no filter or a single `/FlateDecode` is read; the inflate
 /// is bounded (a stream that is not zlib is retried as raw deflate after its two header bytes,
 /// bounded too, as lopdf would), then a TIFF (2) or PNG (10 to 15) predictor with one 8-bit colour
-/// and `/Columns` equal to `row` is undone. Anything else is refused.
-fn xref_stream_content(stream: &Stream, cap: usize, row: usize) -> Option<Vec<u8>> {
+/// and `/Columns` equal to `row` is undone for the `rows` rows the entries need (bytes after them
+/// are ignored). Anything else is refused.
+fn xref_stream_content(stream: &Stream, cap: usize, row: usize, rows: usize) -> Option<Vec<u8>> {
     use std::io::Read;
     let filter = match stream.dict.get(b"Filter") {
         Err(_) => None,
@@ -694,24 +695,24 @@ fn xref_stream_content(stream: &Stream, cap: usize, row: usize) -> Option<Vec<u8
     match predictor {
         1 => Some(data),
         2 => {
-            for r in data.chunks_exact_mut(row.max(1)) {
+            for r in data.chunks_exact_mut(row.max(1)).take(rows) {
                 for i in 1..r.len() {
                     r[i] = r[i].wrapping_add(r[i - 1]);
                 }
             }
             Some(data)
         }
-        10..=15 => png_unpredict(&data, row),
+        10..=15 => png_unpredict(&data, row, rows),
         _ => None,
     }
 }
 
-/// PNG-predicted rows of `row` bytes (each led by its filter type, one byte per pixel) decoded;
-/// a trailing partial row is dropped.
-fn png_unpredict(data: &[u8], row: usize) -> Option<Vec<u8>> {
+/// The first `rows` PNG-predicted rows of `row` bytes (each led by its filter type, one byte per
+/// pixel) decoded; bytes after them are ignored.
+fn png_unpredict(data: &[u8], row: usize, rows: usize) -> Option<Vec<u8>> {
     let mut out: Vec<u8> = Vec::with_capacity(data.len());
     let mut prev = vec![0u8; row];
-    for chunk in data.chunks_exact(row + 1) {
+    for chunk in data.chunks_exact(row + 1).take(rows) {
         let (kind, line) = chunk.split_first()?;
         let mut cur = vec![0u8; row];
         for i in 0..row {
@@ -794,7 +795,7 @@ fn xref_stream_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::X
     }
     let row = w.iter().sum::<usize>();
     let cap = usize::try_from(count).ok()?.checked_mul(row + 1)?.checked_add(XREF_SLACK)?;
-    let content = xref_stream_content(stream, cap, row)?;
+    let content = xref_stream_content(stream, cap, row, usize::try_from(count).ok()?)?;
     let field = |b: &[u8]| b.iter().fold(0u64, |v, c| v << 8 | u64::from(*c));
     let mut rows = content.chunks_exact(row.max(1));
     let mut out = Vec::new();
@@ -1414,8 +1415,9 @@ mod tests {
         RawBomb,
         /// Flate inside ASCII85: a filter chain.
         Chain,
-        /// Flate with a predictor: `(predictor, colors)`.
-        Predicted(i64, i64),
+        /// Flate with a predictor: `(predictor, colors, padded)`, padded with 1 000 bytes of 0xA5
+        /// after the predicted rows.
+        Predicted(i64, i64, bool),
     }
 
     /// [`hybrid`] with another hidden cross-reference stream.
@@ -1487,7 +1489,7 @@ mod tests {
                 entries = ascii85(&deflate(entries));
                 (7, "/Filter[/ASCII85Decode/FlateDecode]", "4 3")
             }
-            Xs::Predicted(predictor, colors) => {
+            Xs::Predicted(predictor, colors, padded) => {
                 let rows: Vec<&[u8]> = entries.chunks(7).collect();
                 let mut coded = Vec::new();
                 for (k, r) in rows.iter().enumerate() {
@@ -1501,6 +1503,9 @@ mod tests {
                             r.iter().enumerate().map(|(i, c)| c.wrapping_sub(if k == 0 { 0 } else { rows[k - 1][i] })),
                         );
                     }
+                }
+                if padded {
+                    coded.extend([0xA5u8; 1000]);
                 }
                 entries = deflate(coded);
                 let parms =
@@ -1674,7 +1679,7 @@ mod tests {
     /// header, a filter chain, or a predictor with more than one colour is refused.
     #[test]
     fn hybrid_xrefstm_filters_refused() {
-        for mode in [Xs::RawBomb, Xs::Chain, Xs::Predicted(12, 3)] {
+        for mode in [Xs::RawBomb, Xs::Chain, Xs::Predicted(12, 3, false)] {
             let dir = tempfile::tempdir().unwrap();
             let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
             std::fs::write(&input, hybrid_with(mode)).unwrap();
@@ -1686,17 +1691,30 @@ mod tests {
         }
     }
 
-    /// PNG (Up, as predictor 12) and TIFF (2) predictors on a hidden stream are decoded.
+    /// PNG (Up, as predictor 12) and TIFF (2) predictors on a hidden stream are decoded; bytes
+    /// after the predicted rows are ignored.
     #[test]
     fn hybrid_predicted_xrefstm_read() {
-        for predictor in [12, 2] {
+        for (predictor, padded) in [(12, false), (2, false), (12, true), (2, true)] {
             let dir = tempfile::tempdir().unwrap();
             let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
-            std::fs::write(&input, hybrid_with(Xs::Predicted(predictor, 1))).unwrap();
-            qpdf_clean(&input);
+            std::fs::write(&input, hybrid_with(Xs::Predicted(predictor, 1, padded))).unwrap();
+            if !padded {
+                // qpdf, stricter, warns about the padding.
+                qpdf_clean(&input);
+            }
             let s = [stroke("p", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
-            assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0, "predictor {predictor}");
-            assert_eq!(annots(&Document::load(&out).unwrap(), (4, 0)).len(), 1);
+            assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0, "predictor {predictor} padded {padded}");
+            if padded {
+                // lopdf cannot reload this output (it reads the padded stream strictly): page 4,
+                // rewritten in the update, carries the annotation.
+                let bytes = std::fs::read(&out).unwrap();
+                let update = &bytes[std::fs::metadata(&input).unwrap().len() as usize..];
+                assert!(update.windows(8).any(|w| w == b"4 0 obj\n"));
+                assert!(update.windows(11).any(|w| w == b"libreboox:p"));
+            } else {
+                assert_eq!(annots(&Document::load(&out).unwrap(), (4, 0)).len(), 1);
+            }
         }
     }
 
