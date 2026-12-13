@@ -311,7 +311,19 @@ fn page_with_annots(doc: &Document, page: ObjectId, names: &HashSet<Vec<u8>>) ->
 /// whose `/Annots` is not an array; when nothing is drawn, `out` is a byte copy of the original.
 /// Blocking; the server uses [`annotate`].
 pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<AnnotateReport, AnnotateError> {
-    let mut bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
+    let file = std::fs::File::open(original).map_err(|_| AnnotateError("unreadable PDF"))?;
+    annotate_file(file, strokes, out)
+}
+
+/// [`annotate_pdf`] on an open file (or what of it `file` yields), read whole.
+fn annotate_file(
+    mut file: impl std::io::Read,
+    strokes: &[Stroke],
+    out: &Path,
+) -> Result<AnnotateReport, AnnotateError> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| AnnotateError("unreadable PDF"))?;
+    drop(file);
     // lopdf reads the bytes with every `/XRefStm` renamed, put back right after; `load_hidden` adds
     // what those streams list, and the update is written after the original bytes.
     let renamed = hide_xrefstm(&mut bytes)?;
@@ -327,7 +339,8 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
         return Err(AnnotateError("PDF object numbers exhausted"));
     }
     let (doc, xrefstm) = load_hidden(&bytes, doc)?;
-    let doc = restore_renamed(&bytes, doc, &renamed)?;
+    let positions: Vec<usize> = renamed.iter().map(|(p, _)| *p).collect();
+    let doc = restore_renamed(&bytes, doc, &positions)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
     if pages.is_empty() {
         return Err(AnnotateError("PDF has no pages"));
@@ -378,7 +391,7 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
         update.objects.insert(page, Object::Dictionary(dict));
     }
     let written = if report.strokes == 0 {
-        std::fs::copy(original, out).map(|_| ())
+        std::fs::write(out, &bytes)
     } else {
         // Objects lopdf read while renamed could hold a renamed byte (a `trailer` inside a
         // string): output with more renamed keys than the original had is refused.
@@ -545,19 +558,47 @@ fn section_dict(buf: &[u8], at: usize) -> Option<(bool, DictInts)> {
 /// renamed. Every
 /// `trailer` keyword counts, whatever chain is followed; [`save`] refuses output that would carry
 /// a renamed byte.
-fn hide_xrefstm(bytes: &mut [u8]) -> Result<Vec<usize>, AnnotateError> {
-    let renamed = xrefstm_keys(bytes)?;
-    for pos in &renamed {
-        bytes[*pos..*pos + HIDDEN_KEY.len()].copy_from_slice(HIDDEN_KEY);
+fn hide_xrefstm(bytes: &mut [u8]) -> Result<Vec<(usize, Vec<u8>)>, AnnotateError> {
+    let mut renamed = Vec::new();
+    for pos in xrefstm_keys(bytes)? {
+        // The whole key, however spelled (`/XRefSt#6d` is `/XRefStm`), becomes `/XRefSt_` and
+        // underscores to its length.
+        let end = name(bytes, pos + 1).0;
+        renamed.push((pos, bytes[pos..end].to_vec()));
+        bytes[pos..pos + HIDDEN_KEY.len()].copy_from_slice(HIDDEN_KEY);
+        bytes[pos + HIDDEN_KEY.len()..end].fill(b'_');
     }
     Ok(renamed)
 }
 
-/// Puts back the `/XRefStm` keys [`hide_xrefstm`] renamed at `renamed`.
-fn unhide(bytes: &mut [u8], renamed: &[usize]) {
-    for pos in renamed {
-        bytes[*pos..*pos + 8].copy_from_slice(b"/XRefStm");
+/// Puts back the exact bytes [`hide_xrefstm`] renamed.
+fn unhide(bytes: &mut [u8], renamed: &[(usize, Vec<u8>)]) {
+    for (pos, original) in renamed {
+        bytes[*pos..*pos + original.len()].copy_from_slice(original);
     }
+}
+
+/// A name's end and its decoded bytes, read as lopdf reads it from `i` (after the `/`): regular
+/// characters, `#` and two hex digits for one byte; a `#` without them ends it.
+fn name(b: &[u8], mut i: usize) -> (usize, Vec<u8>) {
+    let mut out = Vec::new();
+    while let Some(&c) = b.get(i) {
+        if c == b'#' {
+            let hex = b
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .filter(|h| h.bytes().all(|d| d.is_ascii_hexdigit()));
+            let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) else { break };
+            out.push(v);
+            i += 3;
+        } else if is_regular(c) {
+            out.push(c);
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (i, out)
 }
 
 /// Where the `/XRefStm` keys [`hide_xrefstm`] renames are, ascending (read-only: nothing to undo
@@ -751,8 +792,7 @@ fn parse_dict_reach(b: &[u8], i: usize, depth: usize, reach: &mut usize) -> Opti
         if *b.get(i)? != b'/' {
             return None;
         }
-        let end = regular_end(b, i + 1);
-        let key = b[i + 1..end].to_vec();
+        let (end, key) = name(b, i + 1);
         let (next, int) = parse_value(b, end, depth, reach)?;
         if let Some(v) = int {
             out.insert(key, (v, i));
@@ -806,7 +846,7 @@ fn parse_value(b: &[u8], i: usize, depth: usize, reach: &mut usize) -> Option<(u
                 }
             }
         }
-        b'/' => Some((regular_end(b, i + 1), None)),
+        b'/' => Some((name(b, i + 1).0, None)),
         _ if is_regular(c) => {
             let end = regular_end(b, i);
             *reach = (*reach).max(end);
@@ -1127,18 +1167,20 @@ fn child_memory(size: u64) -> u64 {
 /// `libreboox extract` does but to [`child_memory`] of address space, draws the strokes and prints the [`AnnotateReport`] as JSON. Exit 0
 /// on success, 2 on any failure (`out` removed). No logger is installed and nothing else is written.
 pub fn run_child(input: &Path, strokes: &Path, out: &Path) -> ExitCode {
-    // The input is held whole and lopdf copies its streams: the limit grows with the input's size
-    // (read before the limit is set).
-    let Ok(size) = std::fs::metadata(input).map(|m| m.len()) else {
+    // The input is held whole and lopdf copies its streams: the limit grows with the input's size,
+    // taken from the open file before the limit is set; no more than that size of the same file
+    // is read.
+    let Ok((file, size)) = std::fs::File::open(input).and_then(|f| f.metadata().map(|m| (f, m.len()))) else {
         return ExitCode::from(EXIT_FAILED);
     };
     if !extract::limit_child_to(child_memory(size)) {
         return ExitCode::from(EXIT_FAILED);
     }
-    let work = || -> Option<AnnotateReport> {
+    let work = move || -> Option<AnnotateReport> {
         let strokes: Vec<Stroke> = serde_json::from_slice(&std::fs::read(strokes).ok()?).ok()?;
         // The parser may panic on a broken file; a panic is a failure.
-        std::panic::catch_unwind(|| annotate_pdf(input, &strokes, out)).ok()?.ok()
+        let input = std::io::Read::take(file, size);
+        std::panic::catch_unwind(move || annotate_file(input, &strokes, out)).ok()?.ok()
     };
     let printed = work().and_then(|report| {
         let json = serde_json::to_vec(&report).ok()?;
@@ -2172,6 +2214,103 @@ mod tests {
         let s = [stroke("o", &page_key("pdf-4-0"), 2, &[(1.0, 1.0, 1.0)])];
         assert!(annotate_pdf(&input, &s, &out).is_err());
         assert!(!out.exists());
+    }
+
+    /// `bytes` with the last `/XRefStm` key spelled `/XRefSt#6d` (lopdf decodes `#xx`); only bytes
+    /// after it move, so it must be in the newest section.
+    fn escaped_xrefstm(mut bytes: Vec<u8>) -> Vec<u8> {
+        let at = bytes.windows(8).rposition(|w| w == b"/XRefStm").unwrap();
+        bytes.splice(at..at + 8, b"/XRefSt#6d".iter().copied());
+        bytes
+    }
+
+    /// `base` with a third party's update as a cross-reference stream (object 9) whose dictionary
+    /// names a hidden stream with `/XRefSt#6d`: `bomb`, written as object 8, else the base's own.
+    fn stream_update_escaped(base: &[u8], bomb: Option<Vec<u8>>) -> Vec<u8> {
+        let num = |key: &[u8]| -> usize {
+            let at = base.windows(key.len()).rposition(|w| w == key).unwrap() + key.len();
+            let d: Vec<u8> =
+                base[at..].iter().copied().skip_while(u8::is_ascii_whitespace).take_while(u8::is_ascii_digit).collect();
+            std::str::from_utf8(&d).unwrap().parse().unwrap()
+        };
+        let (prev, mut xrefstm) = (num(b"startxref"), num(b"/XRefStm"));
+        let mut bytes = base.to_vec();
+        if let Some(content) = bomb {
+            xrefstm = bytes.len();
+            bytes.extend_from_slice(
+                format!(
+                    "8 0 obj\n<</Type/XRef/Size 9/W[1 4 2]/Index[8 1]/Filter/FlateDecode/Length {}>>stream\n",
+                    content.len()
+                )
+                .as_bytes(),
+            );
+            bytes.extend_from_slice(&content);
+            bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        }
+        let at = bytes.len();
+        let mut entry = vec![1u8];
+        entry.extend(u32::try_from(at).unwrap().to_be_bytes());
+        entry.extend(0u16.to_be_bytes());
+        bytes.extend_from_slice(
+            format!("9 0 obj\n<</Type/XRef/Size 10/W[1 4 2]/Index[9 1]/Root 1 0 R/Prev {prev}/XRefSt#6d {xrefstm}/Length 7>>stream\n")
+                .as_bytes(),
+        );
+        bytes.extend_from_slice(&entry);
+        bytes.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+        bytes
+    }
+
+    /// `/XRefSt#6d` is `/XRefStm` (as lopdf reads it), in a table trailer and in a cross-reference
+    /// stream's dictionary: a bomb behind it is refused fast, a padded stream is read.
+    #[test]
+    fn escaped_xrefstm_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let s = [stroke("e", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        let bombs = [
+            escaped_xrefstm(update_with_tail(&hybrid(), Some(zero_bomb(512)))),
+            stream_update_escaped(&hybrid(), Some(zero_bomb(512))),
+        ];
+        for (k, bytes) in bombs.into_iter().enumerate() {
+            std::fs::write(&input, &bytes).unwrap();
+            let started = std::time::Instant::now();
+            assert!(annotate_pdf(&input, &s, &out).is_err(), "bomb {k}");
+            assert!(started.elapsed() < std::time::Duration::from_secs(1), "bomb {k} took {:?}", started.elapsed());
+            assert!(!out.exists());
+        }
+        let padded = [
+            escaped_xrefstm(hybrid_with(Xs::Predicted(12, 1, true))),
+            stream_update_escaped(&hybrid_with(Xs::Predicted(12, 1, true)), None),
+        ];
+        for (k, bytes) in padded.into_iter().enumerate() {
+            std::fs::write(&input, &bytes).unwrap();
+            assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0, "padded {k}");
+            let written = std::fs::read(&out).unwrap();
+            assert!(written.starts_with(&bytes), "padded {k}");
+            assert!(!written[bytes.len()..].windows(7).any(|w| w == b"XRefSt_"), "padded {k}");
+        }
+    }
+
+    /// `/Pre#76` is `/Prev`: the chain goes on through it to the section naming the hidden stream.
+    #[test]
+    fn escaped_prev_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let base = hybrid();
+        let prev = {
+            let at = base.windows(9).rposition(|w| w == b"startxref").unwrap() + 10;
+            let d: Vec<u8> = base[at..].iter().copied().take_while(u8::is_ascii_digit).collect();
+            String::from_utf8(d).unwrap()
+        };
+        let mut bytes = base.clone();
+        let xref = bytes.len();
+        bytes.extend_from_slice(
+            format!("xref\n0 1\n0000000000 65535 f\r\ntrailer\n<</Size 7/Root 1 0 R/Pre#76 {prev}>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        std::fs::write(&input, &bytes).unwrap();
+        let s = [stroke("v", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0);
+        assert!(std::fs::read(&out).unwrap().starts_with(&bytes));
     }
 
     /// The child's address space: 1 GiB plus twice the input's size.
