@@ -1085,3 +1085,226 @@ async fn every_owner_page_carries_the_disclaimer_in_its_footer() {
         assert!(page.contains(&format!("<footer><small>{DISCLAIMER}</small></footer>")), "{path}: {page}");
     }
 }
+
+// ---- Integrations: Library ----
+
+/// The status fragment, as htmx polls it.
+async fn library_status(h: &Harness) -> String {
+    let res = h
+        .send(
+            h.req(Method::GET, "/integrations/library/status")
+                .header("hx-request", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    let findings = oc_check::check_html_for(&html, ORIGIN);
+    assert!(findings.is_empty(), "{findings:?}");
+    html
+}
+
+/// The Library section of an Integrations page or fragment.
+fn library_section(html: &str) -> &str {
+    let start = html.find("aria-labelledby=\"library\"").expect("the Library section");
+    let rest = &html[start..];
+    &rest[..rest.find("aria-labelledby=\"templates\"").unwrap_or(rest.len())]
+}
+
+fn book(id: &str, name: &str, state: &str, at: i64) -> libreboox::store::library::BookRow {
+    libreboox::store::library::BookRow {
+        book_id: id.into(),
+        sha256: format!("sha-{id}"),
+        fingerprint: format!("fp-{id}"),
+        size: 10,
+        ext: "epub".into(),
+        name: name.into(),
+        account: "acc".into(),
+        path: name.into(),
+        state: state.into(),
+        error: None,
+        published_at: None,
+        created_at: at,
+        updated_at: at,
+    }
+}
+
+#[tokio::test]
+async fn library_add_remove_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    // The three spellings are one folder; the form's checkbox is off unless sent.
+    let html = h
+        .fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "/books//"), ("subfolders", "on")]))
+        .await;
+    assert!(library_section(&html).contains("Home · "), "{html}");
+    let dirs = h.settings.current().library.dirs.clone();
+    assert_eq!(dirs.len(), 1);
+    assert_eq!((dirs[0].account.as_str(), dirs[0].path.as_str(), dirs[0].subfolders), (acc.as_str(), "books", true));
+    assert!(!dirs[0].id.is_empty());
+    let again = h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "books")])).await;
+    assert!(again.contains("not listed yet"), "{again}");
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
+    // A second folder gets its own id; the checkbox toggles.
+    h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "")])).await;
+    let dirs = h.settings.current().library.dirs.clone();
+    assert_eq!(dirs.len(), 2);
+    assert_ne!(dirs[0].id, dirs[1].id);
+    let id = dirs[0].id.clone();
+    h.fragment(&format!("/integrations/library/dirs/{id}/subfolders"), "").await;
+    assert!(!h.settings.current().library.dirs[0].subfolders);
+    h.fragment(&format!("/integrations/library/dirs/{id}/subfolders"), &form(&[("subfolders", "on")])).await;
+    assert!(h.settings.current().library.dirs[0].subfolders);
+    assert_eq!(h.post("/integrations/library/dirs/nope/subfolders", "").await.status(), StatusCode::NOT_FOUND);
+    // The account cannot go while a folder uses it.
+    let html = h.fragment(&format!("/integrations/webdav/{acc}/remove"), "").await;
+    assert!(html.contains("This account is used by a library folder. Remove the folder first."), "{html}");
+    assert_eq!(h.settings.current().nextcloud.len(), 1);
+    // Removing a folder keeps its books.
+    h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
+    let html = h.fragment(&format!("/integrations/library/dirs/{id}/remove"), "").await;
+    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
+    assert_eq!(h.post("/integrations/library/dirs/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
+    let books = h.store.recent_books(20).await.unwrap();
+    assert_eq!(books.len(), 1);
+    let page = h.page("/integrations").await;
+    assert!(library_section(&page).contains("Dune.epub"), "{page}");
+    assert!(library_section(&page).contains("In library"), "{page}");
+}
+
+#[tokio::test]
+async fn library_rejects_bad_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    for (account, path) in [("nope", "books"), ("", "books"), (acc.as_str(), "a/../b")] {
+        let html = h.fragment("/integrations/library/dirs", &form(&[("account", account), ("path", path)])).await;
+        assert!(html.contains("Choose a WebDAV account and a folder"), "{account} {path}: {html}");
+        assert!(h.settings.current().library.dirs.is_empty());
+    }
+    for minutes in ["4", "1441", "abc", ""] {
+        let html = h.fragment("/integrations/library/interval", &form(&[("minutes", minutes)])).await;
+        assert!(html.contains("Enter 5 to 1440 minutes."), "{minutes}: {html}");
+        assert_eq!(h.settings.current().library.poll_minutes, 30, "{minutes}");
+    }
+    let html = h.fragment("/integrations/library/interval", &form(&[("minutes", "60")])).await;
+    assert!(!html.contains("Enter 5 to 1440 minutes."));
+    assert_eq!(h.settings.current().library.poll_minutes, 60);
+}
+
+#[tokio::test]
+async fn library_check_now_triggers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = None;
+    let h = harness_with(dir.path(), &closed_port(), true, |st| state = Some(st.clone())).await;
+    let acc = h.add_account("Dead", &format!("{}/", closed_port()), APP_PASSWORD).await;
+    h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "books")])).await;
+    let id = h.settings.current().library.dirs[0].id.clone();
+    let task = tokio::spawn(libreboox::library::run(state.unwrap()));
+    let checked =
+        async || h.store.dir_statuses().await.unwrap().iter().find(|s| s.dir_id == id).and_then(|s| s.checked_at);
+    let wait = async |old: Option<i64>| {
+        for _ in 0..200 {
+            if let Some(at) = checked().await.filter(|at| Some(*at) != old) {
+                return at;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no check happened");
+    };
+    let first = wait(None).await;
+    // The next scheduled pass is 30 minutes away: only the button can start one now.
+    h.now.fetch_add(100, Ordering::SeqCst);
+    let html = h.fragment("/integrations/library/check", "").await;
+    assert!(html.contains("id=\"library-status\""), "{html}");
+    assert!(html.contains("Checking"), "{html}");
+    let second = wait(Some(first)).await;
+    assert!(second > first);
+    // The failing listing shows as an error, with its time.
+    let html = library_status(&h).await;
+    assert!(html.contains("oc-status--danger"), "{html}");
+    task.abort();
+}
+
+#[tokio::test]
+async fn library_status_shows_notes_apart_from_errors_and_skips() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "a")])).await;
+    h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "b")])).await;
+    h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "c")])).await;
+    let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
+    let limit = libreboox::library::mirror::LIMIT_NOTE;
+    h.store
+        .set_dir_status(&ids[0], 1_800_000_000_000, Some(&format!("2 subfolder(s) could not be read. {limit}")))
+        .await
+        .unwrap();
+    h.store.set_dir_status(&ids[1], 1_800_000_000_000, Some("The server did not answer.")).await.unwrap();
+    h.store.set_dir_status(&ids[2], 1_800_000_000_000, None).await.unwrap();
+    let html = library_status(&h).await;
+    assert!(html.contains(limit), "{html}");
+    assert_eq!(html.matches("oc-status--danger").count(), 1, "{html}");
+    assert!(html.contains("The server did not answer."), "{html}");
+    // Books, newest first, with the owner's words; skipped files by reason.
+    h.store.insert_book(&book("b1", "Old.epub", "published", 1)).await.unwrap();
+    h.store.insert_book(&book("b2", "Mid.epub", "record", 2)).await.unwrap();
+    h.store.insert_book(&book("b3", "New.pdf", "blocked", 3)).await.unwrap();
+    for (name, note) in [("x1", "too_large"), ("x2", "too_large"), ("x3", "invalid"), ("x4", "fingerprint_taken")] {
+        let f = libreboox::store::library::FileRow {
+            account: acc.clone(),
+            path: name.into(),
+            size: 1,
+            etag: None,
+            modified: None,
+            sha256: None,
+            note: Some(note.into()),
+            seen_at: 1,
+        };
+        h.store.upsert_library_file(&f).await.unwrap();
+    }
+    let html = library_status(&h).await;
+    let (new, mid, old) =
+        (html.find("New.pdf").unwrap(), html.find("Mid.epub").unwrap(), html.find("Old.epub").unwrap());
+    assert!(new < mid && mid < old, "{html}");
+    assert!(html.contains("Not added: record already used on the tablet"), "{html}");
+    assert!(html.contains("Waiting") && html.contains("In library"), "{html}");
+    for want in [
+        "2 too large",
+        "1 not a valid EPUB/PDF",
+        "1 same fingerprint as another book",
+        "1 record already used on the tablet",
+    ] {
+        assert!(html.contains(want), "{want}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn library_page_no_nextcloud() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "books")])).await;
+    let page = h.page("/integrations").await;
+    let lib = library_section(&page);
+    assert!(lib.contains("Include subfolders") && lib.contains("Also read every folder inside it."), "{lib}");
+    assert!(!lib.to_lowercase().contains("nextcloud"), "{lib}");
+    let status = library_status(&h).await;
+    assert!(!status.to_lowercase().contains("nextcloud"), "{status}");
+    for uri in ["/integrations/library/dirs", "/integrations/library/check", "/integrations/library/interval"] {
+        let r = h
+            .send(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(uri)
+                    .header(header::HOST, HOST)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await;
+        assert_ne!(r.status(), StatusCode::OK, "{uri} needs sign-in");
+    }
+}

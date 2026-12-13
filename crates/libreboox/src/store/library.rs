@@ -195,6 +195,26 @@ impl Store {
         Ok(())
     }
 
+    /// Skipped files by reason (`too_large`, `invalid`, `fingerprint_taken`) and their counts.
+    pub async fn skipped_counts(&self) -> Result<Vec<(String, i64)>, Error> {
+        let rows = sqlx::query!(
+            r#"SELECT note AS "note!", COUNT(*) AS "n!: i64" FROM library_file
+               WHERE sha256 IS NULL AND note IS NOT NULL GROUP BY note ORDER BY note"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(rows.into_iter().map(|r| (r.note, r.n)).collect())
+    }
+
+    /// Books that were not added because their record id is in use on the tablet.
+    pub async fn blocked_count(&self) -> Result<i64, Error> {
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book WHERE state = 'blocked'"#)
+            .fetch_one(self.pool())
+            .await
+            .map_err(|e| OcError::from(e).into())
+    }
+
     pub async fn dir_statuses(&self) -> Result<Vec<DirStatus>, Error> {
         sqlx::query_as!(
             DirStatus,

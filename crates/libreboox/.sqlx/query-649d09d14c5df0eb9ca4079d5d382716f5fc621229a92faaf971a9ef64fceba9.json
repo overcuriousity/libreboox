@@ -1,0 +1,33 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT note AS \"note!\", COUNT(*) AS \"n!: i64\" FROM library_file\n               WHERE sha256 IS NULL AND note IS NOT NULL GROUP BY note ORDER BY note",
+  "describe": {
+    "columns": [
+      {
+        "name": "note!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "name": "n!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "649d09d14c5df0eb9ca4079d5d382716f5fc621229a92faaf971a9ef64fceba9"
+}

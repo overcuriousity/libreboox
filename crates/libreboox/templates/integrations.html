@@ -43,6 +43,44 @@
     </form>
     {%- endif %}
   </section>
+  <section class="oc-stack" aria-labelledby="library">
+    <h2 class="oc-text-section" id="library">Library</h2>
+    {%- if lib.dirs.is_empty() %}
+    <div class="oc-empty"><p>No folders yet. Add one below.</p></div>
+    {%- else %}
+    <div class="oc-table-wrap">
+    <table class="oc-table">
+    <thead><tr><th scope="col">Folder</th><th scope="col">Include subfolders</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {%- for d in lib.dirs %}
+    <tr>
+    <td>{{ d.label }} · <span class="oc-mono">{{ d.path }}</span></td>
+    <td><input type="checkbox" id="lib-sub-{{ d.id }}" name="subfolders" aria-label="Include subfolders" aria-describedby="lib-sub-hint-{{ d.id }}"{% if d.subfolders %} checked{% endif %} hx-post="/integrations/library/dirs/{{ d.id }}/subfolders" hx-trigger="change" hx-target="#integrations" hx-swap="outerHTML"> <span class="oc-secondary" id="lib-sub-hint-{{ d.id }}">Also read every folder inside it.</span></td>
+    <td class="oc-col-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/library/dirs/{{ d.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></td>
+    </tr>
+    {%- endfor %}
+    </tbody>
+    </table>
+    </div>
+    {%- endif %}
+    {%- if let Some(s) = lib.add_account %}
+    <form class="oc-form" hx-post="/integrations/library/dirs" hx-target="#integrations" hx-swap="outerHTML">
+      {{ s }}
+      <div class="oc-field"><label for="lib-path">Folder</label><input class="oc-input oc-mono" id="lib-path" name="path" value="{{ lib.add_path }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="lib-path-hint"><span class="oc-secondary" id="lib-path-hint">Books in this folder appear in the tablet's Library.</span></div>
+      <div class="oc-field"><label><input type="checkbox" name="subfolders"{% if lib.add_subfolders %} checked{% endif %}> Include subfolders</label><span class="oc-secondary">Also read every folder inside it.</span></div>
+      {%- if let Some(e) = self.err("library-dir") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add folder</span></button></div>
+    </form>
+    {%- else %}
+    <p class="oc-secondary">Add a WebDAV account first.</p>
+    {%- endif %}
+    <form class="oc-form" hx-post="/integrations/library/interval" hx-target="#integrations" hx-swap="outerHTML">
+      <div class="oc-field"><label for="lib-minutes">Check every (minutes)</label><input class="oc-input" id="lib-minutes" name="minutes" type="number" inputmode="numeric" min="5" max="1440" value="{{ lib.minutes }}" required></div>
+      {%- if let Some(e) = self.err("library-interval") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button></div>
+    </form>
+    {{ lib.status }}
+  </section>
   <section class="oc-stack" aria-labelledby="templates">
     <h2 class="oc-text-section" id="templates">Templates</h2>
     <p class="oc-secondary">Files in this folder are public. The Template Hub serves them to anyone who knows this server's name.</p>

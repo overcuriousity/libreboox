@@ -42,6 +42,21 @@ pub const MAX_FILES: usize = 10_000;
 /// A directory's status after a limit was hit; not an error.
 pub const LIMIT_NOTE: &str = "Stopped at the limit.";
 
+/// Whether a directory status is only a note (a limit, or unreadable subfolders or files), not a
+/// failing listing. The texts are the ones [`mirror_dir`] writes.
+pub fn is_note(status: &str) -> bool {
+    let rest = status.replace(LIMIT_NOTE, "");
+    let mut sentences = rest.split('.').map(str::trim).filter(|s| !s.is_empty()).peekable();
+    let some = sentences.peek().is_some() || status.contains(LIMIT_NOTE);
+    some && sentences.all(|s| {
+        s.strip_suffix("could not be read").is_some_and(|h| {
+            h.trim_end().split_once(' ').is_some_and(|(n, what)| {
+                n.chars().all(|c| c.is_ascii_digit()) && !n.is_empty() && matches!(what, "subfolder(s)" | "file(s)")
+            })
+        })
+    })
+}
+
 /// The mirror's handle in [`AppState`]: "check now" and the one-pass-at-a-time lock.
 #[derive(Clone, Default)]
 pub struct Mirror(Arc<Inner>);
