@@ -58,6 +58,9 @@ const OWNED: &[(&str, &str, u16, &str)] = &[
     ("GET", "/api/1/service/asr/result/5e3a91c0aa", 404, "refused"),
 ];
 
+/// Owned routes whose feature is implemented; each feature's own test file covers them.
+const SERVED: &[&str] = &["/api/v2/service/ai/meetings/minutes"];
+
 #[tokio::test]
 async fn stubs_answer_as_today() {
     let dir = tempfile::tempdir().unwrap();
@@ -70,6 +73,10 @@ async fn stubs_answer_as_today() {
         ("HEAD", "/api/v2/service/ai/modelConfig", 404, "refused"),
     ];
     for (m, path, status, category) in OWNED.iter().chain(extra) {
+        // Routes a feature task has implemented answer per their own tests (ai_<feature>.rs).
+        if SERVED.contains(path) {
+            continue;
+        }
         let method = Method::from_bytes(m.as_bytes()).unwrap();
         let (s, _, b) = h.call(method, path, true, Some("application/json"), "{}").await;
         assert_eq!(s.as_u16(), *status, "{m} {path}");
