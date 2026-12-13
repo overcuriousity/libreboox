@@ -294,6 +294,26 @@ mod tests {
         assert!(!out[0].pen());
     }
 
+    /// An archive written as a stream (sizes and CRC in a data descriptor after the data) whose
+    /// descriptor is not where or what it should be: the central directory is what counts.
+    #[test]
+    fn misplaced_data_descriptor_read() {
+        use std::io::Write;
+        let entry = list(&[S::new("a", "100", "sp", "r1")]);
+        let mut z = zip::ZipWriter::new_stream(Vec::new());
+        let o = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        z.start_file("shape0.pb", o).unwrap();
+        z.write_all(&entry).unwrap();
+        let mut bytes = z.finish().unwrap().into_inner();
+        assert_eq!(bytes[6] & 0x08, 0x08, "a data descriptor follows the entry");
+        let at = bytes.windows(4).position(|w| w == b"PK\x07\x08").expect("descriptor signature");
+        // The descriptor's CRC and sizes are wrong: as if it had been written somewhere else.
+        bytes[at + 4..at + 16].fill(0xA5);
+        let out = decode_shapes(&[bytes]).unwrap();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].unique_id, "a");
+    }
+
     #[test]
     fn broken_input_is_refused() {
         assert!(decode_shapes(&[b"not a zip".to_vec()]).is_err());

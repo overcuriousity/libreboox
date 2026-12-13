@@ -12,6 +12,7 @@ use super::shape::decode_shapes;
 use crate::app::AppState;
 use crate::boox::oss::{self, ObjectInfo};
 use crate::error::Error;
+use crate::gateway::Changes;
 
 /// Objects under a book's `shape/` and `point/` together.
 const OBJECTS_MAX: usize = 20_000;
@@ -220,17 +221,33 @@ impl Loader<'_> {
 }
 
 /// Reads the reading records' changes (`<uid>-READER_LIBRARY`) since the stored checkpoint and
-/// keeps each library book's newest page-name map: from live modeType 7 records (no `commitType`)
-/// whose `documentId` is a library book, when their `updatedAt` is newer than the stored one. The
-/// checkpoint is stored after each page of changes.
+/// keeps, per library book, every live reading record with a page-name map (modeType 7, status 0,
+/// no `commitType`, not deleted); the book's map is its newest record's ([`apply_record`]). The
+/// checkpoint is stored after each page of changes, never past a change that could not be applied.
+/// A page over Sync Gateway's reply limit is asked for again with half as many changes; a single
+/// change over it is stepped over with a warning.
 pub async fn sync_note_maps(st: &AppState) -> Result<(), Error> {
     let channel = format!("{}-READER_LIBRARY", st.store.uid());
     let mut since = st.store.checkpoint(FEED).await?.unwrap_or_default();
+    let mut limit = PAGE;
     for _ in 0..PAGES_MAX {
-        let (docs, last) = st.gateway.changes(&channel, &since, PAGE).await?;
-        for doc in &docs {
-            apply_record(st, doc).await?;
-        }
+        let last = match st.gateway.changes(&channel, &since, limit).await? {
+            Changes::Page(docs, last) => {
+                for doc in &docs {
+                    apply_record(st, doc).await?;
+                }
+                last
+            }
+            Changes::TooLarge if limit > 1 => {
+                limit /= 2;
+                continue;
+            }
+            Changes::TooLarge => {
+                tracing::warn!("Write-back: a reading record is too large to read; it is skipped");
+                limit = PAGE;
+                st.gateway.changes_skip(&channel, &since).await?
+            }
+        };
         if last == since || last.is_empty() {
             break;
         }
@@ -240,24 +257,34 @@ pub async fn sync_note_maps(st: &AppState) -> Result<(), Error> {
     Ok(())
 }
 
+/// One change of the reading records. A live record (modeType 7, status 0 or none, no
+/// `commitType`) of a library book with a page-name map is stored under its document id; any other
+/// change of a stored record (deleted, removed from the channel, another status, no map) forgets
+/// it. Either way the book's map becomes its newest remaining record's (the smallest document id
+/// on a tie), or none: a record changed with the same `updatedAt` replaces its old map, and a
+/// record that stops being live gives the map back to the next newest one.
 async fn apply_record(st: &AppState, doc: &Value) -> Result<(), Error> {
-    if doc.get("_deleted").and_then(Value::as_bool) == Some(true)
-        || doc.get("_removed").and_then(Value::as_bool) == Some(true)
-        || number(&doc["modeType"]) != Some(7)
-        || doc.get("commitType").is_some()
-        || !(doc["status"].is_null() || number(&doc["status"]) == Some(0))
-    {
-        return Ok(());
-    }
-    let Some(book) = doc["documentId"].as_str().filter(|b| !b.is_empty()) else {
+    let Some(id) = doc["_id"].as_str().filter(|i| !i.is_empty()) else {
         return Ok(());
     };
+    let live = doc.get("_deleted").and_then(Value::as_bool) != Some(true)
+        && doc.get("_removed").and_then(Value::as_bool) != Some(true)
+        && number(&doc["modeType"]) == Some(7)
+        && doc.get("commitType").is_none()
+        && (doc["status"].is_null() || number(&doc["status"]) == Some(0));
+    let book = doc["documentId"].as_str().filter(|b| !b.is_empty());
     let map_json = match &doc["readerNotePageNameMap"] {
-        Value::String(s) => s.clone(),
-        v @ Value::Object(_) => v.to_string(),
-        _ => return Ok(()),
+        Value::String(s) => Some(s.clone()),
+        v @ Value::Object(_) => Some(v.to_string()),
+        _ => None,
     };
-    // As Alexandria: an updatedAt that is not a number of up to 15 digits counts as 0.
+    let (true, Some(book), Some(map_json)) = (live, book, map_json) else {
+        return st.store.drop_note_record(id).await;
+    };
+    if st.store.ink_state(book).await?.is_none() {
+        return st.store.drop_note_record(id).await;
+    }
+    // An updatedAt that is not a number of up to 15 digits counts as 0.
     let updated = match &doc["updatedAt"] {
         Value::Number(n) => n.as_i64().unwrap_or(0),
         Value::String(s) if (1..=15).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) => {
@@ -265,13 +292,7 @@ async fn apply_record(st: &AppState, doc: &Value) -> Result<(), Error> {
         }
         _ => 0,
     };
-    if st.store.ink_state(book).await?.is_none() {
-        return Ok(());
-    }
-    if st.store.note_map(book).await?.is_some_and(|m| m.updated_at >= updated) {
-        return Ok(());
-    }
-    st.store.upsert_note_map(book, &map_json, updated).await
+    st.store.put_note_record(id, book, updated, &map_json).await
 }
 
 /// A JSON number or a string of digits.
