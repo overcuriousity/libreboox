@@ -169,10 +169,13 @@ impl LibrarySettings {
                     "A library folder names a WebDAV account that does not exist.".into(),
                 ));
             }
-            if d.path.len() > 1024 || d.path.chars().any(char::is_control) || d.path.split('/').any(|seg| seg == "..") {
+            if d.path.len() > 1024
+                || d.path.chars().any(char::is_control)
+                || d.path.split('/').any(|seg| seg == ".." || seg == ".")
+            {
                 return Err(invalid(
                     Field::LibraryDir,
-                    format!("The folder {:?} is too long or has a \"..\" part or control characters.", d.path),
+                    format!("The folder {:?} is too long or has a \".\" or \"..\" part or control characters.", d.path),
                 ));
             }
             if self.dirs[..i].iter().any(|o| o.account == d.account && o.path == d.path) {

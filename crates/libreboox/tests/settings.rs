@@ -354,6 +354,8 @@ async fn library_dir_validation() {
     };
     assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "nope", "")))).await), Field::LibraryDir);
     assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "acc", "a/../b")))).await), Field::LibraryDir);
+    assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "acc", "a/./b")))).await), Field::LibraryDir);
+    assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "acc", ".")))).await), Field::LibraryDir);
     assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("1", "acc", "a\nb")))).await), Field::LibraryDir);
     assert_eq!(
         field(

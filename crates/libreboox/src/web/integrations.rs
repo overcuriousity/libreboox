@@ -128,7 +128,7 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
             ("ai", "Check the AI settings.")
         }
         Field::LibraryDir => {
-            ("library-dir", "Choose a WebDAV account and a folder that is not listed yet. Use no \"..\" part.")
+            ("library-dir", "Choose a WebDAV account and a folder that is not listed yet. Use no \".\" or \"..\" part.")
         }
         Field::LibraryInterval => ("library-interval", "Enter 5 to 1440 minutes."),
     }
