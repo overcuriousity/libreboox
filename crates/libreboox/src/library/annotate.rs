@@ -50,6 +50,8 @@ pub const FAILED: &str = "could not draw on this PDF";
 const EXIT_FAILED: u8 = 2;
 /// The most report bytes read from the child.
 const REPORT_MAX: u64 = 4096;
+/// The largest object number a PDF may use.
+const OBJECT_MAX: u32 = 8_388_607;
 /// The ExtGState name the marker's appearance uses.
 const MARKER_GS: &str = "LbxMarker";
 
@@ -311,6 +313,11 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     if doc.is_encrypted() || doc.was_encrypted() {
         return Err(AnnotateError("encrypted PDF"));
     }
+    // Object numbers continue after the trailer's `/Size`; PDF allows them up to OBJECT_MAX.
+    let size = doc.trailer.get(b"Size").ok().and_then(|n| n.as_i64().ok()).unwrap_or(0);
+    if size > i64::from(OBJECT_MAX) {
+        return Err(AnnotateError("PDF object numbers exhausted"));
+    }
     if doc.trailer.has(b"XRefStm") {
         doc = load_hybrid(&mut bytes, doc)?;
     }
@@ -339,9 +346,11 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     // Only what is new or changed goes into the update; object numbers continue after the
     // original's, and after its trailer's `/Size` when that is larger.
     let mut update = Document::new_from_prev(&doc);
-    if let Some(size) = doc.trailer.get(b"Size").ok().and_then(|n| n.as_i64().ok()) {
-        let last = u32::try_from(size.saturating_sub(1)).unwrap_or(u32::MAX);
-        update.max_id = update.max_id.max(last);
+    update.max_id = update.max_id.max(u32::try_from(size.saturating_sub(1)).unwrap_or(0));
+    // Each stroke adds two objects (its annotation and appearance).
+    let needed = u32::try_from(strokes.len()).ok().and_then(|n| n.checked_mul(2));
+    if needed.and_then(|n| update.max_id.checked_add(n)).is_none_or(|last| last > OBJECT_MAX) {
+        return Err(AnnotateError("PDF object numbers exhausted"));
     }
     for (i, list) in on_page {
         let page = pages[i];
@@ -412,12 +421,15 @@ fn save(bytes: Vec<u8>, mut doc: Document, mut update: Document, out: &Path) -> 
     if !bytes.starts_with(b"%PDF-") {
         doc.max_id = update.max_id;
         doc.objects.append(&mut update.objects);
+        // Written whole, every object in one new table: the old stream offset means nothing.
+        doc.trailer.remove(b"XRefStm");
         doc.save_to(&mut file).map_err(std::io::Error::other)?;
         return file.flush();
     }
     // A fresh trailer: the document's catalog, info and file id, and the previous section.
     let mut trailer = Dictionary::new();
-    for key in [b"Root".as_slice(), b"Info", b"ID"] {
+    // A hybrid file's `/XRefStm` is carried on, so the result can be read whole again.
+    for key in [b"Root".as_slice(), b"Info", b"ID", b"XRefStm"] {
         if let Ok(v) = doc.trailer.get(key) {
             trailer.set(key, v.clone());
         }
@@ -898,6 +910,26 @@ mod tests {
         }
     }
 
+    /// A trailer `/Size` past PDF's object number limit (8 388 607), whether it would wrap the
+    /// numbering or only pass the limit: refused, nothing written.
+    #[test]
+    fn oversized_trailer_size_refused() {
+        for size in ["4294967296", "50000000"] {
+            let b = book();
+            let mut doc = Document::load(b.path()).unwrap();
+            doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            let at = bytes.windows(6).rposition(|w| w == b"/Size ").unwrap() + 6;
+            let end = at + bytes[at..].iter().position(|c| !c.is_ascii_digit()).unwrap();
+            bytes.splice(at..end, size.bytes());
+            std::fs::write(b.path(), &bytes).unwrap();
+            let s = [stroke("z1", &b.key(1), 2, &[(1.0, 1.0, 1.0)])];
+            assert!(annotate_pdf(&b.path(), &s, &b.out()).is_err(), "/Size {size}");
+            assert!(!b.out().exists(), "/Size {size}");
+        }
+    }
+
     /// A trailer whose `/Size` is larger than the objects lopdf found: new objects are numbered
     /// after it, and the update's `/Size` is at least the original's.
     #[test]
@@ -1015,6 +1047,45 @@ mod tests {
                 assert!(q.status.success(), "qpdf {f:?}: {text}");
             }
         }
+    }
+
+    /// libreboox's own output of a hybrid file is still read whole: after page 1 (object 3) was
+    /// annotated, the page listed only in the hidden stream (object 4) is still found.
+    #[test]
+    fn hybrid_output_annotated_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, first, second) = (dir.path().join("in.pdf"), dir.path().join("1.pdf"), dir.path().join("2.pdf"));
+        std::fs::write(&input, hybrid()).unwrap();
+        let on = |page: &str, id: &str| stroke(id, &page_key(page), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)]);
+        annotate_pdf(&input, &[on("pdf-3-0", "a")], &first).unwrap();
+        let r = annotate_pdf(&first, &[on("pdf-3-0", "a"), on("pdf-4-0", "b")], &second).unwrap();
+        assert_eq!(r, AnnotateReport { pages: 2, strokes: 2, unplaced: 0 });
+        let bytes = std::fs::read(&second).unwrap();
+        assert!(bytes.starts_with(&std::fs::read(&first).unwrap()));
+        let doc = Document::load_mem(&bytes).unwrap();
+        assert_eq!(annots(&doc, (3, 0)).len(), 1);
+        assert_eq!(annots(&doc, (4, 0)).len(), 1);
+        if let Ok(q) = std::process::Command::new("qpdf").arg("--check").arg(&second).output() {
+            let text = format!("{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
+            assert!(q.status.success(), "qpdf: {text}");
+        }
+    }
+
+    /// A hybrid file with bytes before its header is rewritten whole, hidden objects included,
+    /// without the stale `/XRefStm`.
+    #[test]
+    fn hybrid_with_leading_bytes_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let mut bytes = b"junk\n".to_vec();
+        bytes.extend(hybrid());
+        std::fs::write(&input, &bytes).unwrap();
+        let s = [stroke("j", &page_key("pdf-4-0"), 2, &[(1.0, 1.0, 1.0)])];
+        assert_eq!(annotate_pdf(&input, &s, &out).unwrap().strokes, 1);
+        let doc = Document::load(&out).unwrap();
+        assert!(!doc.trailer.has(b"XRefStm"));
+        assert_eq!(annots(&doc, (4, 0)).len(), 1);
+        assert_eq!(doc.get_pages().len(), 2);
     }
 
     /// Drawn again onto a file that already has libreboox's annotations: no duplicates.
