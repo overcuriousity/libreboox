@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.7] - 2026-12-13
+
 ### Added
 
 - **Integrations, Library** has a folder picker (**Choose folders**): browse the WebDAV account's folders and tick the ones to add, each with Include subfolders and a mode, **Read only** (the default) or **Annotations go into the file**. A WebDAV account can be added there too. The picker only browses; it creates no folders.
