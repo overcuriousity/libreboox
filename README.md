@@ -4,6 +4,8 @@
 
 libreboox answers a BOOX tablet's cloud calls on your own server: sign-in, note sync, note blobs, templates. One owner, one or more tablets. Calls it does not serve (shop, firmware updates, telemetry) get a 404 and show up in a request record.
 
+Books and notes need no other server: upload books in the web app, or let the tablet upload them; a WebDAV server such as Nextcloud is an optional, read-only source of books.
+
 Note sync runs through Couchbase Sync Gateway 3.2.2 Community, next to libreboox on the same server, reached only over loopback. The tablet side is libreboox Companion, in its own repository.
 
 - Deploy: [docs/guide.md](docs/guide.md)
