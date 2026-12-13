@@ -827,6 +827,17 @@ impl Harness {
         self.fragment("/integrations/library/dirs/batch", &form(&pairs)).await
     }
 
+    /// A refused form's answer (422, swapped by htmx, its dialog stays open).
+    async fn refused(&self, uri: &str, form: &str) -> String {
+        let res = self.post(uri, form).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store", "{uri}");
+        let html = text(res).await;
+        let findings = oc_check::check_html_for(&html, ORIGIN);
+        assert!(findings.is_empty(), "{uri}: {findings:?}");
+        html
+    }
+
     async fn fragment(&self, uri: &str, form: &str) -> String {
         let res = self.post(uri, form).await;
         assert_eq!(res.status(), StatusCode::OK, "{uri}");
@@ -891,7 +902,7 @@ async fn added_account_password_is_never_rendered() {
     seen.push(h.page("/integrations/library").await);
     // A failed add (bad address) does not echo the password it was given either.
     seen.push(
-        h.fragment(
+        h.refused(
             "/integrations/library/picker/account",
             &form(&[("label", "B"), ("url", "ftp://x/"), ("user", "u"), ("password", "other-Secret-77")]),
         )
@@ -987,7 +998,7 @@ async fn invalid_values_are_shown_at_their_field() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let html = h
-        .fragment(
+        .refused(
             "/integrations/library/picker/account",
             &form(&[("label", "X"), ("url", "not a url"), ("user", "u"), ("password", "p")]),
         )
@@ -1013,7 +1024,7 @@ async fn a_refused_add_does_not_echo_url_credentials() {
         ("X", "http://ann:pw-in-url-4@cloud.example/"),
     ] {
         let html = h
-            .fragment(
+            .refused(
                 "/integrations/library/picker/account",
                 &form(&[("label", label), ("url", url), ("user", "u"), ("password", "p")]),
             )
@@ -1023,7 +1034,7 @@ async fn a_refused_add_does_not_echo_url_credentials() {
     }
     assert!(h.settings.current().nextcloud.is_empty());
     let html = h
-        .fragment(
+        .refused(
             "/integrations/library/picker/account",
             &form(&[("label", "X"), ("url", "http://cloud.example/"), ("user", "u"), ("password", "p")]),
         )
@@ -1130,11 +1141,21 @@ async fn library_status(h: &Harness) -> String {
     html
 }
 
-/// The Library section of an Integrations page or fragment.
+/// The books list fragment (`#library-books`).
+async fn library_books(h: &Harness) -> String {
+    let res = h
+        .send(
+            h.req(Method::GET, "/integrations/library/books").header("hx-request", "true").body(Body::empty()).unwrap(),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    text(res).await
+}
+
+/// The Import from WebDAV section of the Library page or a fragment of it.
 fn library_section(html: &str) -> &str {
-    let start = html.find("aria-labelledby=\"library\"").expect("the Library section");
-    let rest = &html[start..];
-    &rest[..rest.find("aria-labelledby=\"templates\"").unwrap_or(rest.len())]
+    let start = html.find("aria-labelledby=\"import\"").expect("the Import section");
+    &html[start..]
 }
 
 fn book(id: &str, name: &str, state: &str, at: i64) -> libreboox::store::library::BookRow {
@@ -1194,8 +1215,8 @@ async fn library_add_remove_dir() {
     let books = h.store.recent_books(20).await.unwrap();
     assert_eq!(books.len(), 1);
     let page = h.page("/integrations/library").await;
-    assert!(library_section(&page).contains("Dune.epub"), "{page}");
-    assert!(library_section(&page).contains("In library"), "{page}");
+    let books = &page[..page.find("aria-labelledby=\"import\"").unwrap()];
+    assert!(books.contains("Dune.epub"), "in the books list: {page}");
 }
 
 #[tokio::test]
@@ -1371,12 +1392,13 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
         };
         h.store.upsert_library_file(&f).await.unwrap();
     }
-    let html = library_status(&h).await;
+    let html = library_books(&h).await;
     let (new, mid, old) =
         (html.find("New.pdf").unwrap(), html.find("Mid.epub").unwrap(), html.find("Old.epub").unwrap());
     assert!(new < mid && mid < old, "{html}");
     assert!(html.contains("Not added: record already used on the tablet"), "{html}");
-    assert!(html.contains("Waiting") && html.contains("In library"), "{html}");
+    assert!(html.contains("Waiting"), "{html}");
+    assert!(!html.contains("In library"), "the plain state is not repeated: {html}");
     for want in [
         "2 too large",
         "1 not a valid EPUB/PDF",
@@ -1573,12 +1595,13 @@ async fn picker_adds_account_inline() {
     let url = fake_dav_tree().await;
     // Refused input keeps the form and stores nothing.
     let html = h
-        .fragment(
+        .refused(
             "/integrations/library/picker/account",
             &form(&[("label", ""), ("url", &url), ("user", "ann"), ("password", APP_PASSWORD)]),
         )
         .await;
     assert!(html.contains("Enter a label."), "{html}");
+    assert!(html.contains("id=\"lib-account-form\""), "the form again, in its dialog: {html}");
     assert!(h.settings.current().nextcloud.is_empty());
     let body = form(&[("label", "Home"), ("url", &url), ("user", "ann"), ("password", APP_PASSWORD)]);
     let html = h.fragment("/integrations/library/picker/account", &body).await;
@@ -1662,33 +1685,23 @@ async fn batch_add_skips_existing() {
 
 // ---- Integrations: one way to add an account, duplicates, retries ----
 
-/// The page has one form that adds a WebDAV account: the picker's. The WebDAV section opens it.
+/// The page has one form that adds a WebDAV account, in the `lib-account` dialog; both Add account
+/// buttons open it.
 #[tokio::test]
 async fn one_form_adds_webdav_accounts() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let page = h.page("/integrations/library").await;
-    assert_eq!(page.matches("hx-post=\"/integrations/library/picker/account\"").count(), 1, "{page}");
-    assert!(!page.contains("hx-post=\"/integrations/webdav\""), "{page}");
-    assert_eq!(page.matches("autocomplete=\"new-password\"").count(), 1, "{page}");
-    // Once there are accounts, the WebDAV section's button opens the picker with that form, ready
-    // to type in.
-    h.add_account("Home", &dav_down(), APP_PASSWORD).await;
-    let page = h.page("/integrations/library").await;
-    assert_eq!(page.matches("hx-post=\"/integrations/library/picker/account\"").count(), 1, "{page}");
-    assert!(page.contains("hx-get=\"/integrations/library/picker?new=1\""), "{page}");
-    let res = h
-        .send(
-            h.req(Method::GET, "/integrations/library/picker?new=1")
-                .header("hx-request", "true")
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let html = text(res).await;
-    assert!(html.contains("id=\"library-picker\"") && html.contains("<details open>"), "{html}");
-    assert!(html.contains("id=\"pk-label\"") && html.contains("autofocus"), "{html}");
+    for accounts in [false, true] {
+        if accounts {
+            h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+        }
+        let page = h.page("/integrations/library").await;
+        assert_eq!(page.matches("hx-post=\"/integrations/library/picker/account\"").count(), 1, "{page}");
+        assert!(!page.contains("hx-post=\"/integrations/webdav\""), "{page}");
+        let form = &page[page.find("<dialog id=\"lib-account\"").unwrap()..];
+        assert!(form.contains("id=\"pk-label\""), "{form}");
+        assert_eq!(page.matches("data-oc-dialog-open=\"lib-account\"").count(), 1, "{page}");
+    }
     // The route is gone with its form.
     let res = h.post("/integrations/webdav", &form(&[("label", "X"), ("url", "https://x.example/")])).await;
     assert!(
@@ -1706,7 +1719,7 @@ async fn the_same_webdav_account_is_refused() {
     h.add_account("Home", &url, APP_PASSWORD).await;
     let body =
         form(&[("label", "Again"), ("url", url.trim_end_matches('/')), ("user", "ann"), ("password", APP_PASSWORD)]);
-    let html = h.fragment("/integrations/library/picker/account", &body).await;
+    let html = h.refused("/integrations/library/picker/account", &body).await;
     assert!(html.contains("This WebDAV account is added already."), "{html}");
     assert_eq!(h.settings.current().nextcloud.len(), 1);
     // No app password is left behind for the refused one.
@@ -1777,8 +1790,9 @@ async fn library_blocks_have_headings_and_the_picker_explains_subfolders() {
     let h = harness(dir.path(), &closed_port(), true).await;
     let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
     let page = h.page("/integrations/library").await;
+    assert!(page.contains("\">Books</h2>"), "{page}");
     let lib = library_section(&page);
-    for heading in ["Folders", "Checks", "Books"] {
+    for heading in ["Folders", "WebDAV accounts"] {
         assert!(lib.contains(&format!("\">{heading}</h3>")), "{heading}: {lib}");
     }
     let html = text(browse(&h, &format!("account={acc}")).await).await;
@@ -1836,28 +1850,20 @@ async fn status_no_is_followed_by_its_hint_on_its_own_line() {
     assert!(css.contains(".oc-facts > dd.lb-lines"), "{css}");
 }
 
-/// With nothing set up, each block says what is true now, and there is one way to add an account.
+/// With nothing set up, the import is one line with one way to add an account.
 #[tokio::test]
 async fn empty_integrations_say_where_to_start() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/integrations/library").await;
-    let webdav =
-        &page[page.find("aria-labelledby=\"webdav\"").unwrap()..page.find("aria-labelledby=\"library\"").unwrap()];
-    assert!(webdav.contains("<p>No WebDAV account yet. Add one under Library.</p>"), "{webdav}");
-    assert!(!webdav.contains("<button"), "{webdav}");
     let lib = library_section(&page);
-    assert!(lib.contains("No folders yet. Add a WebDAV account below, then choose its folders."), "{lib}");
-    assert!(!lib.contains("Choose them below."), "{lib}");
-    assert_eq!(page.matches(">Add account<").count(), 1, "{page}");
-    // With an account, the folders can be chosen; the WebDAV list offers Add account, which hides
-    // while the account form is open.
+    assert!(lib.contains("Import books from a WebDAV server."), "{lib}");
+    assert!(!lib.contains("No folders yet"), "{lib}");
+    assert_eq!(page.matches(">Add account<").count(), 2, "the button and the dialog's submit: {page}");
+    // With an account, the folders can be chosen.
     h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     let page = h.page("/integrations/library").await;
     assert!(library_section(&page).contains("No folders yet. Choose them below."), "{page}");
-    assert!(page.contains("class=\"oc-form__actions lb-add-account\""), "{page}");
-    let css = owner_css(&h).await;
-    assert!(css.contains("#integrations:has(#library-picker details[open]) .lb-add-account"), "{css}");
 }
 
 /// The picker's browse is a block of its own under its heading.
@@ -1877,8 +1883,9 @@ async fn the_browse_block_has_its_own_heading() {
 async fn no_books_is_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let html = library_status(&h).await;
-    assert!(html.contains("<p class=\"oc-secondary\">No books yet.</p>"), "{html}");
+    let html = library_books(&h).await;
+    assert_eq!(html.matches("No books yet.").count(), 1, "{html}");
+    assert!(!html.contains("<ul"), "{html}");
 }
 
 /// Each folder card says when it was checked and what went wrong; the status has no folder lines.
@@ -1979,4 +1986,53 @@ async fn the_picker_start_has_its_own_heading() {
     let lib = library_section(&page);
     let heading = lib.find("<h4 class=\"oc-label\" id=\"library-add\">Add folders</h4>").expect(lib);
     assert!(heading < lib.find("id=\"pick-account\"").expect(lib), "{lib}");
+}
+
+/// `<dialog id="{id}" …>…</dialog>` in `html`.
+fn dialog<'a>(html: &'a str, id: &str) -> &'a str {
+    let start = html.find(&format!("<dialog id=\"{id}\"")).unwrap_or_else(|| panic!("{id}: {html}"));
+    let end = start + html[start..].find("</dialog>").unwrap();
+    &html[start..end]
+}
+
+#[tokio::test]
+async fn folder_edit_dialog_has_no_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    h.add_dir(&acc, "Books", true).await;
+    let id = h.settings.current().library.dirs[0].id.clone();
+    let page = h.page("/integrations/library").await;
+    let edit = dialog(&page, &format!("lib-edit-{id}"));
+    assert!(edit.contains("Include subfolders") && edit.contains(" checked"), "{edit}");
+    assert!(edit.contains(&format!("data-oc-dialog-open=\"lib-remove-{id}\"")), "Remove opens today's dialog: {edit}");
+    for gone in ["mode", "Read only", "Annotations go into the file"] {
+        assert!(!edit.contains(gone), "{gone}: {edit}");
+    }
+    // The folder row: name, account · path, With subfolders, Edit.
+    assert!(page.contains("With subfolders"), "{page}");
+    assert!(page.contains(&format!("data-oc-dialog-open=\"lib-edit-{id}\"")), "{page}");
+    // The header line: interval with a change dialog, and Check now.
+    assert!(page.contains("every 30 minutes"), "{page}");
+    let interval = dialog(&page, "lib-interval");
+    assert!(interval.contains("hx-post=\"/integrations/library/interval\""), "{interval}");
+    assert!(page.contains("Check now"), "{page}");
+}
+
+#[tokio::test]
+async fn account_edit_dialog_has_test_replace_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let id = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    let page = h.page("/integrations/library").await;
+    let edit = dialog(&page, &format!("lib-account-edit-{id}"));
+    assert!(edit.contains(&format!("hx-post=\"/integrations/webdav/{id}/test\"")), "{edit}");
+    assert!(edit.contains("hx-post=\"/integrations/webdav/password\""), "{edit}");
+    assert!(edit.contains(&format!("hx-post=\"/integrations/webdav/{id}/remove\"")), "{edit}");
+    assert!(
+        page.contains("libreboox only reads from these folders. It never writes, moves or deletes there."),
+        "{page}"
+    );
+    // The add form lives in its own dialog, once.
+    assert_eq!(page.matches("<dialog id=\"lib-account\"").count(), 1, "{page}");
 }

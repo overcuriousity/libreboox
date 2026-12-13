@@ -1,0 +1,36 @@
+<div id="library-books" class="oc-stack" hx-get="/integrations/library/books" hx-include="#lib-search" hx-trigger="lb-books from:body" hx-swap="outerHTML">
+  <p class="oc-row lb-wrap"><span class="oc-secondary" role="status">{{ count }}</span>
+  {%- if hidden %} <button type="button" class="oc-btn" hx-get="/integrations/library/books" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">All books</button>
+  {%- else if hidden_count > 0 %} <button type="button" class="oc-btn" hx-get="/integrations/library/books?hidden=1" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">Hidden ({{ hidden_count }})</button>
+  {%- endif %}</p>
+  {%- if rows.is_empty() %}
+  <div class="oc-empty"><p>{{ empty }}</p></div>
+  {%- else %}
+  <ul class="oc-list lb-list" role="list" aria-label="{% if hidden %}Hidden books{% else %}Books{% endif %}">
+  {%- for r in rows %}
+    <li class="oc-list__item">
+      <div class="oc-list__main oc-stack lb-tight">
+        <span class="oc-list__title lb-break">{{ r.title }}</span>
+        <span class="oc-secondary lb-break">{{ r.facts }}</span>
+        {%- if !r.source.is_empty() || r.state.is_some() %}
+        <span class="oc-secondary">{{ r.source }}{% if let Some(s) = r.state %}{% if !r.source.is_empty() %} · {% endif %}<span class="lb-state">{{ s }}</span>{% endif %}</span>
+        {%- endif %}
+      </div>
+      <span class="oc-row lb-actions">
+        {%- if let Some(href) = r.download %}<a class="oc-btn" href="{{ href }}" download>Download</a>{% endif %}
+        {%- if let Some(a) = r.action %}<button type="button" class="oc-btn" hx-post="{{ a.post }}" hx-include="#lib-search"{% if hidden %} hx-vals='{"hidden":"1"}'{% endif %} hx-target="#library-books" hx-swap="outerHTML">{{ a.label }}</button>{% endif %}
+      </span>
+    </li>
+  {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- if prev.is_some() || next.is_some() %}
+  <nav class="oc-row lb-wrap" aria-label="Pages">
+    {%- if let Some(h) = prev %}<button type="button" class="oc-btn" hx-get="{{ h }}" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">Previous</button>{% endif %}
+    {%- if let Some(h) = next %}<button type="button" class="oc-btn" hx-get="{{ h }}" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">Next</button>{% endif %}
+  </nav>
+  {%- endif %}
+  {%- if !skipped.is_empty() %}
+  <p class="oc-secondary">Skipped WebDAV files: {{ skipped.join(", ") }}.</p>
+  {%- endif %}
+</div>

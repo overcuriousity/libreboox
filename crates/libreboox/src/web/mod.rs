@@ -31,7 +31,7 @@ use crate::app::{AppState, BRANDING};
 use crate::error::Error;
 
 pub(crate) use integrations::NO_PASSWORD;
-pub use integrations::{Accounts, Health};
+pub use integrations::{Accounts, BOOK_BATCH, BOOK_UPLOAD, Health};
 pub use templates::MAX_BATCH as TEMPLATE_BATCH;
 
 /// The one account's name on first start; Account can change it.

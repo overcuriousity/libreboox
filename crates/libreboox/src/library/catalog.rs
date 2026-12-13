@@ -42,16 +42,7 @@ pub struct CatalogRow {
 /// `query` as a `LIKE` pattern matching it anywhere, literally: `%`, `_` and `\` are escaped with
 /// `\`. A blank query matches everything.
 pub fn like_pattern(query: &str) -> String {
-    let mut p = String::with_capacity(query.len() + 2);
-    p.push('%');
-    for c in query.trim().chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            p.push('\\');
-        }
-        p.push(c);
-    }
-    p.push('%');
-    p
+    format!("%{}%", crate::store::library::like_escape(query.trim()))
 }
 
 /// The name without its extension.

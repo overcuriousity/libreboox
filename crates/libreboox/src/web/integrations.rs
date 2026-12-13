@@ -27,6 +27,8 @@ use crate::error::Error;
 use crate::settings::{Field, NextcloudAccount};
 use crate::webdav::{Webdav, secret_id};
 
+mod books;
+pub use books::{MAX_BATCH as BOOK_BATCH, UPLOAD as BOOK_UPLOAD};
 mod library;
 
 pub fn routes() -> Router<AppState> {
@@ -34,6 +36,7 @@ pub fn routes() -> Router<AppState> {
         .merge(library::routes())
         .route("/integrations", get(overview))
         .route("/integrations/library", get(page))
+        .merge(books::routes())
         .route("/integrations/webdav/password", post(replace_password))
         .route("/integrations/webdav/{id}/test", post(test))
         .route("/integrations/webdav/{id}/remove", post(remove))

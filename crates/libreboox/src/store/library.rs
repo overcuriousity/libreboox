@@ -606,4 +606,44 @@ impl Store {
         tx.commit().await.map_err(OcError::from)?;
         Ok(n > 0)
     }
+
+    pub async fn tablet_book(&self, book_id: &str) -> Result<Option<TabletBook>, Error> {
+        sqlx::query_as!(
+            TabletBook,
+            r#"SELECT doc_id AS "doc_id!", book_id, name, size, ext, oss_key, created_at, updated_at
+               FROM tablet_book WHERE book_id = ? LIMIT 1"#,
+            book_id
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// How many books the files of `account` at or under `path` (relative, no slashes around)
+    /// hold, counting each content once.
+    pub async fn folder_book_count(&self, account: &str, path: &str) -> Result<i64, Error> {
+        let prefix = if path.is_empty() { "%".to_owned() } else { format!("{}/%", like_escape(path)) };
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(DISTINCT f.sha256) AS "n!: i64" FROM library_file f
+               JOIN library_book b ON b.sha256 = f.sha256
+               WHERE f.account = ? AND f.path LIKE ? ESCAPE '\' AND f.note IS NULL"#,
+            account,
+            prefix
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+}
+
+/// `s` with `%`, `_` and `\` escaped for `LIKE … ESCAPE '\'`.
+pub fn like_escape(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            o.push('\\');
+        }
+        o.push(c);
+    }
+    o
 }

@@ -39,19 +39,5 @@
     <div class="oc-form__actions"><button type="button" class="oc-btn" hx-get="/integrations/library/browse" hx-include="#pick-account" hx-target="#library-picker" hx-swap="outerHTML">Choose folders</button></div>
   </div>
   {%- endif %}
-  <details{% if form_open %} open{% endif %}>
-    <summary>New WebDAV account</summary>
-    <form class="oc-form" hx-post="/integrations/library/picker/account" hx-target="#library-picker" hx-swap="outerHTML">
-      <div class="oc-field"><label for="pk-label">Label</label><input class="oc-input" id="pk-label" name="label" value="{{ form.label }}" maxlength="80" required autocomplete="off"{% if focus %} autofocus{% endif %}></div>
-      {%- if let Some(e) = self.err("label") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="pk-url">WebDAV address</label><input class="oc-input oc-mono" id="pk-url" name="url" type="url" inputmode="url" value="{{ form_url }}" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="pk-url-hint"><span class="oc-secondary lb-break" id="pk-url-hint">Any WebDAV server. For example Nextcloud: https&#58;//host/remote.php/dav/files/USER/</span></div>
-      {%- if let Some(e) = self.err("url") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="pk-user">User</label><input class="oc-input" id="pk-user" name="user" value="{{ form.user }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      {%- if let Some(e) = self.err("user") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="pk-password">Password</label><input class="oc-input" id="pk-password" name="password" type="password" required autocomplete="new-password" aria-describedby="pk-password-hint"><span class="oc-secondary" id="pk-password-hint">Use an app password if your server offers one.</span></div>
-      {%- if let Some(e) = self.err("password") %}{{ e }}{% endif %}
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
-    </form>
-  </details>
 {%- endif %}
 </div>

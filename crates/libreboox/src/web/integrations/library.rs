@@ -1,8 +1,9 @@
-//! Integrations, Library: the WebDAV folders whose books the mirror (`crate::library`) copies into
-//! the tablet's library, how often it looks, and what it has done. Same pattern as the accounts:
-//! most changes answer the whole `#integrations` section; a listed folder's subfolders
-//! answer the folder list (`#library-dirs`) and the status out of band, so the picker keeps its
-//! state; "Check now" and the status poll answer only the `#library-status` fragment.
+//! Integrations → Library, Import from WebDAV: the WebDAV folders whose books the mirror
+//! (`crate::library`) copies into the tablet's library, how often it looks, and what it has done.
+//! Same pattern as the accounts: most changes answer the whole page (`#integrations`); a listed
+//! folder's subfolders answer the folder list (`#library-dirs`) and the status out of band, so the
+//! picker keeps its state; "Check now" and the status poll answer only the `#library-status`
+//! fragment. The books list is `super::books`.
 
 use askama::Template;
 use axum::body::Bytes;
@@ -43,11 +44,21 @@ pub(super) struct LibraryDraft {
     picker: Option<Html>,
 }
 
+impl LibraryDraft {
+    /// The interval dialog shows a refused value.
+    fn interval_refused(&self) -> bool {
+        self.minutes.is_some()
+    }
+}
+
 pub(super) struct DirRow {
     pub(super) id: String,
+    /// The folder's last path segment, or the account's label for its root.
+    pub(super) name: String,
     pub(super) label: String,
     pub(super) path: Html,
     pub(super) subfolders: bool,
+    pub(super) books: i64,
     /// Its last check ([`DirStateView`]).
     pub(super) state: Html,
     /// The dialog that removes it with its books, after its name is typed (INT-02).
@@ -88,17 +99,17 @@ enum Part {
     Oob,
 }
 
-/// What the Library section needs: the folder list, the picker and the status fragments.
+/// What the Library page needs: the books list, the folder list, the picker, the account form and
+/// the status fragments.
 pub(super) struct LibraryView {
+    pub(super) books: Html,
     pub(super) dirs: Html,
     pub(super) picker: Html,
+    pub(super) account_form: Html,
     pub(super) minutes: String,
+    /// The interval dialog is shown open (its value was refused).
+    pub(super) interval_open: bool,
     pub(super) status: Html,
-}
-
-struct BookLine {
-    name: String,
-    state: String,
 }
 
 #[derive(Template)]
@@ -107,24 +118,37 @@ struct StatusView {
     /// Sent along with another fragment (`hx-swap-oob`).
     oob: bool,
     checking: bool,
+    /// "Checked …" or "Not checked yet".
+    checked: String,
+    minutes: u32,
     /// A folder's books are still being removed.
     removing: bool,
     /// Why the removal cannot finish now.
     waiting: Option<String>,
-    books: Vec<BookLine>,
-    skipped: Vec<String>,
+}
+
+/// The form that adds a WebDAV account, in the page's `lib-account` dialog.
+#[derive(Template)]
+#[template(path = "library_account.html")]
+pub(super) struct AccountFormView {
+    form: AddDraft,
+    form_url: Html,
+    errors: Vec<(&'static str, String)>,
+}
+
+impl AccountFormView {
+    pub(super) fn new(form: Option<AddDraft>, errors: Vec<(&'static str, String)>) -> Self {
+        let form = form.unwrap_or_default();
+        Self { form_url: addr(&form.url), form, errors }
+    }
+
+    fn err(&self, name: &str) -> Option<Html> {
+        self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
+    }
 }
 
 fn path_html(path: &str) -> Html {
     addr(&format!("/{path}"))
-}
-
-fn state_words(state: &str) -> &'static str {
-    match state {
-        "published" => "In library",
-        "blocked" => "Not added: record already used on the tablet",
-        _ => "Waiting",
-    }
 }
 
 fn reason(note: &str) -> Option<&'static str> {
@@ -158,16 +182,8 @@ async fn dir_states(st: &AppState, integ: &Integrations, oob: bool) -> Result<Ve
         .collect())
 }
 
-/// The status fragment. `checking` forces the "Checking" state (a pass was just asked for).
-async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, Error> {
-    let integ = st.settings.current();
-    let books = st
-        .store
-        .recent_books(20)
-        .await?
-        .into_iter()
-        .map(|b| BookLine { name: b.name, state: state_words(&b.state).to_owned() })
-        .collect();
+/// Today's one-line summary of the WebDAV files that are not books (shown under the books list).
+pub(super) async fn skipped(st: &AppState) -> Result<Vec<String>, Error> {
     let mut skipped: Vec<String> = st
         .store
         .skipped_counts()
@@ -183,14 +199,24 @@ async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, 
     if blocked > 0 {
         skipped.push(format!("{blocked} record already used on the tablet"));
     }
+    Ok(skipped)
+}
+
+/// The status fragment: the last check, the interval, Check now, waiting removals. `checking`
+/// forces the "Checking" state (a pass was just asked for).
+async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, Error> {
+    let integ = st.settings.current();
+    let listed = |id: &str| integ.library.dirs.iter().any(|d| d.id == id);
+    let last =
+        st.store.dir_statuses().await?.into_iter().filter(|s| listed(&s.dir_id)).filter_map(|s| s.checked_at).max();
     let removing = !st.store.removals().await?.is_empty();
     let status = Html::render(&StatusView {
         oob: part == Part::Oob,
         checking: checking || st.library.checking(),
+        checked: last.map_or_else(|| "Not checked yet".to_owned(), |ms| format!("Checked {}", utc(ms / 1000))),
+        minutes: integ.library.poll_minutes,
         removing,
         waiting: removing.then(|| st.library.removal_wait()).flatten(),
-        books,
-        skipped,
     });
     if part != Part::Answer {
         return Ok(status);
@@ -221,6 +247,8 @@ async fn dirs_html(st: &AppState, integ: &Integrations) -> Result<Html, Error> {
             let state = states.iter().position(|(id, _)| *id == x.id).map(|i| states.swap_remove(i).1);
             DirRow {
                 id: x.id.clone(),
+                name: purge_name(&x.path, &label),
+                books: 0,
                 purge: TypedConfirm {
                     id: format!("lib-purge-{}", x.id),
                     title: "Remove folder and its books".into(),
@@ -240,7 +268,13 @@ async fn dirs_html(st: &AppState, integ: &Integrations) -> Result<Html, Error> {
                 state: state.unwrap_or_else(|| Html::raw("")),
             }
         })
-        .collect();
+        .collect::<Vec<DirRow>>();
+    let mut dirs = dirs;
+    for d in &mut dirs {
+        if let Some(x) = integ.library.dirs.iter().find(|x| x.id == d.id) {
+            d.books = st.store.folder_book_count(&x.account, &x.path).await?;
+        }
+    }
     Ok(Html::render(&DirsView { dirs, has_accounts: !integ.nextcloud.is_empty() }))
 }
 
@@ -254,8 +288,11 @@ pub(super) async fn view(
     let integ = st.settings.current();
     let refused: Vec<_> = errors.iter().filter(|(n, _)| *n == "library-dir").cloned().collect();
     Ok(LibraryView {
+        books: super::books::list_html(st, &super::books::ListQuery::default()).await?,
         dirs: dirs_html(st, &integ).await?,
-        picker: d.picker.unwrap_or_else(|| Html::render(&PickerView::start(&integ, None, refused, false))),
+        interval_open: d.interval_refused(),
+        picker: d.picker.unwrap_or_else(|| Html::render(&PickerView::start(&integ, refused))),
+        account_form: Html::render(&AccountFormView::new(None, vec![])),
         minutes: d.minutes.unwrap_or_else(|| integ.library.poll_minutes.to_string()),
         status: status_html(st, false, Part::Page).await?,
     })
@@ -289,29 +326,15 @@ struct PickerView {
     /// Accounts to browse (id, label); the first is preselected.
     accounts: Vec<(String, String)>,
     browse: Option<Browse>,
-    /// The inline account form's values.
-    form: AddDraft,
-    form_url: Html,
-    /// The account form is open: no account yet, the form was refused, or the owner asked for it.
-    form_open: bool,
-    /// The account form's first field takes the focus (the owner asked for the form).
-    focus: bool,
     errors: Vec<(&'static str, String)>,
 }
 
 impl PickerView {
-    /// The picker at its start: account choice, and the account form. `focus` opens the form and
-    /// puts the cursor in it.
-    fn start(integ: &Integrations, form: Option<AddDraft>, errors: Vec<(&'static str, String)>, focus: bool) -> Self {
-        let form = form.unwrap_or_default();
-        let form_open = focus || integ.nextcloud.is_empty() || errors.iter().any(|(n, _)| *n != "library-dir");
+    /// The picker at its start: the account choice.
+    fn start(integ: &Integrations, errors: Vec<(&'static str, String)>) -> Self {
         Self {
             accounts: integ.nextcloud.iter().map(|a| (a.id.clone(), a.label.clone())).collect(),
             browse: None,
-            form_url: addr(&form.url),
-            form,
-            form_open,
-            focus,
             errors,
         }
     }
@@ -373,10 +396,6 @@ async fn browse_view(st: &AppState, account_id: &str, raw_path: &str) -> Result<
     Ok(PickerView {
         accounts: vec![],
         browse: Some(Browse { account: a.id, label: a.label, path: addr(&format!("/{path}")), up, rows, error }),
-        form: AddDraft::default(),
-        form_url: Html::raw(String::new()),
-        form_open: false,
-        focus: false,
         errors: vec![],
     })
 }
@@ -393,20 +412,14 @@ async fn browse(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<BrowseQue
     Ok(Html::render(&browse_view(&st, &q.account, &q.path).await?).into_response())
 }
 
-#[derive(Deserialize)]
-struct PickerQuery {
-    /// Opens the account form, as the WebDAV section's Add account does.
-    #[serde(default)]
-    new: Option<String>,
+/// The picker at its start, as Cancel leaves a browse.
+async fn picker(State(st): State<AppState>, _ctx: Ctx) -> Html {
+    Html::render(&PickerView::start(&st.settings.current(), vec![]))
 }
 
-/// The picker at its start, as Cancel leaves a browse and Add account opens the account form.
-async fn picker(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<PickerQuery>) -> Html {
-    Html::render(&PickerView::start(&st.settings.current(), None, vec![], q.new.is_some()))
-}
-
-/// Adds a WebDAV account (the page's only way to add one) and answers the whole section, with the
-/// picker open at the new account's root. A refusal answers the picker with the form.
+/// Adds a WebDAV account (the page's only way to add one) and answers the whole page, with the
+/// picker open at the new account's root. A refusal answers the form again (422, so its dialog
+/// stays open).
 async fn picker_account(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
     match create_account(&st, f).await? {
         Ok(a) => {
@@ -415,9 +428,8 @@ async fn picker_account(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<Add
                 Draft { library: LibraryDraft { picker: Some(picker), ..LibraryDraft::default() }, ..Draft::default() };
             Ok(whole_section(answer(&st, d, vec![done(format!("Added '{}'", a.label))]).await?))
         }
-        Err(d) => {
-            Ok(Html::render(&PickerView::start(&st.settings.current(), Some(d.add), d.errors, false)).into_response())
-        }
+        Err(d) => Ok((StatusCode::UNPROCESSABLE_ENTITY, Html::render(&AccountFormView::new(Some(d.add), d.errors)))
+            .into_response()),
     }
 }
 
@@ -607,6 +619,12 @@ async fn check(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error>
     Ok(status_html(&st, true, Part::Answer).await?.into_response())
 }
 
+/// The status poll. Once the check is over, the books list is asked to reload (`lb-books`).
 async fn status(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    Ok(status_html(&st, false, Part::Answer).await?.into_response())
+    let mut res = status_html(&st, false, Part::Answer).await?.into_response();
+    if !st.library.checking() {
+        res.headers_mut()
+            .insert(HeaderName::from_static("hx-trigger"), axum::http::HeaderValue::from_static("lb-books"));
+    }
+    Ok(res)
 }

@@ -27,7 +27,6 @@
 }
 
 /* While the account form is open, it is the one way to add an account. */
-#integrations:has(#library-picker details[open]) .lb-add-account { display: none; }
 
 /* Page sections: a gap above each heading after the first, so a section's last control does not
    sit as close to the next heading as to its own. */
