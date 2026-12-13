@@ -30,5 +30,5 @@ Guide section 14. **Before:** a second test folder is added with the picker (**C
 | The read-only copy stays untouched. | The copy in the Read only folder is byte-for-byte what it was (Nextcloud shows no new version). | |
 | An earlier version is kept. | In Nextcloud, the file's Versions list the version before the write. | |
 | A Nextcloud edit stops write-back for that copy. | Change the PDF in Nextcloud, **Check now**: the old copy shows "Changed on the WebDAV server, not written back."; the changed file appears as a new book on the tablet after a sync; write on the old book: nothing is written, the edited file is never overwritten with the old version; write on the new book: after the quiet time its handwriting is written into the edited file. | |
-| Removing a folder and its books. | **Remove**, **Remove folder and its books**: after a minute or two and a sync, its books are gone from the tablet's Library; the WebDAV files are still there. | |
+| Removing a folder and its books. | **Remove**, **Remove folder and its books…**: the button stays off until the folder's name is typed exactly; then, after a minute or two and a sync, its books are gone from the tablet's Library; the WebDAV files are still there. | |
 | Removing with the books kept. | **Remove folder, keep books**: the books stay in the Library. | |
