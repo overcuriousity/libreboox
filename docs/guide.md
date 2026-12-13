@@ -388,10 +388,58 @@ To restore, stop both, replace both directories under `/var/lib/private/` from t
 
 `install.sh` backs up only libreboox's directory on an update, because an update does not touch Sync Gateway.
 
+## 13. AI
+
+The tablet's AI features run on your own OpenAI-compatible endpoint (any server that offers the OpenAI API). libreboox translates between the tablet and that endpoint. Until you set an endpoint, libreboox makes no outbound call. Then it calls only that endpoint's origin, and it follows no redirect and no proxy from the environment.
+
+**Set up:** **Integrations**, **AI endpoint**.
+
+| Field | What to enter |
+|---|---|
+| Address | The base URL, ending in `/v1`. libreboox adds `chat/completions`, `audio/transcriptions` and `models`. `http` works only for a host on your own network (private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`), because the key is sent as `Authorization: Bearer`. |
+| API key | Stored, never shown again. Leave it empty for an endpoint without a key. |
+| Chat model | Chat, the reading assistant, follow-up questions. Empty: AI is off. |
+| Images model | A vision model: reading questions with a picture of the page. |
+| Other features | Translation and Book summary (empty: same as chat), Meeting minutes (empty: same as images), Transcription (empty: off; needs `audio/transcriptions` with `verbose_json`). |
+| Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). |
+| Prompts | Own prompts by name. The chat uses the prompt whose name the tablet sends, the reading assistant the one named after the scene; otherwise a built-in prompt. Scene (default `conversation`) decides where the prompt list shows it. Placeholders: `{author}`, `{book}`, `{text}`, `{lang}`, `{words}`. |
+
+**Test connection** checks the saved settings: it lists the endpoint's models and names any model set here that the endpoint does not offer.
+
+**What each feature needs**
+
+| Feature on the tablet | Model | Notes |
+|---|---|---|
+| AI chat (reader "ask", notes "writing", dictionary "asking") | chat, or the picked tablet model | Answers stream. libreboox sends the tablet a keepalive every 20 s, so a slow model does not time out; 50 s with nothing at all from the endpoint ends the answer with "The AI endpoint did not answer." |
+| Reading assistant | chat; images for a photographed page | Up to 3 follow-up questions. |
+| Translation (provider Volcengine, in the reader and the dictionary) | translation | At most 50 texts per call. |
+| Book summary | summary | EPUB, PDF, TXT only (no MOBI, AZW3, DJVU, scanned PDFs). See below. |
+| Meeting minutes | minutes (a vision model: it reads the handwritten pages) | Three options: Summary, To-dos, Decisions. |
+| Transcription of recordings | transcription | At most 100 MiB per recording; at most 3 waiting. |
+
+**Not set up.** Without an endpoint, or with a feature's model empty, chat, reading, translation, minutes, book summary and transcription answer "AI is not set up in libreboox." Lists, polls and uploads answer as before (refused; [endpoints.md](endpoints.md), AI). Conversations are stored either way.
+
+**Stays off:** live dictation, text-to-speech and cloud OCR (phase 5: they call third parties directly); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
+
+**Book summary.**
+- The tablet uploads the book to libreboox with its own key, the files key. It is the only secret the tablet gets: libreboox puts it in the `aliyunAI` document in Sync Gateway (channels of your uid, which every enrolled tablet reads). Revoking a device replaces the key.
+- Uploads: at most 128 MiB each and 2 GiB in all; when full the tablet gets "libreboox has no room for more books." Old books go after 7 days.
+- The text is read in a separate process limited to 1 GiB of memory and 120 s. A book longer than about 1.9 million characters is refused ("This book is too long to summarise.").
+
+**Transcription link.** When a transcription is done, the tablet fetches its result from `https://<your libreboox>/api/1/service/asr/result/<id>` without a token. The id is random (128 bits), but anyone who learns the link, for example from a reverse-proxy access log, can read that transcript for up to 7 days.
+
+**Kept on the server.** Jobs, uploaded books and transcripts: 7 days. Conversations and their messages: until deleted on the tablet. Logs name the route and the error kind only, never a prompt, an answer or a key.
+
+**Capture** (for checking what the tablet sends; section **Capture** on the same page):
+- On for at most 24 hours. Every owner page shows a banner with **Turn off** while it runs.
+- Writes one file a day, `<data_dir>/ai-capture/<YYYY-MM-DD>.jsonl` (owner-only, mode 0600): route, direction, status, a few headers, and bodies up to 256 KiB. Audio, books, images and uploads are noted by size only. Stops at 64 MiB.
+- Keys, tokens, passwords, device ids and the values of other request headers are replaced by `[removed]`. The rule is broad and may hide more than needed, for example an OSS object `key`.
+- Turn it off and **Delete files** after the test. The files hold your prompts and the AI's answers.
+
 ## Logs and privacy
 
 - Keep the default log level in production. With `RUST_LOG=debug`, oc-kit's trace layer logs the URIs of requests the owner UI answers, unknown paths included, and those paths can carry account ids or keys.
-- libreboox stores no request body, query, header value, device identifier or client address. The request record keeps only the method and a path template with ids collapsed.
+- libreboox stores no request body, query, header value, device identifier or client address. The request record keeps only the method and a path template with ids collapsed. Exceptions: the AI features keep what section 13 lists, and AI capture writes bodies while it is on.
 - Sync Gateway logs to the journal at warning level only, and writes no log files.
 
 ## Troubleshooting

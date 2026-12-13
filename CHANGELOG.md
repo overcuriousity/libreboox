@@ -4,6 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- AI on the owner's OpenAI-compatible endpoint (guide section 13): chat, reading assistant, translation (Volcengine provider), conversations, the tablet's model and prompt lists, book summary (EPUB, PDF, TXT), meeting minutes, transcription of recordings. **Integrations, AI endpoint** sets the address, key, a model per feature, the tablet's models and own prompts, with Test connection. Nothing calls out until an endpoint is set; a feature without a model answers "AI is not set up in libreboox." Jobs, books and transcripts are kept 7 days. Shapes are still to be confirmed on the tablet (`docs/qualification/phase3-ai-checklist.md`).
+- AI capture mode: records the tablet's AI requests and answers for at most 24 hours (owner-only files, secrets removed, 64 MiB at most), with a banner on every owner page while on.
+
 ## [2026.12.4] - 2026-12-13
 
 ### Added

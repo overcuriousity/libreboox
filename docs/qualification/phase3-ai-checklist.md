@@ -1,0 +1,67 @@
+# Phase 3 AI: tablet checklist
+
+The AI shapes come from static research. Each row below is checked on the tablet; then [endpoints.md](../endpoints.md) changes `done, tablet: pending` to `done`.
+
+**Before:** the tablet is set up (guide section 9); AI is configured with every model, including images and transcription (guide section 13); **Capture** is on. Afterwards turn capture off and delete its files.
+
+**How:** do the action on the tablet, then look in `<data_dir>/ai-capture/<day>.jsonl` for lines with the route shown (`"route":"…"`; `from_tablet` is the request, `to_tablet` the answer). Result: `confirmed`, or `differs:` and a note.
+
+Marks: **inferred** follows from the code's shapes but was never seen; **guess** is libreboox's choice.
+
+## Chat (`sendMessageWithStream`)
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `POST service/sendMessageWithStream` | Lines are cumulative, the last wins (inferred); a repeated line as keepalive is accepted (guess); `totalWord` = character count (guess). | The answer grows smoothly and ends complete. A model thinking for over 60 s does not time out. History continues across questions. Reader "ask", notes "writing" (empty `TextList`: the custom prompt is the question) and dictionary "asking" all answer. | `/service/sendMessageWithStream` | |
+
+## Reading assistant
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `POST service/ai/reading`, `init` | `init` is told apart by `Action` (inferred). | Opening the assistant stores a prompt; the first question uses it. | `/service/ai/reading` | |
+| `POST service/ai/reading`, chat and highlight | Deltas, then a final line with the full text, the follow-up phase and an empty final line (inferred); image URL form (inferred/guess); `ContextWindow` counts characters (guess). Does the tablet send `HistoryMessages` on a follow-up question? | Text grows by deltas without repeats. Three follow-up chips appear and can be tapped. Highlight "deep read" and "example" answer. A photo of a page is answered by the images model. | `/service/ai/reading` | |
+
+## Translation
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `POST service/translateViaStream` | Lines are cumulative, the last wins (inferred); how often lines may come (libreboox: at most one per 250 ms, one per finished text, keepalive after 20 s); the error is read from `result_code` and `ResponseMetadata.Error` (inferred). | Reader and dictionary with the Volcengine provider translate a word, a sentence, a paragraph. A failing endpoint shows an error, not a hang. | `/service/translateViaStream` | |
+| `POST service/translate` | `DetectedSourceLanguage` empty when the source is automatic (guess). | As above, where the app does not stream. | `/service/translate` | |
+
+## Conversations, lists, anonymous id
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `GET users/anonymousId` | — (shape seen) | The AI chat opens. | `/users/anonymousId` | |
+| `POST`, `PUT`, `DELETE service/ai/conversation…`, `POST …/interrupt` | `PUT`, `DELETE`, `interrupt` answer the string `"ok"` (guess). | A conversation created on the tablet is listed, renamed and deleted. Interrupt stops the text. | `/service/ai/conversation`, `/service/ai/conversation/{id}`, `/service/ai/conversation/{id}/interrupt` | |
+| `GET service/ai/conversation`, `GET …/{id}/record`, `DELETE …/record/{id}` | `count` = all matches (guess); `recordId` is an "older than" cursor (inferred). | History loads after an app restart; scrolling back loads older messages; one message can be deleted. | `/service/ai/conversation/{id}/record`, `/service/ai/conversation/{id}/record/{id}` | |
+| `GET service/ai/modelConfig` | `isNormal` marks the preselected model (inferred). | The model picker shows the owner's names, the default preselected. | `/service/ai/modelConfig` | |
+| `GET ai/prompt/list` | Meaning of `wordCount` and `unloginCacheDays`; the default row "Ask" (guess). | The prompt chips show the owner's prompts. | `/ai/prompt/list` | |
+
+## Book summary
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `aliyunAI` document (Sync Gateway) | Fields besides `msgType`, `key`, `clusterLang`, `configStatus`, `active`, `updatedAt`, and the channel `<uid>-MESSAGE` (inferred; proven for message type 6 only). | "Summarise book" uses libreboox at all (if the upload never comes, the tablet did not take the document). | — (check the upload below) | |
+| `POST /compatible-mode/v1/files` | — (shape seen) | The upload arrives: a `from_tablet` line with a `multipart/form-data` size only (the key header is never captured), then `to_tablet` status 200 (401: wrong key). | `/compatible-mode/v1/files` | |
+| `GET bookparse/query` | — | The second request for the same book skips the upload. | `/bookparse/query` | |
+| `POST bookparse/async`, `GET bookparse/record/{id}` | `status` 1 done / 0 processing (inferred); `analysis` holds an inner JSON string (inferred). | The tablet polls, then shows summary, key points, chapters and follow-up questions. | `/bookparse/async`, `/bookparse/record/{id}` | |
+| `GET bookparse/usageInfo`, `POST bookparse/activate`, `GET bookparse/log` | Quota times and the log's `createdAt` format (guess). | No quota warning; the log view lists the book. | `/bookparse/usageInfo`, `/bookparse/activate`, `/bookparse/log` | |
+| Revoke | — | After revoking a device, its old key gets 401; a set-up tablet gets the new key. | `/compatible-mode/v1/files` | |
+
+## Meeting minutes
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `GET service/ai/meetings/options` | — (option keys are free) | Notes, AI minutes shows Summary, To-dos, Decisions. | `/service/ai/meetings/options` | |
+| `POST service/ai/meetings/minutes` | `images`: libreboox reads only strings (URLs); objects are dropped. Which does the tablet send? | Generates from handwritten pages. Does a WeChat prompt appear? (Note it; the guide says to dismiss it.) | `/service/ai/meetings/minutes` | |
+| `GET service/ai/meetings/queryMinutes` | Status 0 waiting / 3 generating (inferred); the result is Markdown (inferred). | The text shows when done. | `/service/ai/meetings/queryMinutes` | |
+
+## Transcription of recordings
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `GET service/asr/languages` | Language codes (guess). | Six languages listed. | `/service/asr/languages` | |
+| `POST service/asr/createTask` | The `/api/1/` base (inferred); PCM framing: 16-bit mono WAV (guess). | "Transcribe" on a saved recording creates a task. Live dictation still says it is unavailable. | `/service/asr/createTask` | |
+| `POST service/asr/getTask` | `taskStatus` values `ONGOING`, `COMPLETED`, `FAILED` (inferred). | The tablet polls until done. | `/service/asr/getTask` | |
+| `GET service/asr/result/{id}` | Fetched without a token is accepted (guess). | Timed paragraphs show. | `/service/asr/result/{id}` | |

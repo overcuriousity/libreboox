@@ -125,7 +125,8 @@ impl Store {
         (self.clock)()
     }
 
-    /// Stores (or replaces) a secret. The value is never logged.
+    /// Stores (or replaces) a secret. The value is never logged. Ids: `nextcloud:<account id>`,
+    /// `ai:api-key` (the AI endpoint's key), `ai:files-key` (the book-upload key).
     pub async fn set_secret(&self, id: &str, value: &str) -> Result<(), Error> {
         sqlx::query!(
             "INSERT INTO secret (id, value) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value",

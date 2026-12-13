@@ -124,22 +124,24 @@ Notes, reader data and calendar memos are sync documents in Couchbase replicatio
 
 ### AI
 
-All AI in the apps goes through one app (ksync) to the main API. Planned: served by libreboox on the owner's OpenAI-compatible endpoint, with the model per feature set in the web app. Today each answers as shown.
+All AI in the apps goes through one app (ksync) to the main API. libreboox serves it on the owner's OpenAI-compatible endpoint, with the model per feature set in the web app (guide, section 13). Every call needs the device's bearer token unless noted.
 
 | Feature | Endpoints | Today | Phase |
 |---|---|---|---|
-| Conversations | `DELETE service/ai/conversation/{conversationId}/record/{id}`, `DELETE service/ai/conversation`, `DELETE service/ai/conversation/{id}`, `GET service/ai/conversation`, `GET service/ai/conversation/{id}/record`, `POST service/ai/conversation`, `POST service/ai/conversation/{id}/interrupt`, `PUT service/ai/conversation/{id}` | 404, recorded as refused | planned, phase 3 |
-| Conversation id | `GET users/anonymousId` | 501, recorded as unknown | planned, phase 3 |
-| Reading assistant | `POST service/ai/reading` | 404, recorded as refused | planned, phase 3 |
-| Model and prompt lists | `GET ai/prompt/list`, `GET service/ai/modelConfig` | 404, recorded as refused | planned, phase 3 |
-| Book summary | `GET bookparse/log`, `GET bookparse/query`, `GET bookparse/record/{id}`, `GET bookparse/usageInfo`, `POST bookparse/activate`, `POST bookparse/async`, `POST /compatible-mode/v1/files` | 404, recorded as refused | planned, phase 3 |
-| Meeting minutes | `GET service/ai/meetings/options`, `GET service/ai/meetings/queryMinutes`, `POST service/ai/meetings/minutes` | 404, recorded as refused | planned, phase 3 |
-| Transcription of recordings | `GET service/asr/languages`, `POST service/asr/createTask`, `POST service/asr/getTask` | 404, recorded as refused | planned, phase 3 |
-| Transcription result | `GET` (URL at call time) | no URL is handed out | planned, phase 3 |
-| Translation (Volcengine-shaped, via the main API) | `POST service/translate` | 501, recorded as unknown | planned, phase 3 |
-| Chat stream `service/sendMessageWithStream`, translation stream `service/translateViaStream` | not Retrofit rows (streamed calls) | 501, recorded as unknown | planned, phase 3 |
+| Chat stream | `POST service/sendMessageWithStream` (not a Retrofit row) | The answer as a stream of lines from the chat model, or the tablet model picked; a keepalive line every 20 s. Saved in the conversation. | done, tablet: pending |
+| Reading assistant | `POST service/ai/reading` | `init`: the reading prompt for the book. Otherwise a stream from the chat model (images model for a picture), then up to 3 follow-up questions. | done, tablet: pending |
+| Translation (Volcengine-shaped) | `POST service/translate`, `POST service/translateViaStream` (not a Retrofit row) | The translation of each text (at most 50), in Volcengine's shape; the stream grows line by line. | done, tablet: pending |
+| Conversations | `DELETE service/ai/conversation/{conversationId}/record/{id}`, `DELETE service/ai/conversation`, `DELETE service/ai/conversation/{id}`, `GET service/ai/conversation`, `GET service/ai/conversation/{id}/record`, `POST service/ai/conversation`, `POST service/ai/conversation/{id}/interrupt`, `PUT service/ai/conversation/{id}` | Stored on libreboox until deleted on the tablet; newest first, paged. Interrupt stops the running answer. | done, tablet: pending |
+| Conversation id | `GET users/anonymousId` | The account's uid. | done, tablet: pending |
+| Model and prompt lists | `GET ai/prompt/list`, `GET service/ai/modelConfig` | The owner's prompts for the asked scene; the owner's tablet models, the default marked (one model `libreboox` when none). `modelConfig` needs no token. | done, tablet: pending |
+| Book summary | `GET bookparse/log`, `GET bookparse/query`, `GET bookparse/record/{id}`, `GET bookparse/usageInfo`, `POST bookparse/activate`, `POST bookparse/async`, `POST /compatible-mode/v1/files` | Upload (EPUB, PDF, TXT; with the files key from the `aliyunAI` document, no bearer), a summary job, its result (summary, key points, chapters, follow-up questions), an unlimited quota, the job list. | done, tablet: pending |
+| Meeting minutes | `GET service/ai/meetings/options`, `GET service/ai/meetings/queryMinutes`, `POST service/ai/meetings/minutes` | Three options (Summary, To-dos, Decisions); a job that reads the handwritten pages with the minutes model; its Markdown result. | done, tablet: pending |
+| Transcription of recordings | `GET service/asr/languages`, `POST service/asr/createTask`, `POST service/asr/getTask` | Six languages; a job for a recording in libreboox's store; its state and result link. Live dictation: "Live transcription is not available." | done, tablet: pending |
+| Transcription result | `GET` (URL at call time) | libreboox hands out `/api/1/service/asr/result/<id>`: the timed paragraphs, no token, 7 days. | done, tablet: pending |
 
-The research these rest on is static; each shape is confirmed on the tablet before it counts as done.
+Not set up (no endpoint, or the feature's model empty): chat, reading, translation, minutes, `bookparse/async` and `createTask` answer code `100004`, "AI is not set up in libreboox."; the other calls answer as before (404 or 501, recorded); conversations and `anonymousId` are always served. A failing endpoint gives code `100008`.
+
+The research these rest on is static. "tablet: pending" stays until [the tablet checklist](qualification/phase3-ai-checklist.md) confirms the shapes.
 
 ### OCR and live speech (research)
 
@@ -209,7 +211,7 @@ These never reach libreboox.
 |---|---|---|---|---|
 | ByteDance speech (live dictation, text-to-speech) and its network stack | `SpeechNetworkAPI`, `INetworkApi` | 12 calls, all with the URL set at call time | A closed SDK inside Onyx-signed apps; its hosts and protocol are its own. Phase 5 checks whether its address or credentials come from the server; if not, it cannot be redirected. | Block `openspeech.bytedance.com` (on the block list); live dictation and cloud TTS stop. Use Android's system TTS or a keyboard with its own voice input. |
 | OCR engines | `BaiduOCRService`, `GoogleOCRService`, `TencentOCRService` | `GET oauth/2.0/token`, `POST rest/2.0/ocr/v1/accurate`, `POST images\:annotate`, `POST ocr_generalocr` | Hosts are fixed in the apps, not taken from the cluster entry. | Baidu: on the block list. Google and Tencent are not on it; leave them unselected or add their hosts to your blocker. |
-| Translation engines | `translate.baidu.BaiduService`, `BingService`, `translate.google.GoogleService` | `POST translate`, `POST translate`, `POST v2` | As OCR. | As OCR (Baidu blocked; Bing and Google not on the list). Translation through libreboox is planned (phase 3). |
+| Translation engines | `translate.baidu.BaiduService`, `BingService`, `translate.google.GoogleService` | `POST translate`, `POST translate`, `POST v2` | As OCR. | As OCR (Baidu blocked; Bing and Google not on the list). Or pick the Volcengine provider: it goes through libreboox (AI, above). |
 | WeChat API | `WeChatAPIService` | `GET cgi-bin/token`, `POST ilink/api/cloud_register_device`, `POST ilink/api/mmiot/get_device_qrcode` | Tencent's service; only on user action. | Don't use WeChat transfer, or block WeChat's hosts in your blocker. |
 
 ### Book stores
@@ -249,12 +251,11 @@ Owner's options: don't sign in (the design's choice); books from Nextcloud direc
 
 ## Totals
 
-Every row of `inventory.tsv` is in exactly one category, in its `category` column. Method: rows whose path libreboox answers today (the route tables in `crates/libreboox/src/boox/`) are `replaced`; the rest by interface, and by path where an interface is split: AI interfaces `planned:3`, the engine token and OCR calls `planned:5`, third-party SDKs and engines `kept:third-party`, stores `kept:store`, cloud-storage and calendar providers `kept:user-chosen`, firmware, app updates, MyScript, dictionaries, fonts and screensavers `kept:vendor`, everything else `blocked`. Count with `cut -f5 docs/endpoints/inventory.tsv | sort | uniq -c`.
+Every row of `inventory.tsv` is in exactly one category, in its `category` column. Method: rows whose path libreboox answers today (the route tables in `crates/libreboox/src/boox/` and `boox/ai/`) are `replaced`; the rest by interface, and by path where an interface is split: the engine token and OCR calls `planned:5`, third-party SDKs and engines `kept:third-party`, stores `kept:store`, cloud-storage and calendar providers `kept:user-chosen`, firmware, app updates, MyScript, dictionaries, fonts and screensavers `kept:vendor`, everything else `blocked`. Count with `cut -f5 docs/endpoints/inventory.tsv | sort | uniq -c`.
 
 | Category | Section | Rows |
 |---|---|---|
-| `replaced` | Replaced by libreboox, done | 21 |
-| `planned:3` | Replaced, planned: AI | 27 |
+| `replaced` | Replaced by libreboox, done | 48 |
 | `planned:5` | Replaced, planned: engine research | 4 |
 | `blocked` | Not replaced: blocked | 209 |
 | `kept:vendor` | Cannot change: Onyx content and updates | 32 |
@@ -263,4 +264,4 @@ Every row of `inventory.tsv` is in exactly one category, in its `category` colum
 | `kept:user-chosen` | Cannot change: services the owner signs into | 147 |
 | | **All** | **559** |
 
-Of these, 21 rows get a working answer from libreboox today, 305 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 3 are Onyx calls to a URL set at call time, which libreboox never hands out.
+Of these, 48 rows get a working answer from libreboox today, 279 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 2 are Onyx calls to a URL set at call time, which libreboox never hands out.
