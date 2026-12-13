@@ -1266,6 +1266,20 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
         };
         h.store.upsert_library_file(&f).await.unwrap();
     }
+    // Same bytes as a book: its own file is not a duplicate, a copy elsewhere is.
+    for (account, path) in [("acc", "Old.epub"), ("acc", "copy/Old.epub"), (acc.as_str(), "Old.epub")] {
+        let f = libreboox::store::library::FileRow {
+            account: account.into(),
+            path: path.into(),
+            size: 10,
+            etag: None,
+            modified: None,
+            sha256: Some("sha-b1".into()),
+            note: None,
+            seen_at: 1,
+        };
+        h.store.upsert_library_file(&f).await.unwrap();
+    }
     let html = library_status(&h).await;
     let (new, mid, old) =
         (html.find("New.pdf").unwrap(), html.find("Mid.epub").unwrap(), html.find("Old.epub").unwrap());
@@ -1277,9 +1291,24 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
         "1 not a valid EPUB/PDF",
         "1 same fingerprint as another book",
         "1 record already used on the tablet",
+        "2 same content as another book",
     ] {
         assert!(html.contains(want), "{want}: {html}");
     }
+}
+
+#[tokio::test]
+async fn library_status_store_failure_is_danger() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.fragment("/integrations/library/dirs", &form(&[("account", &acc), ("path", "a")])).await;
+    let id = h.settings.current().library.dirs[0].id.clone();
+    let text = "1 file(s) could not be read. 2 book(s) could not be stored.";
+    h.store.set_dir_status(&id, 1_800_000_000_000, Some(text)).await.unwrap();
+    let html = library_status(&h).await;
+    assert_eq!(html.matches("oc-status--danger").count(), 1, "{html}");
+    assert!(html.contains(text), "{html}");
 }
 
 #[tokio::test]

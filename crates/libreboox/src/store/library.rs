@@ -207,6 +207,17 @@ impl Store {
         Ok(rows.into_iter().map(|r| (r.note, r.n)).collect())
     }
 
+    /// Files whose bytes are a book first seen at another file (shown as duplicates).
+    pub async fn duplicate_count(&self) -> Result<i64, Error> {
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!: i64" FROM library_file f JOIN library_book b ON b.sha256 = f.sha256
+               WHERE b.account <> f.account OR b.path <> f.path"#
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
     /// Books that were not added because their record id is in use on the tablet.
     pub async fn blocked_count(&self) -> Result<i64, Error> {
         sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book WHERE state = 'blocked'"#)

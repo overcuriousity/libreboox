@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM library_file f JOIN library_book b ON b.sha256 = f.sha256\n               WHERE b.account <> f.account OR b.path <> f.path",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e4a183a8d77b7da80d1ae4da09c1f612f405e1f6cacb13d04c8a9ad7dee9ca1c"
+}

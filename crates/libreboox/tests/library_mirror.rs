@@ -37,6 +37,8 @@ struct Dav {
     /// Paths below these prefixes answer 401.
     deny: Vec<String>,
     gets: Vec<String>,
+    /// While set, each GET is logged, then waits for a permit before it answers.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 type Shared = Arc<Mutex<Dav>>;
@@ -93,19 +95,28 @@ async fn dav_handler(dav: Shared, req: Request) -> Response {
     let Some(rel) = path.strip_prefix(ROOT) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let mut d = dav.lock().unwrap();
-    if d.deny.iter().any(|p| rel.starts_with(p.as_str())) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let gate = {
+        let mut d = dav.lock().unwrap();
+        if d.deny.iter().any(|p| rel.starts_with(p.as_str())) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if req.method().as_str() != "GET" {
+            None
+        } else {
+            d.gets.push(rel.to_owned());
+            d.gate.clone()
+        }
+    };
+    if let Some(g) = gate {
+        g.acquire().await.unwrap().forget();
     }
+    let d = dav.lock().unwrap();
     match req.method().as_str() {
         "PROPFIND" => propfind(&d, rel),
-        "GET" => {
-            d.gets.push(rel.to_owned());
-            match d.files.get(rel) {
-                Some((b, _, _)) => (StatusCode::OK, b.clone()).into_response(),
-                None => StatusCode::NOT_FOUND.into_response(),
-            }
-        }
+        "GET" => match d.files.get(rel) {
+            Some((b, _, _)) => (StatusCode::OK, b.clone()).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        },
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
 }
@@ -203,6 +214,24 @@ impl T {
 
     fn set_file(&self, path: &str, bytes: Vec<u8>, etag: &str, size: Option<u64>) {
         self.dav.lock().unwrap().files.insert(path.into(), (bytes, etag.into(), size));
+    }
+
+    /// From now on every GET waits for a permit; `permits` are given at once.
+    fn gate(&self, permits: usize) -> Arc<tokio::sync::Semaphore> {
+        let g = Arc::new(tokio::sync::Semaphore::new(permits));
+        self.dav.lock().unwrap().gate = Some(g.clone());
+        g
+    }
+
+    /// Waits until `n` GETs have arrived (the last one may still be held by the gate).
+    async fn wait_gets(&self, n: usize) {
+        for _ in 0..250 {
+            if self.gets().len() >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("only {:?} arrived", self.gets());
     }
 
     /// The document without its `_rev`.
@@ -443,4 +472,90 @@ async fn check_now_and_running() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     task.abort();
+}
+
+#[tokio::test]
+async fn removed_dir_stops_running_pass() {
+    let files = vec![("a/1.epub", epub("1")), ("a/2.epub", epub("2")), ("a/3.epub", epub("3"))];
+    let t = setup(&files, vec![dir("da", "a", false)]).await;
+    let gate = t.gate(0);
+    let st = t.st.clone();
+    let running = tokio::spawn(async move { pass(&st).await });
+    t.wait_gets(1).await;
+    t.st.settings.update(&t.st.store, |i| i.library.dirs.clear()).await.unwrap();
+    gate.add_permits(100);
+    let r = running.await.unwrap();
+    assert_eq!(t.gets(), ["a/1.epub"], "no further download for a removed folder");
+    // The book already being downloaded is still stored and published.
+    assert_eq!(r.new_books, 1);
+    assert_eq!(t.books().await[0].state, "published");
+}
+
+#[tokio::test]
+async fn subfolders_off_stops_running_pass_below() {
+    let files = vec![("a/1.epub", epub("1")), ("a/sub/2.epub", epub("2")), ("a/z.epub", epub("z"))];
+    let t = setup(&files, vec![dir("da", "a", true)]).await;
+    let gate = t.gate(0);
+    let st = t.st.clone();
+    let running = tokio::spawn(async move { pass(&st).await });
+    t.wait_gets(1).await;
+    t.st.settings.update(&t.st.store, |i| i.library.dirs[0].subfolders = false).await.unwrap();
+    gate.add_permits(100);
+    let r = running.await.unwrap();
+    assert_eq!(t.gets(), ["a/1.epub", "a/z.epub"], "files directly in the folder are still read");
+    assert_eq!(r.new_books, 2);
+}
+
+#[tokio::test]
+async fn new_book_published_before_next_download() {
+    let files = vec![("a/1.epub", epub("1")), ("a/2.epub", epub("2"))];
+    let t = setup(&files, vec![dir("da", "a", false)]).await;
+    let gate = t.gate(1);
+    let st = t.st.clone();
+    let running = tokio::spawn(async move { pass(&st).await });
+    t.wait_gets(2).await;
+    // The second download is held: the first book is already in the library.
+    assert_eq!(t.puts().len(), 3, "{:?}", t.gw.calls());
+    gate.add_permits(100);
+    assert_eq!(running.await.unwrap(), PassReport { new_books: 2, skipped: 0, errors: 0 });
+    assert_eq!(t.puts().len(), 6);
+}
+
+#[tokio::test]
+async fn unknown_listed_size_accepted() {
+    let mut files = tree();
+    files.push(("a/empty.epub", Vec::new()));
+    let t = setup(&files, vec![dir("da", "a", false)]).await;
+    let bytes = epub("one");
+    // A listing without a length reads as 0: unknown.
+    t.set_file("a/one.epub", bytes.clone(), "e0", Some(0));
+    t.set_file("a/empty.epub", Vec::new(), "ee", Some(0));
+    let r = pass(&t.st).await;
+    assert_eq!(r, PassReport { new_books: 1, skipped: 1, errors: 0 });
+    let b = t.books().await.remove(0);
+    assert_eq!((b.name.as_str(), b.size, b.state.as_str()), ("one.epub", bytes.len() as i64, "published"));
+    assert_eq!(b.fingerprint, fp(&bytes));
+    let meta = t.doc(&format!("{}#{}", t.uid(), b.book_id));
+    assert_eq!(meta["size"], json!(bytes.len()));
+    let note = t.st.store.library_file("nc1", "a/empty.epub").await.unwrap().unwrap().note;
+    assert_eq!(note.as_deref(), Some("invalid"));
+    // Unchanged listing: nothing is read again.
+    t.clear();
+    assert_eq!(pass(&t.st).await, PassReport::default());
+    assert!(t.gets().is_empty());
+}
+
+#[tokio::test]
+async fn store_failure_is_an_error_not_a_note() {
+    let t = setup(&tree(), vec![dir("da", "a", false)]).await;
+    // The download directory cannot be written to.
+    let tmp = t._dir.path().join("data/blobs/tmp");
+    std::fs::remove_dir_all(&tmp).unwrap();
+    std::fs::write(&tmp, b"").unwrap();
+    let r = pass(&t.st).await;
+    assert_eq!((r.new_books, r.errors), (0, 1));
+    let st = t.st.store.dir_statuses().await.unwrap();
+    let e = st[0].error.clone().unwrap();
+    assert_eq!(e, "1 book(s) could not be stored.");
+    assert!(!libreboox::library::mirror::is_note(&e));
 }

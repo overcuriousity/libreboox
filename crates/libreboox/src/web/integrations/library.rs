@@ -138,6 +138,10 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
         .into_iter()
         .filter_map(|(note, n)| reason(&note).map(|r| format!("{n} {r}")))
         .collect();
+    let duplicates = st.store.duplicate_count().await?;
+    if duplicates > 0 {
+        skipped.push(format!("{duplicates} same content as another book"));
+    }
     let blocked = st.store.blocked_count().await?;
     if blocked > 0 {
         skipped.push(format!("{blocked} record already used on the tablet"));
@@ -257,7 +261,10 @@ async fn interval(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<IntervalF
     // Anything that is not a number is out of range as well.
     let minutes = text.parse::<u32>().unwrap_or(0);
     match st.settings.update(&st.store, |i| i.library.poll_minutes = minutes).await {
-        Ok(()) => answer(&st, Draft::default(), vec![done("Saved.".into())]).await,
+        Ok(()) => {
+            st.library.reschedule();
+            answer(&st, Draft::default(), vec![done("Saved.".into())]).await
+        }
         Err(e) => answer(&st, draft(text).refused(e)?, vec![]).await,
     }
 }

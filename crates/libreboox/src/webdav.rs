@@ -19,8 +19,8 @@ pub fn secret_id(account_id: &str) -> String {
 
 /// Everything but RFC 3986 unreserved characters is escaped inside a path segment.
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-/// Cap on a PROPFIND body (4 MiB); a larger answer is `Parse`.
-const MAX_BODY: usize = 4 * 1024 * 1024;
+/// Cap on a PROPFIND body (64 MiB, room for a large flat folder); a larger answer is `Parse`.
+const MAX_BODY: usize = 64 * 1024 * 1024;
 /// `check` is interactive (the owner waits on the Integrations page), so it gives up sooner than a listing.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const MAX_REDIRECTS: usize = 5;

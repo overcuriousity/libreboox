@@ -12,7 +12,7 @@
 //!
 //! Logs carry file names and error kinds, never URLs or passwords.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,6 +39,8 @@ pub const MAX_BOOK: u64 = 512 * 1024 * 1024;
 pub const MAX_DEPTH: usize = 10;
 /// At most this many book files per directory and pass.
 pub const MAX_FILES: usize = 10_000;
+/// At most this many folders are listed per directory and pass (with "Include subfolders").
+pub const MAX_FOLDERS: usize = 10_000;
 /// A directory's status after a limit was hit; not an error.
 pub const LIMIT_NOTE: &str = "Stopped at the limit.";
 
@@ -64,6 +66,8 @@ pub struct Mirror(Arc<Inner>);
 #[derive(Default)]
 struct Inner {
     wake: Notify,
+    /// The interval changed: [`run`] recomputes its deadline, without a pass.
+    reschedule: Notify,
     pass: Mutex<()>,
 }
 
@@ -71,6 +75,11 @@ impl Mirror {
     /// Ends the current wait of [`run`]: a pass starts now, or right after the running one.
     pub fn check_now(&self) {
         self.0.wake.notify_one();
+    }
+
+    /// The interval changed: the wait of [`run`] ends at the new deadline. Starts no pass.
+    pub fn reschedule(&self) {
+        self.0.reschedule.notify_one();
     }
 
     /// Whether a pass is running.
@@ -102,10 +111,21 @@ pub async fn run(st: AppState) {
                 r.errors
             );
         }
-        let minutes = u64::from(st.settings.current().library.poll_minutes);
+        let ended = tokio::time::Instant::now();
+        let interval = || Duration::from_secs(u64::from(st.settings.current().library.poll_minutes) * 60);
+        wait(&st.library, ended, interval).await;
+    }
+}
+
+/// Waits until `interval()` after `ended`, or [`Mirror::check_now`]. [`Mirror::reschedule`] reads
+/// `interval()` again and keeps waiting (or returns, when the new deadline has passed).
+async fn wait(m: &Mirror, ended: tokio::time::Instant, interval: impl Fn() -> Duration) {
+    loop {
+        let deadline = ended + interval();
         tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(minutes * 60)) => {}
-            () = st.library.0.wake.notified() => {}
+            () = tokio::time::sleep_until(deadline) => return,
+            () = m.0.wake.notified() => return,
+            () = m.0.reschedule.notified() => {}
         }
     }
 }
@@ -125,9 +145,11 @@ pub async fn pass(st: &AppState) -> PassReport {
     let settings = st.settings.current();
     let mut new = Vec::new();
     for dir in &settings.library.dirs {
-        mirror_dir(st, &settings, dir, &mut r, &mut new).await;
+        mirror_dir(st, &settings, dir, &mut r, &mut new, &mut publisher).await;
     }
-    if !new.is_empty() {
+    // Each new book was published right after it was stored; this only catches one that was not.
+    // After a Gateway failure those books are counted already.
+    if !new.is_empty() && !publisher.stopped {
         match st.store.unpublished_books().await {
             Ok(mut books) => {
                 books.retain(|b| new.contains(&b.book_id));
@@ -163,7 +185,7 @@ enum Fail {
 
 /// What became of one listed file.
 enum Outcome {
-    New(String),
+    New(Box<BookRow>),
     Skipped,
     Unchanged,
 }
@@ -188,6 +210,7 @@ async fn mirror_dir(
     dir: &LibraryDir,
     r: &mut PassReport,
     new: &mut Vec<String>,
+    publisher: &mut Publisher<'_>,
 ) {
     let status = async |error: Option<&str>| {
         if let Err(e) = st.store.set_dir_status(&dir.id, now_ms(st), error).await {
@@ -208,19 +231,34 @@ async fn mirror_dir(
         }
     };
     r.errors += walked.failed;
-    let mut failed_files = 0;
+    let (mut failed_files, mut failed_books) = (0, 0);
     for f in &walked.files {
+        // The owner may remove the folder, or untick "Include subfolders", while a pass runs.
+        let now = st.settings.current();
+        let Some(cur) = now.library.dirs.iter().find(|d| d.id == dir.id) else {
+            tracing::info!("Library: a folder was removed; its check stopped");
+            return;
+        };
+        if !cur.subfolders && f.path.rsplit_once('/').map_or("", |(parent, _)| parent) != dir.path {
+            continue;
+        }
         match mirror_file(st, &dav, &dir.account, f).await {
-            Ok(Outcome::New(id)) => {
+            Ok(Outcome::New(book)) => {
                 r.new_books += 1;
-                new.push(id);
+                new.push(book.book_id.clone());
+                publisher.publish_all(std::slice::from_ref(&*book), r).await;
             }
             Ok(Outcome::Skipped) => r.skipped += 1,
             Ok(Outcome::Unchanged) => {}
-            Err(e) => {
+            Err(Fail::Dav(e)) => {
                 tracing::warn!("Library: {:?} could not be read: {e}", f.name);
                 r.errors += 1;
                 failed_files += 1;
+            }
+            Err(e) => {
+                tracing::warn!("Library: {:?} could not be stored: {e}", f.name);
+                r.errors += 1;
+                failed_books += 1;
             }
         }
     }
@@ -230,6 +268,9 @@ async fn mirror_dir(
     }
     if failed_files > 0 {
         notes.push(format!("{failed_files} file(s) could not be read."));
+    }
+    if failed_books > 0 {
+        notes.push(format!("{failed_books} book(s) could not be stored."));
     }
     if walked.limited {
         notes.push(LIMIT_NOTE.to_owned());
@@ -243,8 +284,10 @@ struct Walk {
     files: Vec<RemoteFile>,
     /// Subfolders that could not be listed.
     failed: usize,
-    /// A depth or file limit was hit.
+    /// A depth, folder or file limit was hit.
     limited: bool,
+    /// Folders queued so far (at most [`MAX_FOLDERS`]); each is listed once.
+    folders: HashSet<String>,
 }
 
 impl Walk {
@@ -272,10 +315,14 @@ fn enqueue(w: &mut Walk, queue: &mut VecDeque<(String, usize)>, subs: Vec<String
         if hidden(s.rsplit('/').next().unwrap_or(&s)) {
             continue;
         }
-        if depth > MAX_DEPTH {
+        if w.folders.contains(&s) {
+            continue;
+        }
+        if depth > MAX_DEPTH || w.folders.len() >= MAX_FOLDERS {
             w.limited = true;
             return;
         }
+        w.folders.insert(s.clone());
         queue.push_back((s, depth));
     }
 }
@@ -288,6 +335,7 @@ async fn walk(dav: &Webdav, dir: &LibraryDir) -> Result<Walk, WebdavError> {
         return Ok(w);
     }
     let mut queue = VecDeque::new();
+    w.folders.insert(dir.path.clone());
     let (files, subs) = dav.list_entries(&dir.path).await?;
     w.add(files);
     enqueue(&mut w, &mut queue, subs, 1);
@@ -369,15 +417,21 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     }
 
     let tmp = Tmp(Some(oss::tmp_path(st)));
-    let Some(sha) = download(dav, &f.path, f.size, tmp.path()).await? else {
+    let (sha, len) = match download(dav, &f.path, f.size, tmp.path()).await? {
+        Got::Done(sha, len) => (sha, len),
         // Changed while downloading (or still being uploaded): no row, so the next pass retries.
-        return Ok(Outcome::Skipped);
+        Got::Changed => return Ok(Outcome::Skipped),
+        Got::TooLarge => {
+            st.store.upsert_library_file(&row(None, Some("too_large"))).await?;
+            return Ok(Outcome::Skipped);
+        }
     };
+    let book_size = i64::try_from(len).map_err(|_| Fail::Other("The file is too large.".into()))?;
     if st.store.book_by_sha(&sha).await?.is_some() {
         st.store.upsert_library_file(&row(Some(sha), None)).await?;
         return Ok(Outcome::Skipped);
     }
-    let (path, len) = (tmp.path().to_owned(), f.size);
+    let path = tmp.path().to_owned();
     let checked =
         tokio::task::spawn_blocking(
             move || {
@@ -399,46 +453,58 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     let key = native_key(st.store.uid(), &book_id, ext);
     oss::store_own_file(st, &key, &tmp.take(), content_type(ext)).await?;
     let now = now_ms(st);
-    st.store
-        .insert_book(&BookRow {
-            book_id: book_id.clone(),
-            sha256: sha.clone(),
-            fingerprint: fp,
-            size,
-            ext: ext.to_owned(),
-            name: f.name.clone(),
-            account: account.to_owned(),
-            path: f.path.clone(),
-            state: "stored".into(),
-            error: None,
-            published_at: None,
-            created_at: now,
-            updated_at: now,
-        })
-        .await?;
+    let book = BookRow {
+        book_id: book_id.clone(),
+        sha256: sha.clone(),
+        fingerprint: fp,
+        size: book_size,
+        ext: ext.to_owned(),
+        name: f.name.clone(),
+        account: account.to_owned(),
+        path: f.path.clone(),
+        state: "stored".into(),
+        error: None,
+        published_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+    st.store.insert_book(&book).await?;
     st.store.upsert_library_file(&row(Some(sha), None)).await?;
     tracing::info!("Library: added {:?}", f.name);
-    Ok(Outcome::New(book_id))
+    Ok(Outcome::New(Box::new(book)))
 }
 
-/// Streams the file into `dest` while hashing it. `None` when its length is not `listed` (it
-/// changed since the listing); never reads more than `listed + 1` bytes (`listed` ≤ [`MAX_BOOK`]).
-async fn download(dav: &Webdav, path: &str, listed: u64, dest: &Path) -> Result<Option<String>, Fail> {
+/// What [`download`] got.
+enum Got {
+    /// SHA-256 (hex) and length.
+    Done(String, u64),
+    /// The length is not the listed one: the file changed since the listing.
+    Changed,
+    /// The length was not listed and the body grew past [`MAX_BOOK`].
+    TooLarge,
+}
+
+/// Streams the file into `dest` while hashing it. `listed` 0 means the listing gave no length:
+/// then any length up to [`MAX_BOOK`] is taken. Never reads more than `listed + 1` (or
+/// `MAX_BOOK + 1`) bytes.
+async fn download(dav: &Webdav, path: &str, listed: u64, dest: &Path) -> Result<Got, Fail> {
+    let unknown = listed == 0;
+    let cap = if unknown { MAX_BOOK } else { listed.min(MAX_BOOK) };
     let mut resp = dav.get(path).await?;
     let mut out = tokio::io::BufWriter::with_capacity(1 << 20, tokio::fs::File::create(dest).await?);
     let mut sha = Sha256::new();
     let mut n: u64 = 0;
     while let Some(chunk) = resp.chunk().await.map_err(WebdavError::from)? {
         n += chunk.len() as u64;
-        if n > listed.min(MAX_BOOK) {
-            return Ok(None);
+        if n > cap {
+            return Ok(if unknown { Got::TooLarge } else { Got::Changed });
         }
         sha.update(&chunk);
         out.write_all(&chunk).await?;
     }
     out.flush().await?;
     out.into_inner().sync_all().await?;
-    Ok((n == listed).then(|| hex::encode(sha.finalize())))
+    Ok(if unknown || n == listed { Got::Done(hex::encode(sha.finalize()), n) } else { Got::Changed })
 }
 
 // ---- Publishing ----
@@ -538,5 +604,51 @@ impl<'a> Publisher<'a> {
             st.store.set_book_state(book, "published", None, None).await?;
         }
         Ok(Published::Done)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn folders_capped_and_listed_once() {
+        let mut w = Walk::default();
+        let mut queue = VecDeque::new();
+        let subs: Vec<String> = (0..MAX_FOLDERS + 5).map(|i| format!("a/f{i}")).collect();
+        enqueue(&mut w, &mut queue, subs[..3].to_vec(), 1);
+        // A folder listed again (a server answering twice) is not queued again.
+        enqueue(&mut w, &mut queue, subs[..3].to_vec(), 1);
+        assert_eq!(queue.len(), 3);
+        assert!(!w.limited);
+        enqueue(&mut w, &mut queue, subs, 1);
+        assert_eq!(queue.len(), MAX_FOLDERS);
+        assert!(w.limited);
+    }
+
+    #[tokio::test]
+    async fn reschedule_moves_deadline_without_pass() {
+        let m = Mirror::default();
+        let ms = Arc::new(AtomicU64::new(60_000));
+        let ended = tokio::time::Instant::now();
+        let task = tokio::spawn({
+            let (m, ms) = (m.clone(), ms.clone());
+            async move { wait(&m, ended, || Duration::from_millis(ms.load(Ordering::SeqCst))).await }
+        });
+        // A reschedule with the same long interval keeps waiting.
+        m.reschedule();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished());
+        // A shorter interval whose deadline has passed ends the wait at once.
+        ms.store(50, Ordering::SeqCst);
+        m.reschedule();
+        tokio::time::timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+        assert!(!m.running());
     }
 }
