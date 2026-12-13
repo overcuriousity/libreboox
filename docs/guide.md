@@ -444,7 +444,7 @@ libreboox is the tablet's cloud library: books need no other server. **Integrati
 **Adding books.**
 - **Upload books** (or drop files on the box): EPUB or PDF, at most 512 MiB each, any number at once. Each file is reported on its own; one bad file does not stop the others ("notes.txt: Not an EPUB or PDF file.", "Copy.epub: Already in the library as 'Snow Crash.epub'."). An uploaded book appears in the cloud library of every tablet signed in to this libreboox; a tap downloads and opens it.
 - **From the tablet**: a book the tablet uploads to its cloud library ("upload to cloud") is stored by libreboox and reaches the other tablets. It shows in the list as "From the tablet" within a minute, with **Download** only, until the tablet test has confirmed what such a record looks like.
-- **Import from WebDAV** (optional, below): books from folders on a WebDAV server such as Nextcloud.
+- **Import from WebDAV** (optional, below): books from folders on a WebDAV server.
 
 Identical content is added once, whatever its name or where it came from. Reading progress, handwriting and annotations are kept by libreboox and the tablets, never written into the book file.
 

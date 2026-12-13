@@ -4,6 +4,20 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.9] - 2026-12-13
+
+### Added
+
+- libreboox is the tablet's cloud library without any other server. **Integrations, Library** lists every book, newest first, 50 a page, with a search field that filters as you type (any part of the title or file name). **Upload books** takes EPUB and PDF files (at most 512 MiB each; each file is reported on its own, a duplicate names the book that has its bytes); they reach every tablet signed in to this libreboox. Books the tablet uploads to its cloud library show as "From the tablet" (Download only for now). Each book has **Download**; an uploaded book has **Remove**, a book from a WebDAV folder **Hide** (it stays away from every folder until shown again under **Hidden (n)**), both with **Undo**.
+- **Integrations, Templates**: templates are uploads (PDF or PNG, at most 64 MiB each) with **Preview**, **Download** and **Delete** (restorable under **Deleted (n)** for 30 days); uploading a file with the same name replaces it, with **Undo**.
+- **Integrations** is an overview with one line per area (Library, Templates, AI, Tablet), each a page of its own with a breadcrumb back. The tablet's time server, connectivity check, Tablet apps and the block list are under **Tablet**.
+- The folder picker (**Add folders**) shows one level at a time with the path above it; ticks stay while moving between folders and accounts and collect under **Selected (n)**; one **Include subfolders** applies to every folder added. Folders and WebDAV accounts open an **Edit** dialog.
+
+### Removed
+
+- Write-back. Folders that wrote annotations into PDFs are read only now; files already written keep their annotations. To keep an annotated PDF elsewhere, share it from the tablet (for example to KDE Connect). WebDAV is only ever read (PROPFIND and GET).
+- Template sources. A folder or WebDAV source set before is dropped; upload the templates again.
+
 ### Changed
 
 - **Integrations, AI endpoints**: **Models per feature** and **Models on the tablet** each say what they are for: the first answers the features without a model picker on the tablet (and the tablet's chat while no tablet model is listed), the second fills the model picker of the tablet's AI chat, which needs a chat model set.
