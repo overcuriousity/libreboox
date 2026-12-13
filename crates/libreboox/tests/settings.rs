@@ -490,6 +490,11 @@ async fn duplicates_are_refused_but_stored_ones_do_not_block() {
         let b = nc("b", url, "ann");
         assert_eq!(field(st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await), Field::NextcloudDuplicate);
     }
+    let b = nc("b", "https://dav.example/remote.php/dav/files/ann/", "ann");
+    match st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await {
+        Err(Error::Invalid { msg, .. }) => assert_eq!(msg, "This WebDAV account is added already."),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
     let b = nc("b", "https://dav.example/remote.php/dav/files/ann/", "bob");
     st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await.unwrap();
 

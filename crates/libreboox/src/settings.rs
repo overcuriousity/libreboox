@@ -512,10 +512,7 @@ impl Integrations {
         for (i, a) in self.nextcloud.iter().enumerate() {
             let twin = |o: &NextcloudAccount| o.id != a.id && o.user == a.user && same_address(&o.url, &a.url);
             if added(&a.id) && self.nextcloud[..i].iter().chain(&self.nextcloud[i + 1..]).any(twin) {
-                return Err(invalid(
-                    Field::NextcloudDuplicate,
-                    format!("The WebDAV account {:?} is added already.", a.label),
-                ));
+                return Err(invalid(Field::NextcloudDuplicate, "This WebDAV account is added already.".into()));
             }
         }
         self.ai.validate(&old.ai)?;
