@@ -1,0 +1,122 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT account AS \"account!\", path AS \"path!\", book_id, state, error, written_sig, written_at,\n                      pending_sha256, written_sha256\n               FROM library_write ORDER BY account, path",
+  "describe": {
+    "columns": [
+      {
+        "name": "account!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "book_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "book_id"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "error",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "error"
+          }
+        }
+      },
+      {
+        "name": "written_sig",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "written_sig"
+          }
+        }
+      },
+      {
+        "name": "written_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "written_at"
+          }
+        }
+      },
+      {
+        "name": "pending_sha256",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "pending_sha256"
+          }
+        }
+      },
+      {
+        "name": "written_sha256",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "written_sha256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "cbeb639f7c551a9d3bd72e78d78ad35ee905259b42365afacf6643c1eed1fabf"
+}

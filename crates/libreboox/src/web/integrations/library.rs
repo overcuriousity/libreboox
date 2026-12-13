@@ -16,8 +16,9 @@ use serde::Deserialize;
 use super::{AddDraft, AddForm, Ctx, Draft, Error, addr, answer, client, create_account, done, new_id, not_found, utc};
 use crate::app::AppState;
 use crate::library::mirror::is_note;
-use crate::settings::{Integrations, LibraryDir, LibraryMode, normalize_dir_path};
-use crate::store::library::RemovalRow;
+use crate::library::writeback;
+use crate::settings::{Integrations, LibraryDir, LibraryMode, dir_of, normalize_dir_path};
+use crate::store::library::{InkNote, RemovalRow, WriteRow};
 use crate::webdav::WebdavError;
 
 /// What the owner is told when a folder is switched to write-back.
@@ -60,12 +61,24 @@ pub(super) struct LibraryView {
 }
 
 struct StatusLine {
+    /// "Read only" or "Annotations go into the file".
+    mode: &'static str,
     folder: String,
     path: Html,
     checked: String,
     /// A neutral note (a limit, unreadable subfolders).
     note: Option<String>,
     error: Option<String>,
+}
+
+/// One copy written back, as the owner reads it.
+struct WriteLine {
+    name: String,
+    text: String,
+    /// Shown as a problem (the write failed); everything else is neutral.
+    danger: bool,
+    /// What was left out of the book (a neutral note).
+    note: Option<String>,
 }
 
 struct BookLine {
@@ -79,9 +92,49 @@ struct StatusView {
     checking: bool,
     /// A folder's books are still being removed.
     removing: bool,
+    /// The removal cannot finish now (Sync Gateway is not answering).
+    waiting: bool,
+    writes: Vec<WriteLine>,
     lines: Vec<StatusLine>,
     books: Vec<BookLine>,
     skipped: Vec<String>,
+}
+
+const READ_ONLY_WORDS: &str = "Read only";
+const WRITE_BACK_WORDS: &str = "Annotations go into the file";
+
+/// The left-out counts as one neutral sentence; `None` when nothing was left out.
+fn left_out(n: &InkNote) -> Option<String> {
+    let parts: Vec<String> =
+        [(n.side_notes, "on side notes"), (n.other, "typed text or shape"), (n.unplaced, "not on a page")]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+    (!parts.is_empty()).then(|| format!("Not drawn: {}.", parts.join(", ")))
+}
+
+/// How one copy written back reads.
+fn write_line(w: &WriteRow, note: Option<&InkNote>) -> WriteLine {
+    let (text, danger) = match w.state.as_str() {
+        writeback::WRITTEN => (
+            w.written_at.map_or_else(|| "Written back".to_owned(), |ms| format!("Written back {}", utc(ms / 1000))),
+            false,
+        ),
+        writeback::CONFLICT => (writeback::CHANGED.to_owned(), false),
+        writeback::WRITING => ("Writing…".to_owned(), false),
+        _ => match w.error.as_deref() {
+            Some(writeback::STAT_PENDING) => (writeback::STAT_PENDING.to_owned(), false),
+            Some(e) => (format!("Could not write: {e}"), true),
+            None => ("Could not write.".to_owned(), true),
+        },
+    };
+    WriteLine {
+        name: w.path.rsplit('/').next().unwrap_or(&w.path).to_owned(),
+        text,
+        danger,
+        note: note.and_then(left_out),
+    }
 }
 
 fn path_html(path: &str) -> Html {
@@ -121,6 +174,7 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
                 None => (None, None),
             };
             StatusLine {
+                mode: if d.mode == LibraryMode::WriteBack { WRITE_BACK_WORDS } else { READ_ONLY_WORDS },
                 folder: integ
                     .nextcloud
                     .iter()
@@ -156,7 +210,24 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
         skipped.push(format!("{blocked} record already used on the tablet"));
     }
     let removing = !st.store.removals().await?.is_empty();
-    Ok(Html::render(&StatusView { checking: checking || st.library.running(), removing, lines, books, skipped }))
+    let notes = st.store.ink_notes().await?;
+    let writes = st
+        .store
+        .library_writes()
+        .await?
+        .iter()
+        .filter(|w| dir_of(&integ.library, &w.account, &w.path).is_some_and(|d| d.mode == LibraryMode::WriteBack))
+        .map(|w| write_line(w, notes.iter().find(|(b, _)| *b == w.book_id).map(|(_, n)| n)))
+        .collect();
+    Ok(Html::render(&StatusView {
+        checking: checking || st.library.pass_running(),
+        removing,
+        waiting: removing && st.library.removal_blocked(),
+        writes,
+        lines,
+        books,
+        skipped,
+    }))
 }
 
 pub(super) async fn view(st: &AppState, d: LibraryDraft) -> Result<LibraryView, Error> {

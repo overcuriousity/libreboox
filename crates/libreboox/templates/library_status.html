@@ -1,13 +1,27 @@
 <div id="library-status" class="oc-stack"{% if checking || removing %} hx-get="/integrations/library/status" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
   <div class="oc-form__actions"><button type="button" class="oc-btn" hx-post="/integrations/library/check" hx-target="#library-status" hx-swap="outerHTML">Check now</button>{% if checking %} <span class="oc-secondary" role="status">Checking</span>{% endif %}</div>
-  {%- if removing %}
+  {%- if waiting %}
+  <p class="oc-secondary" role="status">Waiting to remove books: Sync Gateway is not answering. libreboox tries again every minute.</p>
+  {%- else if removing %}
   <p class="oc-secondary" role="status">Removing books…</p>
   {%- endif %}
   {%- for l in lines %}
-  <p>{{ l.folder }} · <span class="oc-mono">{{ l.path }}</span> <span class="oc-secondary">{{ l.checked }}</span>
+  <p>{{ l.folder }} · <span class="oc-mono">{{ l.path }}</span> <span class="oc-secondary">{{ l.mode }} · {{ l.checked }}</span>
   {%- if let Some(e) = l.error %} <span class="oc-status oc-status--danger"><span>{{ e }}</span></span>{% endif %}
   {%- if let Some(n) = l.note %} <span class="oc-secondary">{{ n }}</span>{% endif %}</p>
   {%- endfor %}
+  {%- if !writes.is_empty() %}
+  <div class="oc-table-wrap">
+  <table class="oc-table">
+  <thead><tr><th scope="col">Annotated books</th><th scope="col">State</th></tr></thead>
+  <tbody>
+  {%- for w in writes %}
+  <tr><td>{{ w.name }}</td><td>{% if w.danger %}<span class="oc-status oc-status--danger"><span>{{ w.text }}</span></span>{% else %}{{ w.text }}{% endif %}{% if let Some(n) = w.note %} <span class="oc-secondary">{{ n }}</span>{% endif %}</td></tr>
+  {%- endfor %}
+  </tbody>
+  </table>
+  </div>
+  {%- endif %}
   {%- if books.is_empty() %}
   <div class="oc-empty"><p>No books yet.</p></div>
   {%- else %}

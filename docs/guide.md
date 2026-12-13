@@ -405,6 +405,8 @@ The tablet's AI features run on your own OpenAI-compatible endpoint (any server 
 
 Every model is chosen from a list, grouped by endpoint: libreboox asks each endpoint for its models (`GET <address>/models`) when it is added or its key changes, when the page opens and the last list is older than 5 minutes, and on **Refresh**. A saved model the endpoint no longer lists stays chosen and is marked "(not offered now)". An endpoint that does not list its models offers nothing to choose.
 
+**Coming from 2026.12.6.** The one endpoint, its key and the model names you had carry over unchanged when the settings load: libreboox keeps them as one endpoint (id `default`, shown by its address's host), copies the key, and leaves the old values in place. The old text fields became dropdowns showing those models.
+
 **What each feature needs**
 
 | Feature on the tablet | Model | Notes |
@@ -446,7 +448,21 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 
 **What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped ("too large"), and so is one that is not a valid EPUB or PDF.
 
-**One way.** libreboox only lists and downloads from WebDAV. It never writes, moves or deletes there. Deleting a book on the tablet leaves the WebDAV file alone.
+**Two modes per folder.**
+- **Read only** (the default): libreboox only lists and downloads from WebDAV (PROPFIND and GET). It never writes, moves or deletes there. Deleting a book on the tablet leaves the WebDAV file alone.
+- **Annotations go into the file**: your handwriting on a PDF in that folder is written into the PDF on WebDAV, as annotations. Everyone with access to that folder sees the annotations when they open the file, in any PDF viewer that shows them. Choose it per folder; a folder can be switched back to Read only at any time, which stops writing and leaves the files as last written.
+
+**How write-back works** (PDF only; an EPUB is never written).
+- After you write on a book's pages, libreboox waits until the handwriting has been quiet for 3 minutes, then writes the book. It looks every minute, so the file changes about 3 to 4 minutes after your last stroke. The tablet must have synced the strokes first.
+- libreboox draws onto its own stored copy of the book, never onto the WebDAV file, so erasing on the tablet removes the strokes at the next write, and erasing everything uploads the clean original.
+- **A write replaces the file on the server.** Nextcloud usually keeps the older version (Versions); a generic WebDAV server may not, so the previous bytes may be gone. libreboox sends only `PUT` to that one file, with the ETag it last saw (`If-Match`); it sends no create, delete, move or copy.
+- Copies of the same book in several write-back folders are all written. A copy in a Read only folder is never touched.
+- If the file was changed on the server since libreboox last saw it (someone edited it), libreboox does not overwrite it: that copy shows "Changed on the WebDAV server, not written back.", and the changed file appears as a new book at the next check. It is not written again. A server that gives no ETag is never written ("This server gives no ETag; libreboox cannot write safely.").
+
+**What is and isn't drawn.**
+- Drawn: pen and marker strokes written on the page itself (marker strokes darken what is under them). Each stroke becomes one ink annotation; the page's own content is not changed.
+- Not drawn: strokes on side notes, typed text, shapes, erasers and highlights, and strokes on a page this PDF does not have. The status counts them ("Not drawn: 2 on side notes, 1 typed text or shape, 3 not on a page.").
+- A PDF that is password-protected or encrypted cannot be drawn on: its copy shows "Could not write: could not draw on this PDF." and is tried again only after the handwriting changes. A PDF libreboox cannot read shows the same.
 
 **Changes**
 - Identical content is added once, whatever its name or folder.
@@ -458,7 +474,14 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 - libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
 - libreboox cannot see books already stored on the tablet. The same book copied there by hand may appear twice.
 
-The status under the form lists each folder with its last check, the 20 newest books and the skipped files by reason.
+The status under the form lists each folder with its mode and last check, then each book in a write-back folder with its state, the 20 newest books and the skipped files by reason. A write-back book reads one of:
+- "Written back <time>" (UTC).
+- "Writing…" while the file is being sent.
+- "Changed on the WebDAV server, not written back." (see above).
+- "Written; the next library check confirms it.": the file was sent but its new state was not read back; the next check settles it, and nothing more is sent to it until then.
+- "Could not write: <reason>", for example "This server gives no ETag; libreboox cannot write safely." or "The stored book could not be read.". A failed upload is tried again at the next minute.
+
+While **Removing books…** shows, the removal is running. If it cannot finish because Sync Gateway is not answering, the status says "Waiting to remove books: Sync Gateway is not answering." and libreboox tries again every minute.
 
 ## Logs and privacy
 
