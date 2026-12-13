@@ -451,8 +451,9 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 **Changes**
 - Identical content is added once, whatever its name or folder.
 - A file with changed content is a new book; the old one stays.
-- A file removed from WebDAV, or a folder removed from the list, leaves its books in the library.
-- libreboox keeps its own copy of every book and never deletes it, not even after the book is deleted on the tablet or its folder is removed. The server needs disk space for the whole library.
+- A file removed from WebDAV leaves its book in the library.
+- **Remove** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library. **Remove folder and its books** takes them out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations. A book that a folder still listed also holds stays. Nothing is deleted on the WebDAV server; adding the folder again brings the books back as new books, without the old annotations.
+- Otherwise libreboox keeps its own copy of every book, even after the book is deleted on the tablet. The server needs disk space for the whole library.
 - A file still being uploaded is skipped and tried again at the next check.
 - libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
 - libreboox cannot see books already stored on the tablet. The same book copied there by hand may appear twice.

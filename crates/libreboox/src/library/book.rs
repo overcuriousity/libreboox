@@ -138,7 +138,28 @@ pub fn metadata_doc(uid: &str, book: &str, name: &str, ext: &str, size: u64, fin
 /// The commit record: id (first 32 hex of SHA-256 of
 /// `libreboox-library-commit:<book>`) and body.
 pub fn commit_doc(uid: &str, book: &str, at_ms: i64) -> (String, Value) {
-    let digest = Sha256::digest(format!("libreboox-library-commit:{book}").as_bytes());
+    commit_with(uid, book, &format!("libreboox-library-commit:{book}"), at_ms)
+}
+
+/// The seed of the commit and MESSAGE ids that tell the tablet a book was removed at `at_ms`.
+fn removal_seed(book: &str, at_ms: i64) -> String {
+    format!("libreboox-library-remove:{book}:{at_ms}")
+}
+
+/// The commit record of a removal at `at_ms`: [`commit_doc`]'s shape, its id from
+/// `libreboox-library-remove:<book>:<at_ms>`.
+pub fn removal_commit_doc(uid: &str, book: &str, at_ms: i64) -> (String, Value) {
+    commit_with(uid, book, &removal_seed(book, at_ms), at_ms)
+}
+
+/// The MESSAGE record of a removal at `at_ms`: [`message_doc`]'s shape, its id from
+/// `libreboox-library-remove:<book>:<at_ms>`.
+pub fn removal_message_doc(uid: &str, book: &str, lang: &Value, at_ms: i64) -> (String, Value) {
+    message_with(uid, book, lang, &removal_seed(book, at_ms), at_ms)
+}
+
+fn commit_with(uid: &str, book: &str, seed: &str, at_ms: i64) -> (String, Value) {
+    let digest = Sha256::digest(seed.as_bytes());
     let id = hex::encode(digest)[..32].to_string();
     let doc = json!({
         "_id": id,
@@ -159,7 +180,11 @@ pub fn commit_doc(uid: &str, book: &str, at_ms: i64) -> (String, Value) {
 /// The MESSAGE record that tells the tablet to sync READER_LIBRARY; its id
 /// is UUID v5 (OID namespace) of `libreboox-library:<book>`.
 pub fn message_doc(uid: &str, book: &str, lang: &Value, at_ms: i64) -> (String, Value) {
-    let id = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("libreboox-library:{book}").as_bytes()).to_string();
+    message_with(uid, book, lang, &format!("libreboox-library:{book}"), at_ms)
+}
+
+fn message_with(uid: &str, book: &str, lang: &Value, seed: &str, at_ms: i64) -> (String, Value) {
+    let id = Uuid::new_v5(&Uuid::NAMESPACE_OID, seed.as_bytes()).to_string();
     let doc = json!({
         "_id": id,
         "uniqueId": id,
@@ -315,5 +340,25 @@ mod tests {
         assert_eq!(m["updatedAt"], 7);
         assert_eq!(m["librebooxBook"], "bk");
         assert_eq!(mid.len(), 36);
+    }
+
+    #[test]
+    fn removal_docs_same_shape_new_ids() {
+        let lang = json!("de");
+        let (cid, c) = removal_commit_doc("u1", "bk", 9);
+        let digest = Sha256::digest(b"libreboox-library-remove:bk:9");
+        assert_eq!(cid, hex::encode(digest)[..32]);
+        assert_ne!(cid, commit_doc("u1", "bk", 9).0);
+        assert_ne!(cid, removal_commit_doc("u1", "bk", 10).0);
+        let (_, mut want) = commit_doc("u1", "bk", 9);
+        want["_id"] = json!(cid);
+        want["uniqueId"] = json!(cid);
+        assert_eq!(c, want);
+        let (mid, m) = removal_message_doc("u1", "bk", &lang, 9);
+        assert_eq!(mid, Uuid::new_v5(&Uuid::NAMESPACE_OID, b"libreboox-library-remove:bk:9").to_string());
+        let (_, mut want) = message_doc("u1", "bk", &lang, 9);
+        want["_id"] = json!(mid);
+        want["uniqueId"] = json!(mid);
+        assert_eq!(m, want);
     }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM library_file WHERE account = ? AND path = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "0753834f0373d9e5c410d268e4d201cfd1600e0e4c0f13c69a153f5e5a8141e2"
+}

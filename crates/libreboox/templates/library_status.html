@@ -1,5 +1,8 @@
-<div id="library-status" class="oc-stack"{% if checking %} hx-get="/integrations/library/status" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+<div id="library-status" class="oc-stack"{% if checking || removing %} hx-get="/integrations/library/status" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
   <div class="oc-form__actions"><button type="button" class="oc-btn" hx-post="/integrations/library/check" hx-target="#library-status" hx-swap="outerHTML">Check now</button>{% if checking %} <span class="oc-secondary" role="status">Checking</span>{% endif %}</div>
+  {%- if removing %}
+  <p class="oc-secondary" role="status">Removing books…</p>
+  {%- endif %}
   {%- for l in lines %}
   <p>{{ l.folder }} · <span class="oc-mono">{{ l.path }}</span> <span class="oc-secondary">{{ l.checked }}</span>
   {%- if let Some(e) = l.error %} <span class="oc-status oc-status--danger"><span>{{ e }}</span></span>{% endif %}

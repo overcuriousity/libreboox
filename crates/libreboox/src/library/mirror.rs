@@ -1,6 +1,7 @@
 //! The library mirror (phase 3c): copies the EPUB and PDF files of the owner's WebDAV directories
 //! into the tablet's cloud library. The pass sends PROPFIND and GET, nothing else; only write-back
-//! ([`super::writeback`], run by [`run`] every minute under the same lock) sends PUT.
+//! ([`super::writeback`], run by [`run`] every minute under the same lock) sends PUT. The same
+//! minute tick first runs pending folder removals ([`super::removal`]).
 //!
 //! A pass first resumes books whose publishing stopped half-way, then reads each directory: a new
 //! or changed file is downloaded into `blobs/tmp/` while its SHA-256 is computed; new bytes become a
@@ -27,6 +28,7 @@ use tokio::sync::{Mutex, Notify};
 use super::book::{
     MARKER, commit_doc, ext_of, fingerprint, looks_valid, message_doc, metadata_doc, native_key, new_book_id,
 };
+use super::removal::{self, RemovalReport};
 use super::writeback::{self, CHANGED, CONFLICT, TickReport, WRITEBACK_TICK_SECS, WRITTEN};
 use crate::app::AppState;
 use crate::boox::oss;
@@ -132,9 +134,20 @@ pub async fn run(st: AppState) {
     }
 }
 
-/// The work of one [`WRITEBACK_TICK_SECS`] tick, under the mirror's lock.
+/// The work of one [`WRITEBACK_TICK_SECS`] tick, under the mirror's lock: pending folder
+/// removals first ([`removal::run_removals`]), then write-back.
 async fn on_tick(st: &AppState) {
     let _one = st.library.lock().await;
+    match removal::run_removals(st).await {
+        Ok(r) if r != RemovalReport::default() => tracing::info!(
+            "Library removal: {} book(s) removed, {} kept, {} problem(s)",
+            r.books_removed,
+            r.books_kept,
+            r.errors
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Library: the pending folder removals could not be read: {e}"),
+    }
     let r = writeback::tick_locked(st).await;
     if r != TickReport::default() {
         tracing::info!(

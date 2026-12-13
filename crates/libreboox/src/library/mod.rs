@@ -4,6 +4,7 @@ pub mod annotate;
 pub mod book;
 pub mod ink;
 pub mod mirror;
+pub mod removal;
 pub mod writeback;
 
 pub use mirror::{Mirror, PassReport, pass, run};
