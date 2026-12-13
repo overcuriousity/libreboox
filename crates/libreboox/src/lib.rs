@@ -8,6 +8,7 @@ pub mod config;
 pub mod devices;
 pub mod error;
 pub mod gateway;
+pub mod library;
 pub mod settings;
 pub mod setup;
 pub mod store;
