@@ -258,6 +258,27 @@ async fn models_404_is_none() {
 }
 
 #[tokio::test]
+async fn models_follow_pages() {
+    let client = AiClient::new(Timings::default());
+    let fake = FakeAi::start();
+    fake.script(Script::Json(json!({"data": [{"id": "m1"}, {"id": "m2"}], "has_more": true, "last_id": "m2"})));
+    fake.script(Script::Json(json!({"data": [{"id": "m3"}], "has_more": false, "last_id": "m3"})));
+    let ids = client.models(&up(&fake)).await.unwrap().unwrap();
+    assert_eq!(ids, ["m1", "m2", "m3"]);
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].query, None);
+    assert_eq!(calls[1].query.as_deref(), Some("after_id=m2"));
+
+    // A page that repeats its cursor ends the list instead of looping.
+    let fake = FakeAi::start();
+    fake.script(Script::Json(json!({"data": [{"id": "a"}], "has_more": true, "last_id": "a"})));
+    let ids = client.models(&up(&fake)).await.unwrap().unwrap();
+    assert_eq!(ids, ["a"]);
+    assert_eq!(fake.calls().len(), 2);
+}
+
+#[tokio::test]
 async fn errors_and_logs_never_hold_the_key() {
     let logs = support::logs::capture();
     let fake = FakeAi::start();

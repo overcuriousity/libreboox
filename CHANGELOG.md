@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+
+- Anthropic as an AI endpoint (`https://api.anthropic.com/v1`): listing its models sends the `anthropic-version` header Anthropic requires, so **Refresh** no longer fails and the model dropdowns fill. A models list sent in pages (`has_more`, `last_id`) is read to the end, so models past the first page show up too.
+
 ## [2026.12.7] - 2026-12-13
 
 ### Added
