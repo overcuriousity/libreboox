@@ -37,7 +37,7 @@ percent-encoding = "2"
 tokio-util = { version = "0.7", features = ["io"] }
 futures-util = "0.3"
 rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream", "multipart"] }
 time = { version = "0.3", features = ["serde", "formatting", "parsing"] }
 roxmltree = "0.21"
 hyper = { version = "1", features = ["client", "http1"] }

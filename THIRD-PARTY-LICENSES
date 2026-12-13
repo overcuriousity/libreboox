@@ -7245,6 +7245,7 @@ Used by:
 - unicode-ident 1.0.27
 - wasi 0.11.1+wasi-snapshot-preview1
 - wasip2 1.0.4+wasi-0.2.12
+- wasm-streams 0.4.2
 - wit-bindgen 0.57.1
 - zmij 1.0.23
 

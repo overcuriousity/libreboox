@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod apk;
 pub mod app;
 pub mod boox;
