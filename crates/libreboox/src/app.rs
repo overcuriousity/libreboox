@@ -82,6 +82,8 @@ impl AppState {
         let companion_apk = crate::bundled::BundledCompanion::new(cfg.companion_apk.clone());
         companion_apk.status().await;
         let ai = crate::ai::AiState::default();
+        // No job survives a restart: a poll reads "failed", never "generating" forever.
+        crate::ai::jobs::start(&store).await?;
         Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache, companion_apk, ai })
     }
 }

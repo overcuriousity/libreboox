@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ai_record SET content = ?1, status = ?2, fields = json_set(fields, '$.followUpQuestions', json(?3)),\n                    updated_at = ?4\n             WHERE id = ?5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "e300008693f1db07906b92b2669be08948898a9089e226a5d830d75b11a8891e"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ai_conversation (id, name, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)\n             ON CONFLICT (id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "92cfc2318ed4305a83e4d812b57ea89ae4d3cbe287d921a471e4e5f0e22004b7"
+}

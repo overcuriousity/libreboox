@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ai_job SET status = ?1, result = ?2, error = ?3, updated_at = ?4 WHERE id = ?5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "37866a8733e1863d1752f4eb02236d9702f4ca74ea42adafee0c95709725ba72"
+}

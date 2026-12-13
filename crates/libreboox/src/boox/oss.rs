@@ -619,6 +619,85 @@ async fn delete(st: &AppState, blobs: &Path, key: &str) -> Result<Response, Fail
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// An object of this installation's own store, read for the AI (an image or a recording the tablet
+/// uploaded and then names by URL).
+pub struct OwnBlob {
+    pub key: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Lengths only: neither the key (it names the tablet's documents) nor the bytes.
+impl std::fmt::Debug for OwnBlob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnBlob")
+            .field("key_len", &self.key.len())
+            .field("content_type", &self.content_type)
+            .field("len", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// The object a tablet-supplied URL names, read from the blob table and its file; never an HTTP
+/// request (PRI-06: libreboox fetches no URL the tablet sends).
+///
+/// Accepted, with the public URL's host and port over `https` only: `https://<host>/<key>`,
+/// `https://<host>/<bucket>/<key>` and `https://<bucket>.<host>/<key>`. The query (a presigned
+/// URL's signature) and fragment are ignored. The key is percent-decoded and must pass the same
+/// rule as an OSS request for this installation's uid (no `..`, `.` or empty segment, no `%2F`).
+///
+/// `Ok(None)` for any other URL, for an object that is not stored, and for one over `max` bytes.
+/// `Err` only when the database or the stored file cannot be read.
+pub async fn read_own(st: &AppState, url: &str, max: u64) -> Result<Option<OwnBlob>, Error> {
+    let Some(key) = own_key(&st.cfg.public_url, &st.store.bucket(), st.store.uid(), url) else {
+        return Ok(None);
+    };
+    let blobs = root(&st.cfg.data_dir);
+    let (meta, file) = {
+        let _commit = COMMIT.lock().await;
+        let Some(meta) = st.store.blob_meta(&key).await? else {
+            return Ok(None);
+        };
+        if u64::try_from(meta.size).map_or(true, |size| size > max) {
+            return Ok(None);
+        }
+        let file = tokio::fs::File::open(blobs.join(&meta.file)).await.map_err(OcError::internal)?;
+        (meta, file)
+    };
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.size).unwrap_or(0));
+    tokio::io::AsyncReadExt::read_to_end(&mut tokio::io::AsyncReadExt::take(file, max + 1), &mut bytes)
+        .await
+        .map_err(OcError::internal)?;
+    if i64::try_from(bytes.len()).ok() != Some(meta.size) {
+        return Err(OcError::internal("a stored object's size differs from its record").into());
+    }
+    Ok(Some(OwnBlob { key: meta.key, content_type: meta.content_type, bytes }))
+}
+
+/// The object key an own-store URL names (see [`read_own`]), or `None`.
+fn own_key(public: &url::Url, bucket: &str, uid: &str, raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw).ok()?;
+    if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+        return None;
+    }
+    if u.port_or_known_default() != public.port_or_known_default() {
+        return None;
+    }
+    let (host, public_host) = (u.host_str()?, public.host_str()?);
+    let bucket_host = host.strip_suffix(public_host).and_then(|p| p.strip_suffix('.')) == Some(bucket);
+    if host != public_host && !bucket_host {
+        return None;
+    }
+    let lower = u.path().to_ascii_lowercase();
+    if lower.contains("%2f") || lower.contains("%5c") {
+        return None;
+    }
+    let path = percent_decode_str(u.path()).decode_utf8().ok()?;
+    let key = path.strip_prefix('/')?;
+    let key = if bucket_host { key } else { key.strip_prefix(&format!("{bucket}/")).unwrap_or(key) };
+    native_key(key, uid).then(|| key.to_owned())
+}
+
 /// The least string above every string that starts with `p`, if there is one.
 fn prefix_upper(p: &str) -> Option<String> {
     let mut chars: Vec<char> = p.chars().collect();

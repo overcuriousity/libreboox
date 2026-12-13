@@ -156,7 +156,7 @@ fn ok(data: Value, expires: i64) -> Response {
 
 /// Checks the bearer of a live device, for handlers outside this module that answer to a signed-in
 /// device only. `401` when the bearer is missing, unknown, expired or revoked.
-pub(super) async fn authenticate(st: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
+pub(crate) async fn authenticate(st: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
     let presented = bearer(headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let dev = st.store.native_device(presented, false).await.map_err(|e| internal(&e))?;
     dev.map(|_| ()).ok_or(StatusCode::UNAUTHORIZED)

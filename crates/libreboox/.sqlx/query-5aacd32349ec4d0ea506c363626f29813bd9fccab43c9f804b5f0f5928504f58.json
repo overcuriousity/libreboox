@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM ai_conversation",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "5aacd32349ec4d0ea506c363626f29813bd9fccab43c9f804b5f0f5928504f58"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ai_job (id, kind, status, input, created_at, updated_at) VALUES (?1, ?2, 'waiting', ?3, ?4, ?4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "3df01871cd9cdede0e21729f617f7d647ba218d85f02dc1bc42b9aedc44fb478"
+}

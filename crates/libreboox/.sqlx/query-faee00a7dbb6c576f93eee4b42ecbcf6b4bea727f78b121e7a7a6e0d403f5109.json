@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ai_conversation SET updated_at = ? WHERE id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "faee00a7dbb6c576f93eee4b42ecbcf6b4bea727f78b121e7a7a6e0d403f5109"
+}

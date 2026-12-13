@@ -1,10 +1,13 @@
 //! The BOOX AI features, served through the owner's OpenAI-compatible endpoint.
 //!
 //! [`AiState`] is the runtime state (client, limits, the endpoint's last check, running streams);
-//! [`upstream`] says which endpoint and model serve a feature right now.
+//! [`upstream`] says which endpoint and model serve a feature right now; [`jobs`] runs and stores
+//! background jobs; [`prompt`] renders prompt templates.
 
 pub mod capture;
 pub mod client;
+pub mod jobs;
+pub mod prompt;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
