@@ -9,9 +9,10 @@ document.addEventListener("htmx:afterSettle", () => {
 });
 
 // The folder picker browses inside its dialog. oc-kit closes a dialog after any successful request
-// from inside it, so a request from an element marked data-lb-keep-open stops that event first.
+// from inside it, so a successful request from an element marked data-lb-keep-open stops that event
+// first. A failed one passes, so oc-kit's busy state is cleared (the dialog stays open anyway).
 document.addEventListener("htmx:afterRequest", (e) => {
-  if (e.detail.elt.closest?.("[data-lb-keep-open]")) e.stopImmediatePropagation();
+  if (e.detail.successful && e.detail.elt.closest?.("[data-lb-keep-open]")) e.stopImmediatePropagation();
 }, true);
 // A dialog sent with data-lb-show (the picker after an account was added) opens as a modal.
 const showSent = () => {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tablet_book SET name_fold = ? WHERE doc_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "566b57393572ac244fcfb0c7863344f9d44dac288a8bde2c4d1fd6f07c5cd11f"
+}

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT book_id AS \"id!\", name FROM library_book WHERE name_fold = ''",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "book_id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "57aecf870765dade6364a83ee7080f68c187552f7c0c5b6135675ac315e69a8b"
+}

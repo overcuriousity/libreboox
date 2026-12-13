@@ -316,8 +316,8 @@ async fn remove_with_undo_then_final() {
     let now = t.st.store.now() * 1000;
     t.st.store.request_book_removal(&id, false, now).await.unwrap();
     assert_eq!(t.rows("").await[0].state, "Removing…");
-    assert!(t.st.store.cancel_book_removal(&id).await.unwrap());
-    assert!(!t.st.store.cancel_book_removal(&id).await.unwrap());
+    assert!(t.st.store.cancel_book_removal(&id, t.st.store.now() * 1000).await.unwrap());
+    assert!(!t.st.store.cancel_book_removal(&id, t.st.store.now() * 1000).await.unwrap());
     assert_eq!(t.rows("").await[0].state, "In library");
     // Requested again: nothing happens inside the Undo window, then the book goes.
     let requested = t.st.store.now() * 1000;
@@ -335,7 +335,7 @@ async fn remove_with_undo_then_final() {
     assert_eq!(t.doc(&mid), msg);
     assert!(t.blobs(&id).await.is_empty());
     assert!(t.rows("").await.is_empty());
-    assert!(!t.st.store.cancel_book_removal(&id).await.unwrap());
+    assert!(!t.st.store.cancel_book_removal(&id, t.st.store.now() * 1000).await.unwrap());
 }
 
 #[tokio::test]
@@ -366,4 +366,45 @@ async fn hidden_book_never_republished() {
     let again = t.st.store.book_by_sha(&b.sha256).await.unwrap().unwrap();
     assert_ne!(again.book_id, b.book_id);
     assert_eq!(again.state, "published");
+}
+
+#[tokio::test]
+async fn search_folds_case_beyond_ascii() {
+    let t = setup(&[], vec![]).await;
+    t.added("Über die Freiheit.epub", epub("ueber")).await;
+    t.added("Ärger im Paradies.pdf", pdf("aerger")).await;
+    let names = |rows: Vec<catalog::CatalogRow>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
+    assert_eq!(names(t.rows("über").await), ["Über die Freiheit.epub"]);
+    assert_eq!(names(t.rows("ÄRGER").await), ["Ärger im Paradies.pdf"]);
+    // Hidden names too.
+    let b = t.st.store.book_by_sha(&hex::encode(<sha2::Sha256 as sha2::Digest>::digest(epub("ueber")))).await.unwrap();
+    t.st.store.hide(&b.unwrap().sha256, "Österreich.epub", 1).await.unwrap();
+    assert_eq!(catalog::page(&t.st, "öster", 1, true).await.unwrap().1, 1);
+}
+
+#[tokio::test]
+async fn undo_after_the_window_is_refused_and_the_removal_runs() {
+    let t = setup(&[], vec![]).await;
+    let b = t.added("Late.epub", epub("late")).await;
+    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.later(7);
+    // The minute tick may already be working on it: Undo must not report success.
+    assert!(!t.st.store.cancel_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap());
+    assert_eq!(run_removals(&t.st).await.unwrap().books_removed, 1);
+}
+
+#[tokio::test]
+async fn uploading_hidden_bytes_shows_them_again() {
+    let bytes = epub("hidden-upload");
+    let t = setup(&[("A/Hidden.epub", bytes.clone())], vec![dir("da", "A")]).await;
+    pass(&t.st).await;
+    let sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
+    let b = t.st.store.book_by_sha(&sha).await.unwrap().unwrap();
+    t.st.store.request_book_removal(&b.book_id, true, t.st.store.now() * 1000).await.unwrap();
+    t.later(7);
+    run_removals(&t.st).await.unwrap();
+    assert!(t.st.store.is_hidden(&sha).await.unwrap());
+    t.added("Hidden.epub", bytes).await;
+    assert!(!t.st.store.is_hidden(&sha).await.unwrap(), "the owner chose it: no longer hidden");
+    assert!(catalog::page(&t.st, "", 1, true).await.unwrap().0.is_empty());
 }

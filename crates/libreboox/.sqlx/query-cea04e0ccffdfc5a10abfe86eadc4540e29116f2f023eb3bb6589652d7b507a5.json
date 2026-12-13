@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_book SET name_fold = ? WHERE book_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "cea04e0ccffdfc5a10abfe86eadc4540e29116f2f023eb3bb6589652d7b507a5"
+}

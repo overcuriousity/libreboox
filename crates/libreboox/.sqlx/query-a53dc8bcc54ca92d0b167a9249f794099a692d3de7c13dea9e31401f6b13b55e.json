@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_hidden (sha256, name, hidden_at, name_fold) VALUES (?, ?, ?, ?)\n             ON CONFLICT(sha256) DO UPDATE SET name = excluded.name, hidden_at = excluded.hidden_at,\n               name_fold = excluded.name_fold",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "a53dc8bcc54ca92d0b167a9249f794099a692d3de7c13dea9e31401f6b13b55e"
+}

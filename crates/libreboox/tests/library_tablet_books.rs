@@ -117,3 +117,20 @@ async fn deleted_tablet_record_is_dropped() {
     gw.set_fail(true);
     assert!(tablet_books::sync(&st).await.is_err());
 }
+
+#[tokio::test]
+async fn record_seen_before_its_file_is_listed_once_the_file_arrives() {
+    let (st, gw, _d) = setup().await;
+    let uid = st.store.uid().to_owned();
+    let book = "aabbccddeeff00112233445566778899";
+    let bytes = epub("late");
+    gw.put_raw(&format!("{uid}#{book}"), tablet_record(&uid, book, "Late.epub", bytes.len() as u64));
+    tablet_books::sync(&st).await.unwrap();
+    assert_eq!(catalog::page(&st, "", 1, false).await.unwrap().1, 0, "no file yet");
+    // The upload finishes after the record was read; the record itself does not change.
+    store_blob(&st, &native_key(&uid, book, "epub"), &bytes).await;
+    tablet_books::sync(&st).await.unwrap();
+    let (rows, total) = catalog::page(&st, "", 1, false).await.unwrap();
+    assert_eq!(total, 1);
+    assert_eq!(rows[0].size, bytes.len() as i64);
+}

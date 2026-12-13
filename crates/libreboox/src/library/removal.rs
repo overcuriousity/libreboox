@@ -79,7 +79,7 @@ pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
             }
             Ok(false) => {
                 r.books_foreign += 1;
-                st.store.cancel_book_removal(&req.book_id).await.map(|_| ())
+                st.store.drop_book_removal(&req.book_id).await.map(|_| ())
             }
             Err(e) => Err(e),
         };
@@ -97,7 +97,7 @@ pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
 /// with nothing changed, when its Library record is not libreboox's.
 pub(crate) async fn remove_single(st: &AppState, book_id: &str, requested_at: i64, hide: bool) -> Result<bool, Error> {
     let Some(book) = st.store.book_by_id(book_id).await? else {
-        st.store.cancel_book_removal(book_id).await?;
+        st.store.drop_book_removal(book_id).await?;
         return Ok(true);
     };
     let lang = crate::boox::cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket())["lang"].clone();

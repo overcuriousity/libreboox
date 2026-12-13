@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT book_id AS \"book_id!\", name AS \"name!\", size AS \"size!\", source AS \"source!\", state AS \"state!\",\n                      removing AS \"removing!: bool\", account AS \"account!\", path AS \"path!\",\n                      created_at AS \"created_at!\"\n               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,\n                            b.account, b.path, b.created_at\n                     FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id\n                     UNION ALL\n                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at\n                     FROM tablet_book t)\n               WHERE name LIKE ?1 ESCAPE '\\'\n               ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3",
+  "query": "SELECT book_id AS \"book_id!\", name AS \"name!\", size AS \"size!\", source AS \"source!\", state AS \"state!\",\n                      removing AS \"removing!: bool\", account AS \"account!\", path AS \"path!\",\n                      created_at AS \"created_at!\"\n               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,\n                            b.account, b.path, b.created_at,\n                            b.name_fold\n                     FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id\n                     UNION ALL\n                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at, t.name_fold\n                     FROM tablet_book t WHERE t.stored = 1)\n               WHERE name_fold LIKE ?1 ESCAPE '\\'\n               ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3",
   "describe": {
     "columns": [
       {
@@ -93,5 +93,5 @@
       false
     ]
   },
-  "hash": "7ab48b28bba63c9993e87abda2aa15ab8d0a58ac785f0b996c51b8fe183a1737"
+  "hash": "683966ce4ae3cd0204d75935dd229028d34024a7f11792070d56ffbc7861f9b6"
 }

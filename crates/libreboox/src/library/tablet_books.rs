@@ -2,9 +2,9 @@
 //! Integrations → Library.
 //!
 //! The minute tick reads the READER_LIBRARY changes feed (checkpoint `TABLET_BOOKS`) and keeps the
-//! records `<uid>#<id>` without libreboox's `librebooxBook` marker, with `status` 0 and the book's
-//! file stored in libreboox at its native key. A deleted record, or one whose `status` is no longer
-//! 0, leaves the list. Nothing is written to Sync Gateway or the blob store.
+//! records `<uid>#<id>` without libreboox's `librebooxBook` marker and with `status` 0; one is
+//! listed once the book's file is stored in libreboox at its native key (checked again every
+//! tick). A deleted record, or one whose `status` is no longer 0, leaves the list. Nothing is written to Sync Gateway or the blob store.
 
 use serde_json::Value;
 
@@ -37,10 +37,16 @@ pub async fn sync(st: &AppState) -> Result<(), Error> {
         st.store.set_checkpoint(FEED, &next).await?;
         let full = docs.len() >= PAGE as usize;
         if next == since || !(full || skipped) {
-            return Ok(());
+            break;
         }
         since = next;
     }
+    for (doc_id, key) in st.store.unstored_tablet_books().await? {
+        if let Some(size) = crate::boox::oss::stored_size(st, &key).await? {
+            st.store.tablet_book_stored(&doc_id, size).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn apply(st: &AppState, uid: &str, doc: &Value) -> Result<(), Error> {
@@ -59,21 +65,21 @@ async fn apply(st: &AppState, uid: &str, doc: &Value) -> Result<(), Error> {
     };
     let ext = ext.to_ascii_lowercase();
     let key = native_key(uid, book_id, &ext);
-    let Some(size) = crate::boox::oss::stored_size(st, &key).await? else {
-        // Only on the tablet: libreboox has no file to offer.
-        return st.store.forget_tablet_book(id).await;
-    };
+    // Not stored (yet): kept, but not listed. The tablet may write the record before its upload
+    // ends, and the record need not change again once the file is here: every sync looks again.
+    let stored = crate::boox::oss::stored_size(st, &key).await?;
     let at = |k: &str| doc[k].as_i64().unwrap_or(0);
     st.store
         .upsert_tablet_book(&TabletBook {
             doc_id: id.to_owned(),
             book_id: book_id.to_owned(),
             name: name.to_owned(),
-            size,
+            size: stored.unwrap_or(0),
             ext,
             oss_key: key,
             created_at: at("createdAt"),
             updated_at: at("updatedAt"),
+            stored: stored.is_some(),
         })
         .await
 }

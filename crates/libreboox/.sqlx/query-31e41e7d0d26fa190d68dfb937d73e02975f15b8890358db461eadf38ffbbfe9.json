@@ -1,10 +1,10 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT sha256 AS \"sha256!\", name, hidden_at FROM library_hidden WHERE name LIKE ?1 ESCAPE '\\'\n               ORDER BY hidden_at DESC, sha256 LIMIT ?2 OFFSET ?3",
+  "query": "SELECT sha256 AS \"id!\", name FROM library_hidden WHERE name_fold = ''",
   "describe": {
     "columns": [
       {
-        "name": "sha256!",
+        "name": "id!",
         "ordinal": 0,
         "type_info": "Text",
         "origin": {
@@ -24,27 +24,15 @@
             "name": "name"
           }
         }
-      },
-      {
-        "name": "hidden_at",
-        "ordinal": 2,
-        "type_info": "Integer",
-        "origin": {
-          "Table": {
-            "table": "library_hidden",
-            "name": "hidden_at"
-          }
-        }
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 0
     },
     "nullable": [
       true,
-      false,
       false
     ]
   },
-  "hash": "20460230ee99f6df3b738bf998245f33adf6ea6e1b6e5543dcaacefd21f019cc"
+  "hash": "31e41e7d0d26fa190d68dfb937d73e02975f15b8890358db461eadf38ffbbfe9"
 }

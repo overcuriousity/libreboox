@@ -83,6 +83,8 @@ pub struct TabletBook {
     pub oss_key: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// False while the record's file is not in libreboox's store yet: kept, not listed.
+    pub stored: bool,
 }
 
 /// A content hash the mirror does not publish (Hide), with the name it had.
@@ -179,10 +181,11 @@ impl Store {
     /// A book with its source ([`SOURCE_WEBDAV`] or [`SOURCE_UPLOAD`]). Fails when the book id or
     /// the SHA-256 is taken already.
     pub async fn insert_book_from(&self, b: &BookRow, source: &str) -> Result<(), Error> {
+        let fold = fold(&b.name);
         sqlx::query!(
             "INSERT INTO library_book (book_id, sha256, fingerprint, size, ext, name, account, path, state,
-               error, published_at, created_at, updated_at, source)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               error, published_at, created_at, updated_at, source, name_fold)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             b.book_id,
             b.sha256,
             b.fingerprint,
@@ -196,7 +199,8 @@ impl Store {
             b.published_at,
             b.created_at,
             b.updated_at,
-            source
+            source,
+            fold
         )
         .execute(self.pool())
         .await
@@ -438,8 +442,8 @@ impl Store {
         Ok(())
     }
 
-    /// Books (journalled and the tablet's) whose name contains `pattern` (a `LIKE` pattern, `\`
-    /// escapes), newest first.
+    /// Books (journalled and the tablet's stored ones) whose folded name ([`fold`]) matches
+    /// `pattern` (a `LIKE` pattern over folded text, `\` escapes), newest first.
     pub async fn catalog(&self, pattern: &str, limit: i64, offset: i64) -> Result<Vec<CatalogBook>, Error> {
         sqlx::query_as!(
             CatalogBook,
@@ -447,12 +451,13 @@ impl Store {
                       removing AS "removing!: bool", account AS "account!", path AS "path!",
                       created_at AS "created_at!"
                FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,
-                            b.account, b.path, b.created_at
+                            b.account, b.path, b.created_at,
+                            b.name_fold
                      FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id
                      UNION ALL
-                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at
-                     FROM tablet_book t)
-               WHERE name LIKE ?1 ESCAPE '\'
+                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at, t.name_fold
+                     FROM tablet_book t WHERE t.stored = 1)
+               WHERE name_fold LIKE ?1 ESCAPE '\'
                ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3"#,
             pattern,
             limit,
@@ -465,8 +470,8 @@ impl Store {
 
     pub async fn catalog_count(&self, pattern: &str) -> Result<i64, Error> {
         sqlx::query_scalar!(
-            r#"SELECT (SELECT COUNT(*) FROM library_book WHERE name LIKE ?1 ESCAPE '\')
-                    + (SELECT COUNT(*) FROM tablet_book WHERE name LIKE ?1 ESCAPE '\') AS "n!: i64""#,
+            r#"SELECT (SELECT COUNT(*) FROM library_book WHERE name_fold LIKE ?1 ESCAPE '\')
+                    + (SELECT COUNT(*) FROM tablet_book WHERE stored = 1 AND name_fold LIKE ?1 ESCAPE '\') AS "n!: i64""#,
             pattern
         )
         .fetch_one(self.pool())
@@ -475,12 +480,14 @@ impl Store {
     }
 
     pub async fn upsert_tablet_book(&self, t: &TabletBook) -> Result<(), Error> {
+        let fold = fold(&t.name);
         sqlx::query!(
-            "INSERT INTO tablet_book (doc_id, book_id, name, size, ext, oss_key, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO tablet_book (doc_id, book_id, name, size, ext, oss_key, created_at, updated_at, name_fold,
+               stored)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(doc_id) DO UPDATE SET book_id = excluded.book_id, name = excluded.name, size = excluded.size,
                ext = excluded.ext, oss_key = excluded.oss_key, created_at = excluded.created_at,
-               updated_at = excluded.updated_at",
+               updated_at = excluded.updated_at, name_fold = excluded.name_fold, stored = excluded.stored",
             t.doc_id,
             t.book_id,
             t.name,
@@ -488,11 +495,31 @@ impl Store {
             t.ext,
             t.oss_key,
             t.created_at,
-            t.updated_at
+            t.updated_at,
+            fold,
+            t.stored
         )
         .execute(self.pool())
         .await
         .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// The tablet's records still waiting for their file: (document id, OSS key).
+    pub async fn unstored_tablet_books(&self) -> Result<Vec<(String, String)>, Error> {
+        let rows = sqlx::query!(r#"SELECT doc_id AS "doc_id!", oss_key FROM tablet_book WHERE stored = 0"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(rows.into_iter().map(|r| (r.doc_id, r.oss_key)).collect())
+    }
+
+    /// The file of a waiting record arrived: list it with the stored size.
+    pub async fn tablet_book_stored(&self, doc_id: &str, size: i64) -> Result<(), Error> {
+        sqlx::query!("UPDATE tablet_book SET stored = 1, size = ? WHERE doc_id = ?", size, doc_id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
         Ok(())
     }
 
@@ -523,8 +550,20 @@ impl Store {
         Ok(())
     }
 
-    /// Undo: false when nothing waited for that book (it was removed already, or never asked for).
-    pub async fn cancel_book_removal(&self, book_id: &str) -> Result<bool, Error> {
+    /// Undo: false when nothing waits for that book within its Undo window (`now` is before
+    /// `undo_until`). Once the window ended the minute tick may be removing it already, so Undo is
+    /// refused then.
+    pub async fn cancel_book_removal(&self, book_id: &str, now: i64) -> Result<bool, Error> {
+        let n = sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ? AND undo_until > ?", book_id, now)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?
+            .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// Drops a pending Remove or Hide whatever its window (the tick is done with it).
+    pub async fn drop_book_removal(&self, book_id: &str) -> Result<bool, Error> {
         let n = sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ?", book_id)
             .execute(self.pool())
             .await
@@ -547,12 +586,15 @@ impl Store {
     }
 
     pub async fn hide(&self, sha256: &str, name: &str, at: i64) -> Result<(), Error> {
+        let fold = fold(name);
         sqlx::query!(
-            "INSERT INTO library_hidden (sha256, name, hidden_at) VALUES (?, ?, ?)
-             ON CONFLICT(sha256) DO UPDATE SET name = excluded.name, hidden_at = excluded.hidden_at",
+            "INSERT INTO library_hidden (sha256, name, hidden_at, name_fold) VALUES (?, ?, ?, ?)
+             ON CONFLICT(sha256) DO UPDATE SET name = excluded.name, hidden_at = excluded.hidden_at,
+               name_fold = excluded.name_fold",
             sha256,
             name,
-            at
+            at,
+            fold
         )
         .execute(self.pool())
         .await
@@ -572,7 +614,7 @@ impl Store {
     pub async fn hidden(&self, pattern: &str, limit: i64, offset: i64) -> Result<Vec<HiddenRow>, Error> {
         sqlx::query_as!(
             HiddenRow,
-            r#"SELECT sha256 AS "sha256!", name, hidden_at FROM library_hidden WHERE name LIKE ?1 ESCAPE '\'
+            r#"SELECT sha256 AS "sha256!", name, hidden_at FROM library_hidden WHERE name_fold LIKE ?1 ESCAPE '\'
                ORDER BY hidden_at DESC, sha256 LIMIT ?2 OFFSET ?3"#,
             pattern,
             limit,
@@ -584,10 +626,13 @@ impl Store {
     }
 
     pub async fn hidden_count(&self, pattern: &str) -> Result<i64, Error> {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_hidden WHERE name LIKE ? ESCAPE '\'"#, pattern)
-            .fetch_one(self.pool())
-            .await
-            .map_err(|e| OcError::from(e).into())
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!: i64" FROM library_hidden WHERE name_fold LIKE ? ESCAPE '\'"#,
+            pattern
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
     }
 
     /// Shows a hidden hash again: its row goes, and so do the rows of files holding it, so the next
@@ -610,8 +655,9 @@ impl Store {
     pub async fn tablet_book(&self, book_id: &str) -> Result<Option<TabletBook>, Error> {
         sqlx::query_as!(
             TabletBook,
-            r#"SELECT doc_id AS "doc_id!", book_id, name, size, ext, oss_key, created_at, updated_at
-               FROM tablet_book WHERE book_id = ? LIMIT 1"#,
+            r#"SELECT doc_id AS "doc_id!", book_id, name, size, ext, oss_key, created_at, updated_at,
+                      stored AS "stored: bool"
+               FROM tablet_book WHERE book_id = ? AND stored = 1 LIMIT 1"#,
             book_id
         )
         .fetch_optional(self.pool())
@@ -637,6 +683,51 @@ impl Store {
 }
 
 /// `s` with `%`, `_` and `\` escaped for `LIKE … ESCAPE '\'`.
+/// A name as the books search compares it: lower case beyond ASCII (Über and über match).
+pub fn fold(name: &str) -> String {
+    name.to_lowercase()
+}
+
+impl Store {
+    /// Fills `name_fold` where a migration left it empty (rows from before it existed).
+    pub(crate) async fn refold_names(&self) -> Result<(), Error> {
+        let books = sqlx::query!(r#"SELECT book_id AS "id!", name FROM library_book WHERE name_fold = ''"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        for r in books {
+            let f = fold(&r.name);
+            sqlx::query!("UPDATE library_book SET name_fold = ? WHERE book_id = ?", f, r.id)
+                .execute(self.pool())
+                .await
+                .map_err(OcError::from)?;
+        }
+        let tablet = sqlx::query!(r#"SELECT doc_id AS "id!", name FROM tablet_book WHERE name_fold = ''"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        for r in tablet {
+            let f = fold(&r.name);
+            sqlx::query!("UPDATE tablet_book SET name_fold = ? WHERE doc_id = ?", f, r.id)
+                .execute(self.pool())
+                .await
+                .map_err(OcError::from)?;
+        }
+        let hidden = sqlx::query!(r#"SELECT sha256 AS "id!", name FROM library_hidden WHERE name_fold = ''"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        for r in hidden {
+            let f = fold(&r.name);
+            sqlx::query!("UPDATE library_hidden SET name_fold = ? WHERE sha256 = ?", f, r.id)
+                .execute(self.pool())
+                .await
+                .map_err(OcError::from)?;
+        }
+        Ok(())
+    }
+}
+
 pub fn like_escape(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {

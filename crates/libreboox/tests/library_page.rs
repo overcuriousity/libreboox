@@ -146,6 +146,7 @@ async fn remove_and_hide_buttons_by_source() {
             oss_key: "k".into(),
             created_at: 6,
             updated_at: 6,
+            stored: true,
         })
         .await
         .unwrap();
@@ -192,4 +193,23 @@ async fn books_routes_require_sign_in() {
     for uri in [UPLOAD, "/integrations/library/books/x/remove", "/integrations/library/hidden/x/show"] {
         assert_ne!(o.post(uri, "").await.status(), StatusCode::OK, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn actions_keep_the_page_and_view() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Owner::new(d.path(), true).await;
+    for i in 0..60 {
+        o.st.store.insert_book(&webdav_book(&format!("p{i}"), &format!("Paged {i:02}.epub"), 2_000 + i)).await.unwrap();
+    }
+    let html = text(o.get(&format!("{BOOKS}?page=2")).await).await;
+    assert!(html.contains("name=\"page\" value=\"2\""), "the list says where it is: {html}");
+    assert!(html.contains("hx-include=\"#lib-search, #lib-state\""), "{html}");
+    // Hide a book on page 2 (the oldest ones): the answer stays on page 2.
+    let html = text(o.post(&format!("{BOOKS}/p0/hide"), "q=&page=2&hidden=0").await).await;
+    assert!(html.contains("name=\"page\" value=\"2\""), "{html}");
+    assert!(html.contains("Paged 00"), "{html}");
+    // Past the last page: the last page.
+    let html = text(o.get(&format!("{BOOKS}?page=9")).await).await;
+    assert!(html.contains("name=\"page\" value=\"2\""), "{html}");
 }

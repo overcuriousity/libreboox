@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT doc_id AS \"doc_id!\", book_id, name, size, ext, oss_key, created_at, updated_at\n               FROM tablet_book WHERE book_id = ? LIMIT 1",
+  "query": "SELECT doc_id AS \"doc_id!\", book_id, name, size, ext, oss_key, created_at, updated_at,\n                      stored AS \"stored: bool\"\n               FROM tablet_book WHERE book_id = ? AND stored = 1 LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -90,6 +90,17 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "name": "stored: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "stored"
+          }
+        }
       }
     ],
     "parameters": {
@@ -103,8 +114,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "05530ab887e563448526a7ffc9847e4c3c25f4867349f9894d83db0765b40e82"
+  "hash": "513ecd429869b7d9c4409d930fb2cec9e4bb1b73203d7fc6cd93f8bbeab5298f"
 }

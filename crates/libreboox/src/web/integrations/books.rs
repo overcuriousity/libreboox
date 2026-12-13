@@ -99,6 +99,8 @@ struct ListView {
     rows: Vec<Row>,
     hidden: bool,
     hidden_count: u64,
+    /// The page shown, posted back by every action so its answer stays there.
+    page: u32,
     /// "12 books", "3 books match", "2 hidden books".
     count: String,
     empty: &'static str,
@@ -158,8 +160,14 @@ fn row(r: CatalogRow, hidden: bool) -> Row {
 /// The list fragment for `q`.
 pub(super) async fn list_html(st: &AppState, q: &ListQuery) -> Result<Html, Error> {
     let hidden = q.hidden();
-    let page = q.page.unwrap_or(1).max(1);
-    let (rows, total) = catalog::page(st, &q.q, page, hidden).await?;
+    let mut page = q.page.unwrap_or(1).max(1);
+    let (mut rows, total) = catalog::page(st, &q.q, page, hidden).await?;
+    // Past the end (the last book of the last page was removed): the last page.
+    let last = u32::try_from(total.div_ceil(u64::from(PAGE_SIZE)).max(1)).unwrap_or(u32::MAX);
+    if page > last {
+        page = last;
+        rows = catalog::page(st, &q.q, page, hidden).await?.0;
+    }
     let hidden_count = if hidden { total } else { catalog::page(st, "", 1, true).await?.1 };
     let searching = !q.q.trim().is_empty();
     let count = match (hidden, searching) {
@@ -185,6 +193,7 @@ pub(super) async fn list_html(st: &AppState, q: &ListQuery) -> Result<Html, Erro
         rows: rows.into_iter().map(|r| row(r, hidden)).collect(),
         hidden,
         hidden_count,
+        page,
         count,
         empty,
         prev: (page > 1).then(|| href(page - 1)),
@@ -281,7 +290,7 @@ async fn file(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> 
 }
 
 fn list_target(h: HxAttrs) -> HxAttrs {
-    h.target("#library-books").swap("outerHTML")
+    h.target("#library-books").swap("outerHTML").with("hx-include", "#lib-search, #lib-state")
 }
 
 /// Asks for a Remove (or Hide) of a journalled book; the minute tick runs it after the Undo window.
@@ -319,7 +328,7 @@ async fn undo(
     Path(id): Path<String>,
     Form(q): Form<ListQuery>,
 ) -> Result<Response, Error> {
-    if st.store.cancel_book_removal(&id).await? {
+    if st.store.cancel_book_removal(&id, st.store.now().saturating_mul(1000)).await? {
         answer(&st, &q, vec![]).await
     } else {
         answer(&st, &q, vec![Notice::warning("Undo is no longer possible.")]).await

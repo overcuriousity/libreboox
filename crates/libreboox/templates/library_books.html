@@ -1,8 +1,9 @@
-<div id="library-books" class="oc-stack" hx-get="/integrations/library/books" hx-include="#lib-search" hx-trigger="lb-books from:body" hx-swap="outerHTML">
+<div id="library-books" class="oc-stack" hx-get="/integrations/library/books" hx-include="#lib-search, #lib-state" hx-trigger="lb-books from:body" hx-swap="outerHTML">
   <p class="oc-row lb-wrap"><span class="oc-secondary" role="status">{{ count }}</span>
   {%- if hidden %} <button type="button" class="oc-btn" hx-get="/integrations/library/books" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">All books</button>
   {%- else if hidden_count > 0 %} <button type="button" class="oc-btn" hx-get="/integrations/library/books?hidden=1" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">Hidden ({{ hidden_count }})</button>
   {%- endif %}</p>
+  <span id="lib-state" hidden><input type="hidden" name="page" value="{{ page }}"><input type="hidden" name="hidden" value="{% if hidden %}1{% endif %}"></span>
   {%- if rows.is_empty() %}
   <div class="oc-empty"><p>{{ empty }}</p></div>
   {%- else %}
@@ -18,7 +19,7 @@
       </div>
       <span class="oc-row lb-actions">
         {%- if let Some(href) = r.download %}<a class="oc-btn" href="{{ href }}" download>Download</a>{% endif %}
-        {%- if let Some(a) = r.action %}<button type="button" class="oc-btn" hx-post="{{ a.post }}" hx-include="#lib-search"{% if hidden %} hx-vals='{"hidden":"1"}'{% endif %} hx-target="#library-books" hx-swap="outerHTML">{{ a.label }}</button>{% endif %}
+        {%- if let Some(a) = r.action %}<button type="button" class="oc-btn" hx-post="{{ a.post }}" hx-include="#lib-search, #lib-state" hx-target="#library-books" hx-swap="outerHTML">{{ a.label }}</button>{% endif %}
       </span>
     </li>
   {%- endfor %}

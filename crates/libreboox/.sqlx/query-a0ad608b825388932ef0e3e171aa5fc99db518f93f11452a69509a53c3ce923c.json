@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tablet_book SET stored = 1, size = ? WHERE doc_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "a0ad608b825388932ef0e3e171aa5fc99db518f93f11452a69509a53c3ce923c"
+}

@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM library_hidden WHERE name LIKE ? ESCAPE '\\'",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM library_hidden WHERE name_fold LIKE ? ESCAPE '\\'",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "11cdc036e734009c181b954cce0c54e18ae5d9872389dfe856fe439ff478d43c"
+  "hash": "3c2589786163c95bdbf0e2f84dfe62cf9a3fa4036d6464004c6aab85e523cc09"
 }
