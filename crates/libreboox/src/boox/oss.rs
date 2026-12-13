@@ -674,6 +674,19 @@ pub async fn read_own(st: &AppState, url: &str, max: u64) -> Result<Option<OwnBl
     Ok(Some(OwnBlob { key: meta.key, content_type: meta.content_type, bytes }))
 }
 
+/// The size of the object a tablet-supplied URL names, without reading it: the same URL rule as
+/// [`read_own`]. `Ok(None)` for any other URL, an object that is not stored, and one over `max`
+/// bytes.
+pub async fn own_meta(st: &AppState, url: &str, max: u64) -> Result<Option<u64>, Error> {
+    let Some(key) = own_key(&st.cfg.public_url, &st.store.bucket(), st.store.uid(), url) else {
+        return Ok(None);
+    };
+    let Some(meta) = st.store.blob_meta(&key).await? else {
+        return Ok(None);
+    };
+    Ok(u64::try_from(meta.size).ok().filter(|size| *size <= max))
+}
+
 /// The object key an own-store URL names (see [`read_own`]), or `None`.
 fn own_key(public: &url::Url, bucket: &str, uid: &str, raw: &str) -> Option<String> {
     let u = url::Url::parse(raw).ok()?;
