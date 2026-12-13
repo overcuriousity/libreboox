@@ -311,6 +311,7 @@ async fn save(State(st): State<AppState>, _ctx: Ctx, Form(mut f): Form<EndpointF
     if changed {
         st.ai.forget_health();
     }
+    crate::ai::cloud_config::publish_soon(&st);
     answer(&st, Draft::default(), vec![done("Saved.".into())]).await
 }
 

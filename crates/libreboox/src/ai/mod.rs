@@ -2,10 +2,13 @@
 //!
 //! [`AiState`] is the runtime state (client, limits, the endpoint's last check, running streams);
 //! [`upstream`] says which endpoint and model serve a feature right now; [`jobs`] runs and stores
-//! background jobs; [`prompt`] renders prompt templates.
+//! background jobs; [`prompt`] renders prompt templates; [`extract`] reads a book's text;
+//! [`cloud_config`] publishes the book-upload settings to the tablet.
 
 pub mod capture;
 pub mod client;
+pub mod cloud_config;
+pub mod extract;
 pub mod jobs;
 pub mod prompt;
 

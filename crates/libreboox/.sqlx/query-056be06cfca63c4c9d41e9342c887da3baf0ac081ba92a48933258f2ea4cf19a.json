@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT input AS \"input!\" FROM ai_job\n               WHERE kind = 'bookparse' AND json_extract(input, '$.fileId') = ?\n               ORDER BY created_at DESC, rowid DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "input!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_job",
+            "name": "input"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "056be06cfca63c4c9d41e9342c887da3baf0ac081ba92a48933258f2ea4cf19a"
+}

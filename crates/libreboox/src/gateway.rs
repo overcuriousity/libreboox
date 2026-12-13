@@ -292,6 +292,38 @@ impl Client {
         Ok(())
     }
 
+    /// The document `id`, or `None` when the database has none (or it was deleted).
+    pub async fn get_doc(&self, id: &str) -> Result<Option<Value>, Error> {
+        let (status, body) = self.call(Method::GET, &[id], None, "reading a document").await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(unexpected("reading a document", status));
+        }
+        let doc = serde_json::from_slice(&body)
+            .map_err(|_| Error::Gateway("Sync Gateway answered an unreadable document.".into()))?;
+        Ok(Some(doc))
+    }
+
+    /// Creates or replaces the document `id` with `body`: reads its current `_rev` first, so an
+    /// existing document is updated, not refused as a conflict.
+    pub async fn put_doc(&self, id: &str, body: &Value) -> Result<(), Error> {
+        let mut body = body.clone();
+        let Some(o) = body.as_object_mut() else {
+            return Err(Error::Gateway("A document must be a JSON object.".into()));
+        };
+        o.remove("_rev");
+        if let Some(rev) = self.get_doc(id).await?.and_then(|d| d.get("_rev").cloned()) {
+            o.insert("_rev".into(), rev);
+        }
+        let (status, _) = self.call(Method::PUT, &[id], Some(&body), "writing a document").await?;
+        if !status.is_success() {
+            return Err(unexpected("writing a document", status));
+        }
+        Ok(())
+    }
+
     /// One admin call below `/{db}/`. Errors name `what`, never the path (it may hold a session id).
     async fn call(
         &self,
@@ -420,6 +452,22 @@ mod tests {
         assert!(fake.sessions_of(&p).is_empty());
         // A device that never synced has no user and nothing to delete.
         c.delete_sessions(&principal("never")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn documents_are_created_then_updated_with_their_rev() {
+        let (fake, c) = client().await;
+        assert_eq!(c.get_doc("d1").await.unwrap(), None);
+        c.put_doc("d1", &json!({"a": 1, "_rev": "stale"})).await.unwrap();
+        let d = c.get_doc("d1").await.unwrap().unwrap();
+        assert_eq!((d["a"].clone(), d["_rev"].clone()), (json!(1), json!("1-fake")));
+        c.put_doc("d1", &json!({"a": 2})).await.unwrap();
+        assert_eq!(fake.doc("d1").unwrap()["a"], 2);
+        assert_eq!(fake.doc("d1").unwrap()["_rev"], "2-fake");
+        assert!(c.put_doc("d1", &json!([1])).await.is_err());
+        fake.set_fail(true);
+        assert!(matches!(c.get_doc("d1").await.unwrap_err(), Error::Gateway(_)));
+        assert!(matches!(c.put_doc("d1", &json!({})).await.unwrap_err(), Error::Gateway(_)));
     }
 
     #[tokio::test]

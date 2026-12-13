@@ -30,6 +30,8 @@ pub struct FakeState {
     pub calls: Vec<String>,
     /// The cookie name `POST /_session` answers with.
     pub cookie_name: Option<String>,
+    /// Documents by id, each with its `_id` and `_rev` (`<n>-fake`).
+    pub docs: BTreeMap<String, Value>,
     next: u64,
 }
 
@@ -54,6 +56,7 @@ impl FakeGateway {
             .route("/{db}/_user/{name}/_session", delete(delete_user_sessions))
             .route("/{db}/_session", post(create_session))
             .route("/{db}/_session/{id}", delete(delete_session))
+            .route("/{db}/{id}", get(get_doc).put(put_doc))
             .with_state((db.to_owned(), state.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -73,6 +76,10 @@ impl FakeGateway {
 
     pub fn sessions_of(&self, name: &str) -> Vec<String> {
         self.state.lock().unwrap().sessions.iter().filter(|(_, u)| *u == name).map(|(id, _)| id.clone()).collect()
+    }
+
+    pub fn doc(&self, id: &str) -> Option<Value> {
+        self.state.lock().unwrap().docs.get(id).cloned()
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -181,4 +188,36 @@ async fn delete_user_sessions(State(st): St, Path((db, name)): Path<(String, Str
     }
     s.sessions.retain(|_, u| *u != name);
     StatusCode::OK.into_response()
+}
+
+async fn get_doc(State(st): St, Path((db, id)): Path<(String, String)>) -> Response {
+    if let Some(r) = enter(&st, &db, format!("GET /{db}/{id}")) {
+        return r;
+    }
+    match st.1.lock().unwrap().docs.get(&id) {
+        Some(d) => Json(d.clone()).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response(),
+    }
+}
+
+/// As Sync Gateway: a new document must come without `_rev`, an update with the current one;
+/// anything else is `409`.
+async fn put_doc(State(st): St, Path((db, id)): Path<(String, String)>, Json(body): Json<Value>) -> Response {
+    if let Some(r) = enter(&st, &db, format!("PUT /{db}/{id}")) {
+        return r;
+    }
+    let mut s = st.1.lock().unwrap();
+    let current = s.docs.get(&id).and_then(|d| d["_rev"].as_str().map(str::to_owned));
+    if body["_rev"].as_str().map(str::to_owned) != current {
+        return (StatusCode::CONFLICT, Json(json!({"error": "conflict"}))).into_response();
+    }
+    let n = current.and_then(|r| r.split('-').next()?.parse::<u64>().ok()).unwrap_or(0) + 1;
+    let rev = format!("{n}-fake");
+    let mut doc = body;
+    if let Some(o) = doc.as_object_mut() {
+        o.insert("_id".into(), json!(id));
+        o.insert("_rev".into(), json!(rev));
+    }
+    s.docs.insert(id.clone(), doc);
+    (StatusCode::CREATED, Json(json!({"id": id, "ok": true, "rev": rev}))).into_response()
 }

@@ -112,6 +112,8 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let dep = st.cfg.kit.deployment()?;
     // Old AI jobs and files go now and hourly, by the store's clock (a test's, if it set one).
     crate::ai::jobs::start_pruning(&st.store).await;
+    // The tablet learns where to upload books from a Sync Gateway document (R§6.1).
+    crate::ai::cloud_config::publish_at_start(&st).await;
     let sessions = oc_kit::session::session_layer(st.store.pool(), APP, &dep).await?;
     let auth = st.auth.clone();
     let owner = Router::new()

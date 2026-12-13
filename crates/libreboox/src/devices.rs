@@ -283,12 +283,16 @@ impl Revoker {
     }
 }
 
-/// Revokes the device at once (`false` when it already was), then ends its Sync Gateway sessions.
+/// Revokes the device at once (`false` when it already was), replaces the book-upload key (the
+/// tablet's copy of it stops working), then ends its Sync Gateway sessions.
 /// The Gateway part is best effort: a revoked device's front session ids no longer resolve anyway,
 /// so a failure is logged, not returned. The companion waits for it; the owner's answer does not, so
 /// a slow Gateway never eats into the Undo window.
 pub async fn revoke(st: &AppState, id: &str, by: Revoker) -> Result<bool, Error> {
     let changed = st.store.revoke_device(id, by).await?;
+    if changed && let Err(e) = crate::ai::cloud_config::rotate_key(st).await {
+        tracing::warn!("Could not replace the book-upload key: {e}");
+    }
     match by {
         Revoker::Companion => end_sessions(st, id).await,
         Revoker::Owner => {
