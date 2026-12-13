@@ -1,6 +1,7 @@
-//! Integrations: WebDAV accounts, the template source, the values the tablet is given, and a
-//! link to the AI settings (`web::ai`). Accounts are added in one place, the Library picker's form
-//! (`library::picker_account`); the WebDAV section lists them and opens that form.
+//! Integrations: the overview (`/integrations`, one line per area: Library, Templates, AI,
+//! Tablet) and the Library page (`/integrations/library`): WebDAV accounts and the library folders.
+//! Accounts are added in one place, the Library picker's form (`library::picker_account`); the
+//! WebDAV section lists them and opens that form. Templates, AI and Tablet have their own modules.
 //!
 //! App passwords are written to the secret table and never rendered, logged or echoed back.
 //! Account state (working, failing) lives in memory only, so it reads "Not tested" after a restart.
@@ -22,7 +23,6 @@ use url::Url;
 
 use super::{Ctx, everyday, when};
 use crate::app::AppState;
-use crate::boox::cluster::DEFAULT_NTP;
 use crate::error::Error;
 use crate::settings::{Field, NextcloudAccount};
 use crate::webdav::{Webdav, secret_id};
@@ -32,12 +32,12 @@ mod library;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(library::routes())
-        .route("/integrations", get(page))
+        .route("/integrations", get(overview))
+        .route("/integrations/library", get(page))
         .route("/integrations/webdav/password", post(replace_password))
         .route("/integrations/webdav/{id}/test", post(test))
         .route("/integrations/webdav/{id}/remove", post(remove))
         .route("/integrations/webdav/{id}/restore", post(restore))
-        .route("/integrations/tablet", post(save_tablet))
 }
 
 /// The last result of a check against one account.
@@ -111,7 +111,7 @@ const USED_FOR_LIBRARY: &str = "This account is used by a library folder. Remove
 const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 
 /// The input a refused value belongs to, and what the owner should do.
-fn field_message(field: Field) -> (&'static str, &'static str) {
+pub(super) fn field_message(field: Field) -> (&'static str, &'static str) {
     match field {
         Field::Ntp => ("ntp", "Enter a host name or address, optionally with a port, like ntp.example.org."),
         Field::CaptivePortal => ("captive", "Use an http or https address."),
@@ -178,7 +178,6 @@ struct Row {
 /// What the forms hold when they are rendered again after a refusal (never a password).
 #[derive(Default)]
 struct Draft {
-    tablet: Option<TabletForm>,
     library: library::LibraryDraft,
     /// The account whose new password was refused.
     password_refused: Option<String>,
@@ -212,19 +211,9 @@ impl Draft {
 }
 
 #[derive(Template)]
-#[template(path = "integrations.html")]
+#[template(path = "library_page.html")]
 struct View {
     accounts: Vec<Row>,
-    /// "4 templates on the Template Hub" or "No templates yet".
-    templates: String,
-    captive: Html,
-    captive_default: Html,
-    ntp: String,
-    ntp_default: String,
-    blocklist: &'static str,
-    blocklist_hosts: &'static str,
-    /// The AI endpoints' state, a status badge.
-    ai: Html,
     lib: library::LibraryView,
     errors: Vec<(&'static str, String)>,
 }
@@ -262,24 +251,8 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
             }
         })
         .collect::<Vec<_>>();
-    let tablet = d.tablet.unwrap_or_else(|| TabletForm {
-        captive: integ.captive_portal_url.as_ref().map(|u| u.to_string()).unwrap_or_default(),
-        ntp: integ.ntp_override.clone().unwrap_or_default(),
-    });
     let library = library::view(st, d.library, &d.errors).await?;
-    Ok(View {
-        lib: library,
-        templates: super::templates::summary(st).await?,
-        accounts,
-        captive: addr(&tablet.captive),
-        captive_default: addr(&format!("{}/generate_204", st.cfg.base())),
-        ntp: tablet.ntp,
-        ntp_default: DEFAULT_NTP.join(", "),
-        blocklist: super::blocklist::LIST,
-        blocklist_hosts: super::blocklist::HOSTS,
-        ai: super::ai::state_badge(st),
-        errors: d.errors,
-    })
+    Ok(View { lib: library, accounts, errors: d.errors })
 }
 
 /// The whole section, plus any out-of-band notices.
@@ -311,6 +284,85 @@ async fn client(st: &AppState, a: &NextcloudAccount) -> Result<Result<Webdav, St
 
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     let body = Html::render(&view(&st, Draft::default()).await?);
+    Ok(everyday(&ctx, "/integrations", "Library", body).into_response())
+}
+
+/// One row of the overview: an area, its page and one status line.
+struct Area {
+    title: &'static str,
+    href: &'static str,
+    /// A status badge before the line (AI).
+    badge: Option<Html>,
+    line: String,
+    /// The line is a problem (shown with a warning dot).
+    warning: bool,
+}
+
+#[derive(Template)]
+#[template(path = "integrations.html")]
+struct Overview {
+    areas: Vec<Area>,
+}
+
+/// The overview's Library line: the book count, with WebDAV folders their number and the last
+/// check; a problem (an account failing, a folder's error, removals waiting) instead as a warning.
+async fn library_line(st: &AppState) -> Result<(String, bool), Error> {
+    let integ = st.settings.current();
+    let books = st.store.catalog_count("%").await?;
+    let failing = integ.nextcloud.iter().find_map(|a| match st.accounts.health(&a.id) {
+        Some(Health::Failing { why, .. }) => Some(format!("{}: {why}", a.label)),
+        _ => None,
+    });
+    let statuses = st.store.dir_statuses().await?;
+    let listed = |id: &str| integ.library.dirs.iter().any(|d| d.id == id);
+    let folder_error = statuses
+        .iter()
+        .filter(|s| listed(&s.dir_id))
+        .find_map(|s| s.error.clone().filter(|e| !crate::library::mirror::is_note(e)));
+    let waiting = if st.store.removals().await?.is_empty() {
+        None
+    } else {
+        st.library.removal_wait().map(|why| format!("Waiting to remove books: {why}."))
+    };
+    if let Some(problem) = failing.or(folder_error).or(waiting) {
+        return Ok((problem, true));
+    }
+    let mut line = format!("{books} books");
+    if !integ.library.dirs.is_empty() {
+        line.push_str(&format!(" · {} WebDAV folders", integ.library.dirs.len()));
+        if let Some(ms) = statuses.iter().filter(|s| listed(&s.dir_id)).filter_map(|s| s.checked_at).max() {
+            line.push_str(&format!(" · checked {} UTC", hh_mm(ms / 1000)));
+        }
+    }
+    Ok((line, false))
+}
+
+/// `HH:MM` of a Unix time, UTC.
+fn hh_mm(secs: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(secs)
+        .map_or_else(|_| "--:--".into(), |t| format!("{:02}:{:02}", t.hour(), t.minute()))
+}
+
+/// The overview's Tablet line.
+async fn tablet_line(st: &AppState) -> String {
+    let companion = match st.companion_apk.status().await.ready() {
+        Some(i) if !i.version_name.is_empty() => format!("companion {}", i.version_name),
+        Some(i) => format!("companion ({})", i.version_code),
+        None => "companion not bundled".into(),
+    };
+    format!("Time server and connectivity check · {companion} · block list")
+}
+
+async fn overview(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
+    let (library, warning) = library_line(&st).await?;
+    let line = |title, href, line| Area { title, href, badge: None, line, warning: false };
+    let areas = vec![
+        Area { warning, ..line("Library", "/integrations/library", library) },
+        line("Templates", "/integrations/templates", super::templates::summary(&st).await?),
+        Area { badge: Some(super::ai::state_badge(&st)), ..line("AI", "/integrations/ai", String::new()) },
+        line("Tablet", "/integrations/tablet", tablet_line(&st).await),
+    ];
+    let body = Html::render(&Overview { areas });
     Ok(everyday(&ctx, "/integrations", "Integrations", body).into_response())
 }
 
@@ -487,39 +539,4 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) 
         return Err(e);
     }
     answer(&st, Draft::default(), vec![]).await
-}
-
-#[derive(Deserialize, Default)]
-struct TabletForm {
-    #[serde(default)]
-    captive: String,
-    #[serde(default)]
-    ntp: String,
-}
-
-async fn save_tablet(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<TabletForm>) -> Result<Response, Error> {
-    let captive = match f.captive.trim() {
-        "" => None,
-        s => match Url::parse(s) {
-            Ok(u) => Some(u),
-            Err(_) => {
-                let (name, msg) = field_message(Field::CaptivePortal);
-                let d = Draft { tablet: Some(f), errors: vec![(name, msg.into())], ..Draft::default() };
-                return answer(&st, d, vec![]).await;
-            }
-        },
-    };
-    let ntp = Some(f.ntp.trim().to_owned()).filter(|s| !s.is_empty());
-    let result = st
-        .settings
-        .update(&st.store, |i| {
-            i.captive_portal_url = captive;
-            i.ntp_override = ntp;
-        })
-        .await;
-    if let Err(e) = result {
-        let d = Draft { tablet: Some(f), ..Draft::default() }.refused(e)?;
-        return answer(&st, d, vec![]).await;
-    }
-    answer(&st, Draft::default(), vec![done("Saved.".into())]).await
 }

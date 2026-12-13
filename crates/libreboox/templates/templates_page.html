@@ -1,5 +1,5 @@
 <div id="templates" class="oc-columns oc-stack">
-  <nav class="oc-secondary lb-crumb" aria-label="Breadcrumb"><a href="/integrations">Integrations</a> › Templates</nav>
+  {%- let crumb = "Templates" %}{% include "breadcrumb.html" %}
   <div class="oc-page-head"><h1 class="oc-text-page">Templates</h1></div>
   <p class="oc-secondary">PDF or PNG. They appear in the tablet's Template Hub. Anyone who knows this server's address can download them.</p>
   <form class="lb-drop" hx-post="/integrations/templates/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-target="#templates" hx-swap="outerHTML">

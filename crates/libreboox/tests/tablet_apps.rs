@@ -102,8 +102,8 @@ async fn page_requires_sign_in_and_says_when_no_companion_is_bundled() {
     let html = h.page().await;
     assert!(html.contains("Tablet apps"), "{html}");
     assert!(html.contains(libreboox::bundled::MISSING), "{html}");
-    let integ = text(h.send(h.req(Method::GET, "/integrations").body(Body::empty()).unwrap()).await).await;
-    assert!(integ.contains("href=\"/integrations/apps\""), "linked from Integrations");
+    let integ = text(h.send(h.req(Method::GET, "/integrations/tablet").body(Body::empty()).unwrap()).await).await;
+    assert!(integ.contains("href=\"/integrations/apps\""), "linked from Integrations → Tablet");
 
     h.cookie.clear();
     let res = h.send(h.req(Method::GET, "/integrations/apps").body(Body::empty()).unwrap()).await;

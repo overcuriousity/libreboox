@@ -1,0 +1,47 @@
+<div id="integrations" class="oc-columns oc-stack">
+  {%- let crumb = "Library" %}{% include "breadcrumb.html" %}
+  <div class="oc-page-head"><h1 class="oc-text-page">Library</h1></div>
+  <section class="oc-stack" aria-labelledby="webdav">
+    <h2 class="oc-text-section" id="webdav">WebDAV</h2>
+    {%- if let Some(e) = self.err("remove") %}{{ e }}{% endif %}
+    {%- if accounts.is_empty() %}
+    <div class="oc-empty"><p>No WebDAV account yet. Add one under Library.</p></div>
+    {%- else %}
+    <ul class="oc-list lb-list" role="list">
+    {%- for a in accounts %}
+      <li class="oc-list__item">
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title">{{ a.label }}</span>
+          <span class="oc-secondary"><span class="oc-mono lb-break">{{ a.url }}</span> · <span class="oc-mono">{{ a.user }}</span></span>
+          <span>{{ a.status }}{% if let Some(d) = a.detail %} <span class="oc-secondary">{{ d }}</span>{% endif %}</span>
+          <details{% if a.password_error.is_some() %} open{% endif %}>
+            <summary>Replace password</summary>
+            <form class="oc-form" hx-post="/integrations/webdav/password" hx-target="#integrations" hx-swap="outerHTML">
+              <input type="hidden" name="id" value="{{ a.id }}">
+              <div class="oc-field"><label for="dav-pw-{{ a.id }}">New password</label><input class="oc-input" id="dav-pw-{{ a.id }}" name="password" type="password" required autocomplete="new-password"></div>
+              {%- if let Some(e) = a.password_error %}{{ e }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Replace password</button></div>
+            </form>
+          </details>
+        </div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-post="/integrations/webdav/{{ a.id }}/test" hx-target="#integrations" hx-swap="outerHTML">Test</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/webdav/{{ a.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></span>
+      </li>
+    {%- endfor %}
+    </ul>
+    <div class="oc-form__actions lb-add-account"><button type="button" class="oc-btn" hx-get="/integrations/library/picker?new=1" hx-target="#library-picker" hx-swap="outerHTML">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
+    {%- endif %}
+  </section>
+  <section class="oc-stack" aria-labelledby="library">
+    <h2 class="oc-text-section" id="library">Library</h2>
+    <h3 class="oc-label" id="library-folders">Folders</h3>
+    {{ lib.dirs }}
+    {{ lib.picker }}
+    <h3 class="oc-label" id="library-checks">Checks</h3>
+    <form class="oc-form" hx-post="/integrations/library/interval" hx-target="#integrations" hx-swap="outerHTML">
+      <div class="oc-field"><label for="lib-minutes">Check every (minutes)</label><input class="oc-input" id="lib-minutes" name="minutes" type="number" inputmode="numeric" min="5" max="1440" value="{{ lib.minutes }}" required></div>
+      {%- if let Some(e) = self.err("library-interval") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button></div>
+    </form>
+    {{ lib.status }}
+  </section>
+</div>
