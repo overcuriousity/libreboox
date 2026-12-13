@@ -442,8 +442,8 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 
 **Set up:** add a WebDAV account first (**Integrations**), then **Integrations**, **Library**.
 - **Folder**: pick the account and enter the folder; **Add folder**. Any number of folders.
-- **Include subfolders**: off by default. Off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
-- **Check every (minutes)**: 5 to 1440, default 30. **Check now** runs a pass at once. One pass runs at a time.
+- **Include subfolders**: off by default. Off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 folders and 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
+- **Check every (minutes)**: 5 to 1440, default 30. **Check now** runs a pass at once. One pass runs at a time. Removing a folder stops a running check for it.
 
 **What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped ("too large"), and so is one that is not a valid EPUB or PDF.
 
@@ -453,6 +453,7 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 - Identical content is added once, whatever its name or folder.
 - A file with changed content is a new book; the old one stays.
 - A file removed from WebDAV, or a folder removed from the list, leaves its books in the library.
+- libreboox keeps its own copy of every book and never deletes it, not even after the book is deleted on the tablet or its folder is removed. The server needs disk space for the whole library.
 - A file still being uploaded is skipped and tried again at the next check.
 - libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
 - libreboox cannot see books already stored on the tablet. The same book copied there by hand may appear twice.
