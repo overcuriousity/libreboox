@@ -9,7 +9,7 @@ pub mod load;
 pub mod point;
 pub mod shape;
 
-pub use load::{Ink, Stroke, load_ink, sync_note_maps};
+pub use load::{Ink, InkListing, Stroke, decode_ink, ink_signature, load_ink, sync_note_maps};
 pub use point::{TinyPoint, parse_point_file};
 pub use shape::{RawShape, decode_shapes};
 

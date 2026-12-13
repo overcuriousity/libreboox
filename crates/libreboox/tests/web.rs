@@ -1419,6 +1419,8 @@ fn write_row(
         written_at: at,
         pending_sha256: None,
         written_sha256: None,
+        attempts: 0,
+        retry_at: None,
     }
 }
 
@@ -1448,7 +1450,7 @@ async fn writeback_states_rendered() {
     let html = library_status(&h).await;
     assert!(html.contains("Done.pdf") && html.contains("Written back 2027-01-15"), "{html}");
     assert!(html.contains("Moved.pdf") && html.contains("Changed on the WebDAV server, not written back."), "{html}");
-    assert!(html.contains("NoTag.pdf") && html.contains("Could not write: This server gives no ETag"), "{html}");
+    assert!(html.contains("NoTag.pdf") && html.contains("Could not write: This server gives no usable ETag"), "{html}");
     assert!(html.contains("Busy.pdf") && html.contains("Writing"), "{html}");
     // A write that landed but is not confirmed yet is not an error.
     assert!(html.contains("Maybe.pdf") && html.contains(STAT_PENDING), "{html}");

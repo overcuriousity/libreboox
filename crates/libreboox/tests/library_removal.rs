@@ -259,6 +259,8 @@ async fn remove_books_unpublishes_and_deletes() {
         written_at: Some(1),
         pending_sha256: None,
         written_sha256: None,
+        attempts: 0,
+        retry_at: None,
     };
     t.st.store.upsert_library_write(&w).await.unwrap();
     assert_eq!(t.blobs(&id).await.len(), 3);

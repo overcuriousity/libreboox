@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at, pending_sha256,\n               written_sha256, attempts, retry_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n             ON CONFLICT(account, path) DO UPDATE SET book_id = excluded.book_id, state = excluded.state,\n               error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at,\n               pending_sha256 = excluded.pending_sha256, written_sha256 = excluded.written_sha256,\n               attempts = excluded.attempts, retry_at = excluded.retry_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 11
+    },
+    "nullable": []
+  },
+  "hash": "bf5b2214807c8a7b88f4dee73a27218adc82e473ecef58a873c4316ecad1219d"
+}

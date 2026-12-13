@@ -59,9 +59,9 @@ pub struct InkState {
 }
 
 /// A copy written back. `state`: writing (a PUT under way), written, conflict or error. `written_sig`/`written_at`: the
-/// signature last written and when; on an error row whose drawing failed (`annotate::FAILED`, or
-/// the stored original unreadable), `written_sig` is the signature that failed, so the same ink is
-/// not drawn again (see `library::writeback`).
+/// signature last written and when; on an error row (drawing failed, the stored original unreadable,
+/// the server refused the write, an upload that failed), `written_sig` is the signature that failed,
+/// so the same ink is not drawn again, or only after `retry_at` (see `library::writeback`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteRow {
     pub account: String,
@@ -75,6 +75,10 @@ pub struct WriteRow {
     pub pending_sha256: Option<String>,
     /// SHA-256 of the last write known to have landed.
     pub written_sha256: Option<String>,
+    /// Failed uploads in a row of `written_sig` (an error row); 0 otherwise.
+    pub attempts: i64,
+    /// Unix ms before which `written_sig` is not uploaded again (after a failed upload).
+    pub retry_at: Option<i64>,
 }
 
 /// What the last write-back of a book left out: strokes on side notes, other marks (typed text,
@@ -374,7 +378,7 @@ impl Store {
         sqlx::query_as!(
             WriteRow,
             r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at,
-                      pending_sha256, written_sha256
+                      pending_sha256, written_sha256, attempts, retry_at
                FROM library_write ORDER BY account, path"#
         )
         .fetch_all(self.pool())
@@ -415,7 +419,7 @@ impl Store {
         sqlx::query_as!(
             WriteRow,
             r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at,
-                      pending_sha256, written_sha256
+                      pending_sha256, written_sha256, attempts, retry_at
                FROM library_write WHERE account = ? AND path = ?"#,
             account,
             path
@@ -428,11 +432,12 @@ impl Store {
     pub async fn upsert_library_write(&self, w: &WriteRow) -> Result<(), Error> {
         sqlx::query!(
             "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at, pending_sha256,
-               written_sha256)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               written_sha256, attempts, retry_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account, path) DO UPDATE SET book_id = excluded.book_id, state = excluded.state,
                error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at,
-               pending_sha256 = excluded.pending_sha256, written_sha256 = excluded.written_sha256",
+               pending_sha256 = excluded.pending_sha256, written_sha256 = excluded.written_sha256,
+               attempts = excluded.attempts, retry_at = excluded.retry_at",
             w.account,
             w.path,
             w.book_id,
@@ -441,7 +446,9 @@ impl Store {
             w.written_sig,
             w.written_at,
             w.pending_sha256,
-            w.written_sha256
+            w.written_sha256,
+            w.attempts,
+            w.retry_at
         )
         .execute(self.pool())
         .await

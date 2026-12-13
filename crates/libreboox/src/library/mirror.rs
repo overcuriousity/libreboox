@@ -78,6 +78,8 @@ struct Inner {
     in_pass: AtomicBool,
     /// Why the last minute tick could not finish a folder removal.
     removal_wait: std::sync::Mutex<Option<String>>,
+    /// The last minute tick could not read the tablet's changes from Sync Gateway.
+    gateway_down: AtomicBool,
 }
 
 /// Marks a pass as running, for as long as it lives.
@@ -116,6 +118,13 @@ impl Mirror {
     /// does not count.
     pub fn pass_running(&self) -> bool {
         self.0.in_pass.load(Ordering::SeqCst)
+    }
+
+    /// Records whether the minute tick could read the tablet's changes from Sync Gateway; true when
+    /// it just failed after working (or at the first failure), so an outage is logged once.
+    pub(crate) fn gateway_failed(&self, failed: bool) -> bool {
+        let was = self.0.gateway_down.swap(failed, Ordering::SeqCst);
+        failed && !was
     }
 
     /// Why the last minute tick left a folder removal unfinished, if it did.
@@ -540,7 +549,8 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
                 let sig = if w.pending_sha256.is_some() { None } else { w.written_sig.clone() };
                 WriteRow { written_sig: sig, ..w }
             };
-            let w = WriteRow { state: WRITTEN.into(), error: None, pending_sha256: None, ..w };
+            let w =
+                WriteRow { state: WRITTEN.into(), error: None, pending_sha256: None, attempts: 0, retry_at: None, ..w };
             st.store.upsert_library_write(&w).await?;
             tracing::info!("Write-back: {:?} holds libreboox's last write", f.name);
             return Ok(Outcome::Unchanged);

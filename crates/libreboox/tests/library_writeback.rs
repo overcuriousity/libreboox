@@ -19,7 +19,7 @@ use libreboox::app::AppState;
 use libreboox::library::annotate::{FAILED, page_key};
 use libreboox::library::pass;
 use libreboox::library::writeback::STAT_PENDING;
-use libreboox::library::writeback::{CHANGED, NO_ETAG, QUIET_SECS, tick};
+use libreboox::library::writeback::{CHANGED, FORBIDDEN, NO_ETAG, QUIET_SECS, tick};
 use libreboox::settings::{LibraryDir, LibraryMode, NextcloudAccount};
 use libreboox::store::library::InkNote;
 use libreboox::store::library::{BookRow, WriteRow};
@@ -52,6 +52,10 @@ struct Dav {
     stat_fails: bool,
     /// The PUT answer's ETag differs in form from the listing's.
     put_etag_other_form: bool,
+    /// The listing gives weak ETags (`W/"…"`).
+    weak_etag: bool,
+    /// While set, every PUT is answered with this status and changes nothing.
+    put_status: Option<u16>,
 }
 
 type Shared = Arc<Mutex<Dav>>;
@@ -67,7 +71,13 @@ fn resp(href: &str, props: &str) -> String {
 }
 
 fn file_props(d: &Dav, bytes: &[u8], etag: &str) -> String {
-    let tag = if d.no_etag { String::new() } else { format!("<d:getetag>&quot;{etag}&quot;</d:getetag>") };
+    let tag = if d.no_etag {
+        String::new()
+    } else if d.weak_etag {
+        format!("<d:getetag>W/&quot;{etag}&quot;</d:getetag>")
+    } else {
+        format!("<d:getetag>&quot;{etag}&quot;</d:getetag>")
+    };
     format!("<d:resourcetype/><d:getcontentlength>{}</d:getcontentlength>{tag}", bytes.len())
 }
 
@@ -138,6 +148,9 @@ async fn dav_handler(dav: Shared, req: Request) -> Response {
             }
             let body = axum::body::to_bytes(req.into_body(), usize::MAX).await.unwrap().to_vec();
             let mut d = dav.lock().unwrap();
+            if let Some(code) = d.put_status {
+                return StatusCode::from_u16(code).unwrap().into_response();
+            }
             let Some((_, etag)) = d.files.get(&rel) else {
                 return StatusCode::NOT_FOUND.into_response();
             };
@@ -169,8 +182,9 @@ async fn dav_handler(dav: Shared, req: Request) -> Response {
     }
 }
 
-async fn dav_server(files: &[(&str, Vec<u8>)], no_etag: bool) -> (Shared, String) {
-    let mut d = Dav { no_etag, ..Dav::default() };
+async fn dav_server(files: &[(&str, Vec<u8>)], opts: impl FnOnce(&mut Dav)) -> (Shared, String) {
+    let mut d = Dav::default();
+    opts(&mut d);
     for (i, (n, b)) in files.iter().enumerate() {
         d.files.insert((*n).to_owned(), (b.clone(), format!("e{i}")));
     }
@@ -317,9 +331,9 @@ fn wb(id: &str, path: &str) -> LibraryDir {
     dir(id, path, LibraryMode::WriteBack)
 }
 
-async fn setup_with(files: &[(&str, Vec<u8>)], dirs: Vec<LibraryDir>, no_etag: bool) -> T {
+async fn setup_with(files: &[(&str, Vec<u8>)], dirs: Vec<LibraryDir>, opts: impl FnOnce(&mut Dav)) -> T {
     let gw = FakeGateway::start("neocloud").await;
-    let (dav, url) = dav_server(files, no_etag).await;
+    let (dav, url) = dav_server(files, opts).await;
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("libreboox.toml");
     let toml = format!(
@@ -351,7 +365,7 @@ async fn setup_with(files: &[(&str, Vec<u8>)], dirs: Vec<LibraryDir>, no_etag: b
 }
 
 async fn setup(files: &[(&str, Vec<u8>)], dirs: Vec<LibraryDir>) -> T {
-    setup_with(files, dirs, false).await
+    setup_with(files, dirs, |_| {}).await
 }
 
 impl T {
@@ -613,7 +627,41 @@ async fn foreign_change_conflict() {
     tick(&t.st).await;
     t.advance(QUIET_SECS);
     tick(&t.st).await;
-    assert_eq!(t.puts().len(), 1, "a path in conflict is never written");
+    assert_eq!(t.puts().len(), 1, "the edited file has no ink: nothing to write");
+    assert_eq!(t.file("wb/theirs.pdf"), edited);
+}
+
+/// The new book made from an edited file is a book of its own: its handwriting is written back to
+/// that path, with its own ETag. The old book is never written there again.
+#[tokio::test]
+async fn conflict_new_version_written_back() {
+    let doc = pdf("v1");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/v.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let a = t.book("wb/v.pdf").await;
+    let edited = pdf("v2, edited elsewhere");
+    t.set_file("wb/v.pdf", edited.clone(), "x1");
+    t.stroke(&a, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1, "refused with 412");
+    assert_eq!(t.write_state("wb/v.pdf").await, Some(("conflict".into(), Some(CHANGED.into()))));
+
+    assert_eq!(pass(&t.st).await.new_books, 1);
+    let b = t.books().await.into_iter().find(|x| x.book_id != a).unwrap().book_id;
+    t.stroke(&b, &key_of(&edited), 7).await;
+    // More ink on the old book changes nothing at that path.
+    t.stroke(&a, &key, 2).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 2);
+    assert_eq!(t.dav.lock().unwrap().puts[1].1.as_deref(), Some("\"x1\""), "If-Match of the new version");
+    assert_eq!(annotations(&t.file("wb/v.pdf")), ["libreboox:s7"]);
+    let w = t.st.store.library_write("nc1", "wb/v.pdf").await.unwrap().unwrap();
+    assert_eq!((w.state.as_str(), w.book_id.as_str()), ("written", b.as_str()));
+    // Still B's: the mirror sees it unchanged, and no third PUT comes from A.
+    assert_eq!(pass(&t.st).await.new_books, 0);
+    t.advance(QUIET_SECS);
+    tick(&t.st).await;
+    assert_eq!(t.puts().len(), 2);
 }
 
 #[tokio::test]
@@ -668,7 +716,7 @@ async fn never_inked_book_not_written() {
 async fn no_etag_never_written() {
     let doc = pdf("noetag");
     let key = key_of(&doc);
-    let t = setup_with(&[("wb/noetag.pdf", doc.clone())], vec![wb("w", "wb")], true).await;
+    let t = setup_with(&[("wb/noetag.pdf", doc.clone())], vec![wb("w", "wb")], |d| d.no_etag = true).await;
     let book = t.book("wb/noetag.pdf").await;
     t.stroke(&book, &key, 1).await;
     t.settle().await;
@@ -817,6 +865,8 @@ async fn crash_after_put_adopted_on_next_pass() {
             written_at: before_write.as_ref().and_then(|w| w.written_at),
             pending_sha256: Some(sha(&t.file("wb/crash.pdf"))),
             written_sha256: before_write.as_ref().and_then(|w| w.written_sha256.clone()),
+            attempts: 0,
+            retry_at: None,
         };
         t.st.store.upsert_library_write(&w).await.unwrap();
     };
@@ -921,4 +971,81 @@ async fn put_etag_differs_from_listing_adopted() {
     assert_eq!(t.puts().len(), 2);
     assert_eq!(t.write_state("wb/forms.pdf").await, Some(("written".into(), None)));
     assert_eq!(annotations(&t.file("wb/forms.pdf")), ["libreboox:s1", "libreboox:s2"]);
+}
+
+#[tokio::test]
+async fn weak_etag_never_written() {
+    let doc = pdf("weak");
+    let key = key_of(&doc);
+    let t = setup_with(&[("wb/weak.pdf", doc.clone())], vec![wb("w", "wb")], |d| d.weak_etag = true).await;
+    let book = t.book("wb/weak.pdf").await;
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    t.advance(QUIET_SECS);
+    tick(&t.st).await;
+    assert!(t.puts().is_empty());
+    assert_eq!(t.write_state("wb/weak.pdf").await, Some(("error".into(), Some(NO_ETAG.into()))));
+    assert!(NO_ETAG.contains("no usable ETag"));
+}
+
+#[tokio::test]
+async fn forbidden_not_retried_until_new_ink() {
+    let doc = pdf("forbidden");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/no.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/no.pdf").await;
+    t.dav.lock().unwrap().put_status = Some(403);
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/no.pdf").await, Some(("error".into(), Some(FORBIDDEN.into()))));
+    // Not tried again with the same ink, however long it waits, even once writing would work.
+    for _ in 0..3 {
+        t.advance(3600);
+        tick(&t.st).await;
+    }
+    t.dav.lock().unwrap().put_status = None;
+    t.advance(3600);
+    tick(&t.st).await;
+    assert_eq!(t.puts().len(), 1);
+
+    // New ink is tried.
+    t.stroke(&book, &key, 2).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 2);
+    assert_eq!(annotations(&t.file("wb/no.pdf")), ["libreboox:s1", "libreboox:s2"]);
+    assert_eq!(t.write_state("wb/no.pdf").await, Some(("written".into(), None)));
+}
+
+#[tokio::test]
+async fn put_error_backs_off() {
+    let doc = pdf("backoff");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/b.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/b.pdf").await;
+    t.dav.lock().unwrap().put_status = Some(507);
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/b.pdf").await.unwrap().0, "error");
+
+    // Tried again after 1, 5 and 15 minutes, then every hour; ticked every minute.
+    let mut at = Vec::new();
+    for minute in 1..=150 {
+        t.advance(60);
+        let before = t.puts().len();
+        tick(&t.st).await;
+        if t.puts().len() > before {
+            at.push(minute);
+        }
+    }
+    assert_eq!(at, [1, 6, 21, 81, 141]);
+
+    // New ink is tried at once (after its quiet time), not at the next hour.
+    t.dav.lock().unwrap().put_status = None;
+    t.stroke(&book, &key, 2).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 7, "the first upload, five retries, then the new ink");
+    assert_eq!(annotations(&t.file("wb/b.pdf")), ["libreboox:s1", "libreboox:s2"]);
+    assert_eq!(t.write_state("wb/b.pdf").await, Some(("written".into(), None)));
 }

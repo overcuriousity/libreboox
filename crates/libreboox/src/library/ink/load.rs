@@ -47,19 +47,37 @@ pub struct Ink {
     pub missing: usize,
 }
 
-/// The book's live strokes and its ink signature: SHA-256 over the sorted `(key, md5)` of every
-/// object under `<uid>/reader/<book>/shape/` and `point/`, plus the page-name map JSON.
-///
-/// As Alexandria's `readerInk`: archives of pages the map does not list are skipped (every page
-/// counts when no map is known); each stroke's newest record wins; removed strokes are dropped;
-/// strokes off the first sub-page are side notes; only pen types are drawn; a stroke without points
-/// is missing. Strokes come page by page (page key order), each page in drawing order.
+/// What a book's ink signature is taken from: the objects under `<uid>/reader/<book>/shape/` and
+/// `point/` (keys relative to `<uid>/reader/<book>/`) and the page-name map JSON. Nothing is read
+/// from the objects themselves until [`decode_ink`].
+#[derive(Debug, Clone)]
+pub struct InkListing {
+    prefix: String,
+    objects: Vec<ObjectInfo>,
+    map_json: String,
+}
+
+impl InkListing {
+    /// Whether any shape archive is listed: without one there is no stroke, and nothing to decode.
+    pub fn has_shapes(&self) -> bool {
+        self.objects.iter().any(|o| o.size > 0 && o.key.starts_with("shape/") && o.key.ends_with(".zip"))
+    }
+}
+
+/// The book's live strokes and its ink signature ([`ink_signature`], then [`decode_ink`]).
 pub async fn load_ink(st: &AppState, book_id: &str) -> Result<(Ink, String), Error> {
+    let (listing, sig) = ink_signature(st, book_id).await?;
+    Ok((decode_ink(st, &listing).await?, sig))
+}
+
+/// The book's ink signature: SHA-256 over the sorted `(key, md5)` of every object under
+/// `<uid>/reader/<book>/shape/` and `point/`, plus the page-name map JSON. Only lists the objects;
+/// the listing is what [`decode_ink`] reads the strokes from.
+pub async fn ink_signature(st: &AppState, book_id: &str) -> Result<(InkListing, String), Error> {
     if book_id.is_empty() || book_id.contains(['/', '\\']) || book_id == "." || book_id == ".." {
         return Err(OcError::internal("invalid book id").into());
     }
     let map_json = st.store.note_map(book_id).await?.map(|m| m.map_json).unwrap_or_default();
-    let pages = parse_map(&map_json);
     let prefix = format!("{}/reader/{book_id}/", st.store.uid());
     let mut objects = oss::list_prefix(st, &format!("{prefix}shape/"), OBJECTS_MAX + 1).await?;
     if objects.len() <= OBJECTS_MAX {
@@ -73,9 +91,19 @@ pub async fn load_ink(st: &AppState, book_id: &str) -> Result<(Ink, String), Err
         o.key = o.key[prefix.len()..].to_owned();
     }
     let sig = signature(&objects, &map_json);
+    Ok((InkListing { prefix, objects, map_json }, sig))
+}
 
+/// The live strokes of a listing from [`ink_signature`].
+///
+/// As Alexandria's `readerInk`: archives of pages the map does not list are skipped (every page
+/// counts when no map is known); each stroke's newest record wins; removed strokes are dropped;
+/// strokes off the first sub-page are side notes; only pen types are drawn; a stroke without points
+/// is missing. Strokes come page by page (page key order), each page in drawing order.
+pub async fn decode_ink(st: &AppState, listing: &InkListing) -> Result<Ink, Error> {
+    let pages = parse_map(&listing.map_json);
     let assets: HashMap<&str, &ObjectInfo> =
-        objects.iter().filter(|o| o.size > 0).map(|o| (o.key.as_str(), o)).collect();
+        listing.objects.iter().filter(|o| o.size > 0).map(|o| (o.key.as_str(), o)).collect();
     let mut archives: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for o in assets.values() {
         if let Some(name) = o.key.strip_prefix("shape/")
@@ -85,7 +113,7 @@ pub async fn load_ink(st: &AppState, book_id: &str) -> Result<(Ink, String), Err
             archives.entry(key).or_default().push(&o.key);
         }
     }
-    let mut loader = Loader { st, prefix: &prefix, assets: &assets, total: 0 };
+    let mut loader = Loader { st, prefix: &listing.prefix, assets: &assets, total: 0 };
     let mut ink = Ink::default();
     for (key, mut names) in archives {
         let sub_pages = match &pages {
@@ -137,17 +165,18 @@ pub async fn load_ink(st: &AppState, book_id: &str) -> Result<(Ink, String), Err
             });
         }
     }
-    Ok((ink, sig))
+    Ok(ink)
 }
 
-/// The page-name map's pages: each key's sub-pages, the first being the page itself. `None` when
-/// no usable map is known.
+/// The page-name map's pages: each key's sub-pages, the first being the page itself (a null list is
+/// an empty one). `None` when no usable map is known.
 fn parse_map(json: &str) -> Option<HashMap<String, Vec<String>>> {
     #[derive(serde::Deserialize)]
     struct Map {
-        data: Option<HashMap<String, Vec<String>>>,
+        data: Option<HashMap<String, Option<Vec<String>>>>,
     }
-    serde_json::from_str::<Map>(json).ok()?.data
+    let data = serde_json::from_str::<Map>(json).ok()?.data?;
+    Some(data.into_iter().map(|(k, v)| (k, v.unwrap_or_default())).collect())
 }
 
 fn signature(objects: &[ObjectInfo], map_json: &str) -> String {
@@ -251,5 +280,22 @@ fn number(v: &Value) -> Option<i64> {
         Value::Number(n) => n.as_i64(),
         Value::String(s) => s.parse().ok(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A page whose sub-page list is null has no sub-pages; the other pages keep theirs.
+    #[test]
+    fn map_with_null_sub_pages() {
+        let map = parse_map(r#"{"data":{"1":["a","b"],"2":null}}"#).unwrap();
+        assert_eq!(map["1"], ["a", "b"]);
+        assert!(map["2"].is_empty());
+        assert!(parse_map("").is_none());
+        assert!(parse_map(r#"{"data":null}"#).is_none());
     }
 }

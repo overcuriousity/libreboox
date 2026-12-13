@@ -145,6 +145,8 @@ async fn library_write_roundtrip() {
         written_at: Some(2000),
         pending_sha256: Some("abc".into()),
         written_sha256: Some("def".into()),
+        attempts: 3,
+        retry_at: Some(9000),
     };
     store.upsert_library_write(&w).await.unwrap();
     assert_eq!(store.library_write("acc", "b1.pdf").await.unwrap().unwrap(), w);

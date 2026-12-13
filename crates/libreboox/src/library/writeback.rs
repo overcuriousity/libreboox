@@ -2,8 +2,9 @@
 //!
 //! Every [`WRITEBACK_TICK_SECS`] the mirror's run loop calls [`tick`] under the mirror's lock. For
 //! each PDF book with a copy in a folder whose mode is `write_back` (`settings::dir_of`), the ink
-//! signature ([`load_ink`]) is compared with the book's journal: a new signature is only noted (the
-//! quiet time starts again); one that stayed for [`QUIET_SECS`] and was not written yet is drawn
+//! signature ([`ink_signature`]: the object listing and page map only) is compared with the book's
+//! journal: a new signature is only noted (the quiet time starts again); one that stayed for
+//! [`QUIET_SECS`] and was not written yet is decoded ([`decode_ink`]) and drawn
 //! once onto libreboox's stored original of the book (never onto the WebDAV file), and the result
 //! is uploaded to each copy with `PUT` and `If-Match: <the ETag libreboox last saw or wrote>`.
 //! After a write the file's new ETag (from the PUT's answer, else a PROPFIND) and size go into its
@@ -15,10 +16,12 @@
 //! follows. Anything else is someone else's change.
 //! A copy that appears later in a write-back folder is written at the next tick.
 //!
-//! A 412 marks the copy `conflict` and nothing is written to it again; the mirror then adds the
-//! changed file as a new book. A copy without an ETag is never written. A book whose drawing failed
-//! is tried again only when its ink changes. Nothing but PROPFIND and PUT (and the mirror's GET) is
-//! ever sent to WebDAV.
+//! A 412 marks the copy `conflict` and the book is never written to that path again; the mirror then
+//! adds the changed file as a new book, which is written there like any other (with its own ETag). A
+//! copy without a strong ETag is never written. A book whose drawing failed, or whose write the server
+//! refused (403), is tried again only when its ink changes; any other failed upload is tried again
+//! after 1, 5 and 15 minutes, then every hour, and at once when the ink changes. Nothing but
+//! PROPFIND and PUT (and the mirror's GET) is ever sent to WebDAV.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -29,18 +32,20 @@ use crate::boox::oss;
 use crate::error::Error;
 use crate::settings::{Integrations, LibraryMode, dir_of};
 use crate::store::library::{FileRow, InkNote, WriteRow};
-use crate::webdav::{PutOutcome, Webdav};
+use crate::webdav::{PutOutcome, Webdav, WebdavError};
 
 use super::annotate::{self, annotate};
 use super::book::native_key;
-use super::ink::{load_ink, sync_note_maps};
+use super::ink::{decode_ink, ink_signature, sync_note_maps};
 
 /// A book is written once its ink signature has not changed for this long.
 pub const QUIET_SECS: i64 = 180;
 /// How often the mirror's run loop calls [`tick`].
 pub const WRITEBACK_TICK_SECS: u64 = 60;
-/// A copy whose server lists no ETag (owner-facing).
-pub const NO_ETAG: &str = "This server gives no ETag; libreboox cannot write safely.";
+/// A copy whose server lists no ETag, or only a weak one (owner-facing).
+pub const NO_ETAG: &str = "This server gives no usable ETag; libreboox cannot write safely.";
+/// The server refused the write (403); not tried again until the ink changes (owner-facing).
+pub const FORBIDDEN: &str = "The WebDAV server refused (no write permission).";
 /// A copy someone else changed (owner-facing).
 pub const CHANGED: &str = "Changed on the WebDAV server, not written back.";
 /// libreboox's stored copy of the book is missing or not the original.
@@ -50,6 +55,8 @@ pub const UNREADABLE: &str = "The stored book could not be read.";
 pub const STAT_PENDING: &str = "Written; the next library check confirms it.";
 /// A PUT that was journalled never reached the server.
 pub const UNFINISHED: &str = "The last write did not finish.";
+/// Minutes before the next upload of the same ink after the 1st, 2nd, 3rd and every later failure.
+const RETRY_MINUTES: [i64; 4] = [1, 5, 15, 60];
 
 /// `library_write.state` values. `writing`: a PUT is under way (or libreboox stopped during one).
 pub const WRITING: &str = "writing";
@@ -58,7 +65,8 @@ pub const CONFLICT: &str = "conflict";
 pub const ERROR: &str = "error";
 
 /// What one tick did: copies written, copies that became `conflict`, and failures (a copy that
-/// could not be written, a book whose ink or original could not be read, the changes feed).
+/// could not be written, a book whose ink or original could not be read, the changes feed: once per
+/// outage).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TickReport {
     pub written: usize,
@@ -80,9 +88,16 @@ pub(crate) async fn tick_locked(st: &AppState) -> TickReport {
     if !lib.dirs.iter().any(|d| d.mode == LibraryMode::WriteBack) {
         return r;
     }
-    if let Err(e) = sync_note_maps(st).await {
-        tracing::warn!("Write-back: the tablet's page maps could not be read: {e}");
-        r.errors += 1;
+    // Logged once per outage: Sync Gateway being down would otherwise warn every minute.
+    match sync_note_maps(st).await {
+        Ok(()) => {
+            st.library.gateway_failed(false);
+        }
+        Err(e) if st.library.gateway_failed(true) => {
+            tracing::warn!("Write-back: the tablet's page maps could not be read: {e}");
+            r.errors += 1;
+        }
+        Err(e) => tracing::debug!("Write-back: the tablet's page maps still cannot be read: {e}"),
     }
     let copies = match st.store.pdf_copies().await {
         Ok(c) => c,
@@ -152,12 +167,13 @@ impl Copy {
         self.prev.as_ref().is_some_and(|w| w.state == WRITTEN && w.written_sig.as_deref() == Some(sig))
     }
 
-    /// Drawing (or reading the original) failed for exactly this signature.
+    /// Drawing (or reading the original) failed, or the server refused the write, for exactly this
+    /// signature: not tried again until the ink changes.
     fn failed(&self, sig: &str) -> bool {
         self.prev.as_ref().is_some_and(|w| {
             w.state == ERROR
                 && w.written_sig.as_deref() == Some(sig)
-                && matches!(w.error.as_deref(), Some(annotate::FAILED | UNREADABLE))
+                && matches!(w.error.as_deref(), Some(annotate::FAILED | UNREADABLE | FORBIDDEN))
         })
     }
 
@@ -179,7 +195,33 @@ fn next(file: &FileRow, book: &str, prev: Option<&WriteRow>, state: &str, error:
         written_at: prev.and_then(|w| w.written_at),
         pending_sha256: None,
         written_sha256: prev.and_then(|w| w.written_sha256.clone()),
+        attempts: 0,
+        retry_at: None,
     }
+}
+
+/// An upload of `sig` failed (again): the copy's error row, waiting before the next try. `prev` is
+/// the row before this attempt; its count goes on only for the same signature.
+fn retry_row(prev: Option<&WriteRow>, failed: WriteRow, sig: &str, now: i64) -> WriteRow {
+    let before = prev.filter(|w| w.state == ERROR && w.written_sig.as_deref() == Some(sig)).map_or(0, |w| w.attempts);
+    let attempts = before.saturating_add(1);
+    let step = usize::try_from(attempts - 1).unwrap_or(usize::MAX).min(RETRY_MINUTES.len() - 1);
+    WriteRow {
+        written_sig: Some(sig.to_owned()),
+        attempts,
+        retry_at: Some(now.saturating_add(RETRY_MINUTES[step] * 60_000)),
+        ..failed
+    }
+}
+
+/// The copy's upload of `sig` failed and its next try is not due yet.
+fn backing_off(w: &WriteRow, sig: &str, now: i64) -> bool {
+    w.state == ERROR && w.written_sig.as_deref() == Some(sig) && w.retry_at.is_some_and(|t| now < t)
+}
+
+/// An ETag `If-Match` can use: a weak one (`W/"…"`) never matches, so it counts as none.
+fn strong(etag: &str) -> bool {
+    !(etag.starts_with("W/") || etag.starts_with("w/"))
 }
 
 /// The copy's row after a write: the new ETag, size and time; the original's SHA-256 is kept.
@@ -234,10 +276,42 @@ async fn write_book(
     r: &mut TickReport,
 ) -> Result<(), Error> {
     let now = st.store.now().saturating_mul(1000);
-    let mut targets = Vec::new();
-    for mut file in files {
+    // A conflict belongs to the book that was refused: another book at that path (the edited file,
+    // which the mirror added as a new book) is a copy like any other, with a fresh row.
+    let mut copies = Vec::new();
+    for file in files {
         let mut prev = st.store.library_write(&file.account, &file.path).await?;
-        if prev.as_ref().is_some_and(|w| w.state == CONFLICT) {
+        if let Some(w) = &prev
+            && w.state == CONFLICT
+        {
+            if w.book_id == book {
+                continue;
+            }
+            prev = None;
+        }
+        copies.push((file, prev));
+    }
+    if copies.is_empty() {
+        return Ok(());
+    }
+
+    let ink_state = st.store.ink_state(book).await?.unwrap_or_default();
+    // The signature is taken before drawing: a stroke that arrives later changes it again. Nothing
+    // is decoded until the ink has been quiet and some copy still needs it.
+    let (listing, sig) = ink_signature(st, book).await?;
+    if ink_state.seen_sig.as_deref() != Some(sig.as_str()) {
+        st.store.set_ink_seen(book, &sig, now).await?;
+        return Ok(());
+    }
+    if now.saturating_sub(ink_state.seen_at.unwrap_or(now)) < QUIET_SECS * 1000 {
+        return Ok(());
+    }
+
+    let mut waiting = false;
+    let mut targets = Vec::new();
+    for (mut file, mut prev) in copies {
+        if prev.as_ref().is_some_and(|w| backing_off(w, &sig, now)) {
+            waiting = true;
             continue;
         }
         if let Some(w) = prev.clone()
@@ -252,7 +326,7 @@ async fn write_book(
                 None => continue,
             }
         }
-        let Some(etag) = file.etag.clone() else {
+        let Some(etag) = file.etag.clone().filter(|e| strong(e)) else {
             if !prev.as_ref().is_some_and(|w| w.state == ERROR && w.error.as_deref() == Some(NO_ETAG)) {
                 st.store.upsert_library_write(&next(&file, book, prev.as_ref(), ERROR, Some(NO_ETAG))).await?;
             }
@@ -260,27 +334,21 @@ async fn write_book(
         };
         targets.push(Copy { file, etag, prev });
     }
-    if targets.is_empty() {
-        return Ok(());
-    }
 
-    let ink_state = st.store.ink_state(book).await?.unwrap_or_default();
-    // The signature is taken before drawing: a stroke that arrives later changes it again.
-    let (ink, sig) = load_ink(st, book).await?;
-    if ink_state.seen_sig.as_deref() != Some(sig.as_str()) {
-        st.store.set_ink_seen(book, &sig, now).await?;
-        return Ok(());
-    }
-    if now.saturating_sub(ink_state.seen_at.unwrap_or(now)) < QUIET_SECS * 1000 {
-        return Ok(());
-    }
     // Copies not at this signature. Without strokes, a copy never written still holds the
     // original: a book that never had strokes is never written.
-    let unwritten: Vec<Copy> =
-        targets.into_iter().filter(|c| !c.at(&sig) && (!ink.strokes.is_empty() || c.ever_written())).collect();
+    let behind: Vec<Copy> = targets.into_iter().filter(|c| !c.at(&sig)).collect();
+    if behind.iter().all(|c| c.failed(&sig)) {
+        if behind.is_empty() && !waiting && ink_state.sig.as_deref() != Some(sig.as_str()) {
+            st.store.set_ink_written(book, &sig).await?;
+        }
+        return Ok(());
+    }
+    let ink = if listing.has_shapes() { decode_ink(st, &listing).await? } else { Default::default() };
+    let unwritten: Vec<Copy> = behind.into_iter().filter(|c| !ink.strokes.is_empty() || c.ever_written()).collect();
     let todo: Vec<&Copy> = unwritten.iter().filter(|c| !c.failed(&sig)).collect();
     if todo.is_empty() {
-        if unwritten.is_empty() && ink_state.sig.as_deref() != Some(sig.as_str()) {
+        if unwritten.is_empty() && !waiting && ink_state.sig.as_deref() != Some(sig.as_str()) {
             st.store.set_ink_written(book, &sig).await?;
         }
         return Ok(());
@@ -307,7 +375,7 @@ async fn write_book(
     }
     let len = tokio::fs::metadata(&out.0).await.map_err(oc_kit::OcError::internal)?.len();
 
-    let mut done = todo.len() == unwritten.len();
+    let mut done = todo.len() == unwritten.len() && !waiting;
     for c in &todo {
         // The owner may switch the folder to read only while a tick runs.
         let current = st.settings.current();
@@ -318,7 +386,8 @@ async fn write_book(
         let dav = match clients.get(st, settings, &c.file.account).await {
             Ok(dav) => dav,
             Err(e) => {
-                st.store.upsert_library_write(&next(&c.file, book, c.prev.as_ref(), ERROR, Some(&e))).await?;
+                let w = retry_row(c.prev.as_ref(), next(&c.file, book, c.prev.as_ref(), ERROR, Some(&e)), &sig, now);
+                st.store.upsert_library_write(&w).await?;
                 r.errors += 1;
                 done = false;
                 continue;
@@ -371,14 +440,22 @@ async fn write_book(
                 tracing::warn!("Write-back: {:?} changed on the WebDAV server; not written", name(&c.file.path));
                 r.conflicts += 1;
             }
+            Err(WebdavError::Forbidden) => {
+                // Refused, nothing landed: not tried again until the ink changes.
+                st.store.upsert_library_write(&next(&c.file, book, Some(&writing), ERROR, Some(FORBIDDEN))).await?;
+                tracing::warn!("Write-back: the WebDAV server refused to write {:?}", name(&c.file.path));
+                r.errors += 1;
+                done = false;
+            }
             Err(e) => {
-                // The PUT may still have landed (a timeout): the pending hash stays.
+                // The PUT may still have landed (a timeout): the pending hash stays. The next try
+                // waits (1, 5, 15 minutes, then every hour) unless the ink changes.
                 let text = e.to_string();
-                let w = WriteRow {
+                let failed = WriteRow {
                     pending_sha256: Some(sha.clone()),
                     ..next(&c.file, book, Some(&writing), ERROR, Some(&text))
                 };
-                st.store.upsert_library_write(&w).await?;
+                st.store.upsert_library_write(&retry_row(c.prev.as_ref(), failed, &sig, now)).await?;
                 tracing::warn!("Write-back: {:?} could not be written: {text}", name(&c.file.path));
                 r.errors += 1;
                 done = false;
