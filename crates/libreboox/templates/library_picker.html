@@ -27,6 +27,9 @@
     <div class="oc-form__actions lb-wrap">{% if let Some(href) = b.up %}<button type="button" class="oc-btn" hx-get="{{ href }}" hx-target="#library-picker" hx-swap="outerHTML">Up</button>{% endif %}<button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add folders</span></button><button type="button" class="oc-btn" hx-get="/integrations/library/picker" hx-target="#library-picker" hx-swap="outerHTML">Cancel</button></div>
   </form>
 {%- else %}
+  {%- if !accounts.is_empty() %}
+  <h4 class="oc-label" id="library-add">Add folders</h4>
+  {%- endif %}
   {%- if let Some(e) = self.err("library-dir") %}{{ e }}{% endif %}
   {%- if !accounts.is_empty() %}
   <div class="oc-form">

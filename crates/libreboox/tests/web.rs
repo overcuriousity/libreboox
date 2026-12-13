@@ -2189,3 +2189,17 @@ async fn the_favicon_is_the_logo() {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM unknown_request").fetch_one(h.store.pool()).await.unwrap();
     assert_eq!(n, 0);
 }
+
+/// The picker's start (account and Choose folders) has its own small heading, like the other
+/// Library blocks.
+#[tokio::test]
+async fn the_picker_start_has_its_own_heading() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    assert!(!library_section(&h.page("/integrations").await).contains(">Add folders</h4>"));
+    h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    let page = h.page("/integrations").await;
+    let lib = library_section(&page);
+    let heading = lib.find("<h4 class=\"oc-label\" id=\"library-add\">Add folders</h4>").expect(lib);
+    assert!(heading < lib.find("id=\"pick-account\"").expect(lib), "{lib}");
+}
