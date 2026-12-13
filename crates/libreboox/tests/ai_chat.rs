@@ -13,7 +13,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libreboox::ai::client::Timings;
 use libreboox::ai::prompt::{self, Vars};
-use libreboox::settings::{Prompt, TabletModel};
+use libreboox::settings::{ModelRef, Prompt, TabletModel};
 use serde_json::{Value, json};
 use support::fake_ai::{FakeAi, Script};
 use support::harness::{AiHarness, DEVICE, HOST};
@@ -145,7 +145,7 @@ async fn chat_uses_owner_prompt_and_tablet_model() {
             i.ai.tablet_models.push(TabletModel {
                 id: "0a1b2c3d".into(),
                 name: "Big".into(),
-                upstream: "big-model".into(),
+                upstream: ModelRef::new("default", "big-model"),
                 default: true,
             });
         })

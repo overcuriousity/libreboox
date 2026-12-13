@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO reader_note_map (book_id, map_json, updated_at) VALUES (?, ?, ?)\n             ON CONFLICT(book_id) DO UPDATE SET map_json = excluded.map_json, updated_at = excluded.updated_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "6f86f91fc12e4a81931756ff713beddf65995f1047a23c315aa06fa089ef9d1f"
+}

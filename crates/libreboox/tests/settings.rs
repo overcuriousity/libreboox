@@ -171,7 +171,11 @@ async fn invalid_values_are_refused_and_change_nothing() {
         assert!(st.settings.update(&st.store, f).await.is_err(), "case {n} was accepted");
     }
     assert_eq!(*st.settings.current(), libreboox::settings::Integrations::default());
-    let rows = sqlx::query_scalar!("SELECT COUNT(*) FROM setting").fetch_one(st.store.pool()).await.unwrap();
+    // Only the load's record that the 2026.12.6 AI key was looked for.
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setting WHERE key <> 'ai_legacy_key_checked'")
+        .fetch_one(st.store.pool())
+        .await
+        .unwrap();
     assert_eq!(rows, 0);
     // A valid Nextcloud source with its account is accepted.
     st.settings
@@ -318,7 +322,13 @@ fn account(id: &str) -> libreboox::settings::NextcloudAccount {
 }
 
 fn dir(id: &str, account: &str, path: &str) -> libreboox::settings::LibraryDir {
-    libreboox::settings::LibraryDir { id: id.into(), account: account.into(), path: path.into(), subfolders: false }
+    libreboox::settings::LibraryDir {
+        id: id.into(),
+        account: account.into(),
+        path: path.into(),
+        subfolders: false,
+        mode: libreboox::settings::LibraryMode::ReadOnly,
+    }
 }
 
 #[tokio::test]
@@ -404,4 +414,50 @@ fn library_paths_are_normalised() {
     assert_eq!(normalize_dir_path("a//b///c/"), "a/b/c");
     assert_eq!(normalize_dir_path("/"), "");
     assert_eq!(normalize_dir_path(""), "");
+}
+
+#[test]
+fn library_mode_default_and_old_json() {
+    use libreboox::settings::{LibraryDir, LibraryMode, LibrarySettings};
+    // 2026.12.6 stored folders without `mode`: read only.
+    let old: LibrarySettings =
+        serde_json::from_str(r#"{"dirs":[{"id":"a","account":"x","path":"b","subfolders":true}],"poll_minutes":30}"#)
+            .unwrap();
+    assert_eq!(old.dirs[0].mode, LibraryMode::ReadOnly);
+    assert_eq!(LibraryMode::default(), LibraryMode::ReadOnly);
+    let wb = LibraryDir { mode: LibraryMode::WriteBack, ..old.dirs[0].clone() };
+    let json = serde_json::to_value(&wb).unwrap();
+    assert_eq!(json["mode"], "write_back");
+    assert_eq!(serde_json::to_value(LibraryMode::ReadOnly).unwrap(), "read_only");
+    assert_eq!(serde_json::from_value::<LibraryDir>(json).unwrap(), wb);
+}
+
+#[test]
+fn dir_of_deepest_wins() {
+    use libreboox::settings::{LibraryMode, LibrarySettings, dir_of};
+    let d = |id: &str, account: &str, path: &str, subfolders: bool, mode: LibraryMode| {
+        libreboox::settings::LibraryDir { subfolders, mode, ..dir(id, account, path) }
+    };
+    let lib = LibrarySettings {
+        dirs: vec![
+            d("root", "a", "", true, LibraryMode::ReadOnly),
+            d("books", "a", "Books", true, LibraryMode::WriteBack),
+            d("deep", "a", "Books/Shared/Club", false, LibraryMode::ReadOnly),
+            d("flat", "b", "Flat", false, LibraryMode::WriteBack),
+        ],
+        poll_minutes: 30,
+    };
+    let id = |account: &str, path: &str| dir_of(&lib, account, path).map(|d| d.id.as_str());
+    assert_eq!(id("a", "x.pdf"), Some("root"));
+    assert_eq!(id("a", "Other/x.pdf"), Some("root"), "the root folder includes subfolders");
+    assert_eq!(id("a", "Books/x.pdf"), Some("books"));
+    assert_eq!(id("a", "/Books//Shared/x.pdf"), Some("books"), "paths are normalised");
+    assert_eq!(id("a", "Books/Shared/Club/x.pdf"), Some("deep"), "the deepest wins");
+    assert_eq!(dir_of(&lib, "a", "Books/Shared/Club/x.pdf").unwrap().mode, LibraryMode::ReadOnly);
+    assert_eq!(id("a", "Books/Shared/Club/Old/x.pdf"), Some("books"), "deep has no subfolders");
+    assert_eq!(id("a", "Bookshelf/x.pdf"), Some("root"), "a prefix is not a parent");
+    assert_eq!(id("b", "Flat/x.pdf"), Some("flat"));
+    assert_eq!(id("b", "Flat/Sub/x.pdf"), None, "not a direct child");
+    assert_eq!(id("b", "x.pdf"), None);
+    assert_eq!(id("c", "x.pdf"), None, "another account");
 }

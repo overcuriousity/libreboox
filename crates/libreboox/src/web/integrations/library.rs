@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::{Ctx, Draft, Error, addr, answer, done, new_id, not_found, select, utc};
 use crate::app::AppState;
 use crate::library::mirror::is_note;
-use crate::settings::{LibraryDir, normalize_dir_path};
+use crate::settings::{LibraryDir, LibraryMode, normalize_dir_path};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -190,7 +190,13 @@ struct AddForm {
 async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
     let path = normalize_dir_path(&f.path);
     let subfolders = f.subfolders.is_some();
-    let dir = LibraryDir { id: String::new(), account: f.account.clone(), path: path.clone(), subfolders };
+    let dir = LibraryDir {
+        id: String::new(),
+        account: f.account.clone(),
+        path: path.clone(),
+        subfolders,
+        mode: LibraryMode::default(),
+    };
     let draft = LibraryDraft { account: f.account, path, subfolders, minutes: None };
     let result = st
         .settings

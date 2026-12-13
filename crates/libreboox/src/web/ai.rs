@@ -1,7 +1,8 @@
 //! Integrations → AI: the owner's OpenAI-compatible endpoint, its API key, the model per feature,
 //! the models the tablet's picker shows, and prompts.
 //!
-//! The API key is written to the secret table ([`AI_KEY`]) and never rendered, logged or echoed
+//! This page edits the first of the endpoints only (one created here gets [`DEFAULT_ENDPOINT`]).
+//! The API key is written to the secret table ([`ai_key_id`]) and never rendered, logged or echoed
 //! back. "Test connection" is the only call this page makes, and only with an endpoint saved.
 //!
 //! Capture (`ai::capture`) is turned on and off here; while it is on, every owner page shows
@@ -29,7 +30,9 @@ use crate::ai::Removed;
 use crate::ai::capture::{self, State as CaptureState};
 use crate::app::AppState;
 use crate::error::Error;
-use crate::settings::{AI_KEY, FeatureModels, Field, Prompt, TabletModel};
+use crate::settings::{
+    AiEndpoint, AiSettings, DEFAULT_ENDPOINT, FeatureModels, Field, ModelRef, Prompt, TabletModel, ai_key_id,
+};
 
 const PAGE: &str = "/integrations/ai";
 /// Longest API key accepted.
@@ -55,9 +58,17 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/ai/capture/restore/{token}", post(capture_restore))
 }
 
+/// The endpoint this page edits: the first one; the id a new one gets when there is none.
+fn page_endpoint(ai: &AiSettings) -> (String, Option<&AiEndpoint>) {
+    match ai.endpoints.first() {
+        Some(e) => (e.id.clone(), Some(e)),
+        None => (DEFAULT_ENDPOINT.to_owned(), None),
+    }
+}
+
 /// The endpoint's state in one word, for the Integrations page.
 pub(super) fn state_word(st: &AppState) -> &'static str {
-    if st.settings.current().ai.endpoint.is_none() {
+    if st.settings.current().ai.endpoints.is_empty() {
         return "Off";
     }
     match st.ai.health() {
@@ -150,9 +161,10 @@ impl View {
 async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     let integ = st.settings.current();
     let ai = &integ.ai;
+    let (id, endpoint) = page_endpoint(ai);
     let form = d
         .endpoint
-        .unwrap_or_else(|| EndpointForm::new(ai.endpoint.as_ref().map(Url::to_string).unwrap_or_default(), &ai.models));
+        .unwrap_or_else(|| EndpointForm::new(endpoint.map(|e| e.url.to_string()).unwrap_or_default(), &ai.models));
     let m = &form;
     let field = |name, label, value: &String, empty| ModelField { name, label, value: value.clone(), empty };
     let main = vec![field("chat", "Chat", &m.chat, "Off"), field("vision", "Images", &m.vision, "Off")];
@@ -169,14 +181,14 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
         main,
         more,
         more_open,
-        key_stored: st.store.secret(AI_KEY).await?.is_some(),
+        key_stored: st.store.secret(&ai_key_id(&id)).await?.is_some(),
         models: ai
             .tablet_models
             .iter()
             .map(|t| ModelRow {
                 id: t.id.clone(),
                 name: t.name.clone(),
-                upstream: t.upstream.clone(),
+                upstream: t.upstream.model.clone(),
                 default: t.default,
             })
             .collect(),
@@ -193,7 +205,7 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
 /// `#ai-state`, which "Test connection" replaces alone so typed input stays.
 fn state(st: &AppState, notice: Option<Notice>) -> Html {
     let ai = &st.settings.current().ai;
-    let (status, detail) = match (&ai.endpoint, st.ai.health()) {
+    let (status, detail) = match (ai.endpoints.first(), st.ai.health()) {
         (None, _) => (badge("none", Icon::Info, "Off"), None),
         (Some(_), None) => (badge("none", Icon::Info, "Not tested"), None),
         (Some(_), Some(Health::Working { at })) => (badge("success", Icon::Success, "Working"), Some(utc(at))),
@@ -248,20 +260,24 @@ struct EndpointForm {
 
 impl EndpointForm {
     fn new(endpoint: String, m: &FeatureModels) -> Self {
+        let n = |r: &Option<ModelRef>| r.as_ref().map(|r| r.model.clone()).unwrap_or_default();
         Self {
             endpoint,
-            chat: m.chat.clone(),
-            vision: m.vision.clone(),
-            translation: m.translation.clone(),
-            summary: m.summary.clone(),
-            minutes: m.minutes.clone(),
-            transcription: m.transcription.clone(),
+            chat: n(&m.chat),
+            vision: n(&m.vision),
+            translation: n(&m.translation),
+            summary: n(&m.summary),
+            minutes: n(&m.minutes),
+            transcription: n(&m.transcription),
         }
     }
 
-    /// The six model names, trimmed.
-    fn models(&self) -> FeatureModels {
-        let t = |s: &String| s.trim().to_owned();
+    /// The six models on endpoint `id`, trimmed; an empty name is not set.
+    fn models(&self, id: &str) -> FeatureModels {
+        let t = |s: &String| match s.trim() {
+            "" => None,
+            m => Some(ModelRef::new(id, m)),
+        };
         FeatureModels {
             chat: t(&self.chat),
             vision: t(&self.vision),
@@ -294,13 +310,21 @@ async fn save(State(st): State<AppState>, _ctx: Ctx, Form(mut f): Form<EndpointF
             }
         },
     };
-    let models = f.models();
-    let before = st.settings.current().ai.endpoint.clone();
-    let changed = before != endpoint;
+    let current = st.settings.current();
+    let (id, before) = page_endpoint(&current.ai);
+    let models = f.models(&id);
+    let changed = before.map(|e| &e.url) != endpoint.as_ref();
     let result = st
         .settings
         .update(&st.store, |i| {
-            i.ai.endpoint = endpoint;
+            match (endpoint, i.ai.endpoints.first_mut()) {
+                (Some(url), Some(e)) => e.url = url,
+                (Some(url), None) => i.ai.endpoints.push(AiEndpoint { id, name: String::new(), url }),
+                (None, Some(_)) => {
+                    i.ai.endpoints.remove(0);
+                }
+                (None, None) => {}
+            }
             i.ai.models = models;
         })
         .await;
@@ -328,11 +352,12 @@ async fn save_key(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<KeyForm>)
         let d = Draft::error("key", "Use a key of at most 4096 characters, without line breaks.");
         return answer(&st, d, vec![]).await;
     }
+    let id = ai_key_id(&page_endpoint(&st.settings.current().ai).0);
     let text = if key.is_empty() {
-        st.store.delete_secret(AI_KEY).await?;
+        st.store.delete_secret(&id).await?;
         "Key removed."
     } else {
-        st.store.set_secret(AI_KEY, key).await?;
+        st.store.set_secret(&id, key).await?;
         "Key saved."
     };
     st.ai.forget_health();
@@ -343,10 +368,10 @@ async fn save_key(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<KeyForm>)
 /// only the state, so whatever the owner typed in the forms stays.
 async fn test(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
     let integ = st.settings.current();
-    let Some(endpoint) = integ.ai.endpoint.clone() else {
+    let Some(endpoint) = integ.ai.endpoints.first() else {
         return Ok(state(&st, Some(Notice::info("Not set up. Save an endpoint first."))).into_response());
     };
-    let up = crate::ai::client::Upstream::new(endpoint, st.store.secret(AI_KEY).await?);
+    let up = crate::ai::client::Upstream::new(endpoint.url.clone(), st.store.secret(&ai_key_id(&endpoint.id)).await?);
     let listed = st.ai.client.models(&up).await;
     let now = (st.store.clock)();
     let notice = match listed {
@@ -354,13 +379,15 @@ async fn test(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> 
             st.ai.record_health(now, Ok(()));
             match ids {
                 Some(ids) => {
-                    let m = &integ.ai.models;
-                    let mut missing: Vec<&str> =
-                        [&m.chat, &m.vision, &m.translation, &m.summary, &m.minutes, &m.transcription]
-                            .into_iter()
-                            .filter(|n| !n.is_empty() && !ids.contains(n))
-                            .map(String::as_str)
-                            .collect();
+                    let mut missing: Vec<&str> = integ
+                        .ai
+                        .models
+                        .labelled()
+                        .into_iter()
+                        .filter_map(|(_, r)| r.filter(|r| r.endpoint == endpoint.id))
+                        .filter(|r| !ids.contains(&r.model))
+                        .map(|r| r.model.as_str())
+                        .collect();
                     missing.dedup();
                     (!missing.is_empty())
                         .then(|| Notice::warning(format!("Not offered by the endpoint: {}.", missing.join(", "))))
@@ -390,7 +417,12 @@ async fn add_model(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<ModelFor
         let d = Draft { model: Some(f), ..Draft::error("model", "Enter a name and the endpoint's model.") };
         return answer(&st, d, vec![]).await;
     }
+    let Some(endpoint) = st.settings.current().ai.endpoints.first().map(|e| e.id.clone()) else {
+        let d = Draft { model: Some(f), ..Draft::error("model", "Save an endpoint first.") };
+        return answer(&st, d, vec![]).await;
+    };
     let added = name.clone();
+    let upstream = ModelRef::new(endpoint, upstream);
     let result = st
         .settings
         .update(&st.store, |i| {

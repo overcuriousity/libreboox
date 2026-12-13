@@ -174,8 +174,12 @@ mod tests {
     async fn set_up_summary(st: &AppState) {
         st.settings
             .update(&st.store, |i| {
-                i.ai.endpoint = Some("https://ai.example/v1".parse().unwrap());
-                i.ai.models.chat = "c".into();
+                i.ai.endpoints = vec![crate::settings::AiEndpoint {
+                    id: "default".into(),
+                    name: String::new(),
+                    url: "https://ai.example/v1".parse().unwrap(),
+                }];
+                i.ai.models.chat = Some(crate::settings::ModelRef::new("default", "c"));
             })
             .await
             .unwrap();
@@ -231,7 +235,13 @@ mod tests {
         publish(&st).await.unwrap();
         let on = fake.doc(&doc_id(st.store.uid())).unwrap();
         assert_eq!(on["active"], 1);
-        st.settings.update(&st.store, |i| i.ai.endpoint = None).await.unwrap();
+        st.settings
+            .update(&st.store, |i| {
+                i.ai.models.chat = None;
+                i.ai.endpoints.clear();
+            })
+            .await
+            .unwrap();
         publish(&st).await.unwrap();
         let off = fake.doc(&doc_id(st.store.uid())).unwrap();
         assert_eq!((off["configStatus"].clone(), off["content"].clone()), (json!(0), json!("{}")));

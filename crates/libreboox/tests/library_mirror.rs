@@ -19,7 +19,7 @@ use libreboox::app::AppState;
 use libreboox::library::book::{commit_doc, fingerprint, message_doc, metadata_doc, native_key};
 use libreboox::library::mirror::LIMIT_NOTE;
 use libreboox::library::{PassReport, pass};
-use libreboox::settings::{LibraryDir, NextcloudAccount};
+use libreboox::settings::{LibraryDir, LibraryMode, NextcloudAccount};
 use libreboox::store::library::BookRow;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::{Value, json};
@@ -158,7 +158,7 @@ struct T {
 }
 
 fn dir(id: &str, path: &str, subfolders: bool) -> LibraryDir {
-    LibraryDir { id: id.into(), account: "nc1".into(), path: path.into(), subfolders }
+    LibraryDir { id: id.into(), account: "nc1".into(), path: path.into(), subfolders, mode: LibraryMode::ReadOnly }
 }
 
 async fn setup(files: &[(&str, Vec<u8>)], dirs: Vec<LibraryDir>) -> T {

@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::AppState;
 use crate::error::Error;
-use crate::settings::{AI_KEY, Feature, Prompt, TabletModel};
+use crate::settings::{Feature, ModelRef, Prompt, TabletModel, ai_key_id};
 use crate::web::Health;
 use client::{AiClient, Timings, Upstream};
 
@@ -177,12 +177,20 @@ impl Drop for CancelGuard {
 /// from the secret table on every call, so an edit applies to the next call.
 pub async fn upstream(st: &AppState, f: Feature) -> Result<Option<(Upstream, String)>, Error> {
     let integ = st.settings.current();
-    let (Some(endpoint), Some(model)) = (integ.ai.endpoint.clone(), integ.ai.model_for(f)) else {
+    match integ.ai.model_for(f) {
+        Some(r) => resolve(st, r).await,
+        None => Ok(None),
+    }
+}
+
+/// The endpoint `r` names, with its key, and the model; `None` when no such endpoint exists.
+pub async fn resolve(st: &AppState, r: &ModelRef) -> Result<Option<(Upstream, String)>, Error> {
+    let integ = st.settings.current();
+    let Some(endpoint) = integ.ai.endpoint(&r.endpoint) else {
         return Ok(None);
     };
-    let model = model.to_owned();
-    let key = st.store.secret(AI_KEY).await?;
-    Ok(Some((Upstream::new(endpoint, key), model)))
+    let key = st.store.secret(&ai_key_id(&endpoint.id)).await?;
+    Ok(Some((Upstream::new(endpoint.url.clone(), key), r.model.clone())))
 }
 
 #[cfg(test)]

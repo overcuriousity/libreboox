@@ -1,5 +1,7 @@
 //! The library mirror's journal: books published from WebDAV directories, what each remote file
-//! was when last seen, and each directory's last check. Times are Unix milliseconds.
+//! was when last seen, and each directory's last check; for write-back, each book's ink signatures,
+//! each copy written back, the tablet's page-name maps and the Gateway feeds' checkpoints. Times are
+//! Unix milliseconds.
 
 use oc_kit::OcError;
 
@@ -43,6 +45,36 @@ pub struct DirStatus {
     pub dir_id: String,
     pub checked_at: Option<i64>,
     pub error: Option<String>,
+}
+
+/// A book's ink signatures (write-back).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InkState {
+    /// Last written; `None`: never.
+    pub sig: Option<String>,
+    /// Last observed.
+    pub seen_sig: Option<String>,
+    /// When `seen_sig` was first observed.
+    pub seen_at: Option<i64>,
+}
+
+/// A copy written back. `state`: written, conflict or error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteRow {
+    pub account: String,
+    pub path: String,
+    pub book_id: String,
+    pub state: String,
+    pub error: Option<String>,
+    pub written_sig: Option<String>,
+    pub written_at: Option<i64>,
+}
+
+/// A book's page-name map as the tablet last stored it (`updated_at` is the tablet's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteMap {
+    pub map_json: String,
+    pub updated_at: i64,
 }
 
 impl Store {
@@ -234,5 +266,125 @@ impl Store {
         .fetch_all(self.pool())
         .await
         .map_err(|e| OcError::from(e).into())
+    }
+
+    /// The remote files holding this book's bytes (any folder; the caller filters by mode).
+    pub async fn writable_copies(&self, book_id: &str) -> Result<Vec<FileRow>, Error> {
+        sqlx::query_as!(
+            FileRow,
+            r#"SELECT f.account AS "account!", f.path AS "path!", f.size, f.etag, f.modified, f.sha256, f.note,
+                      f.seen_at
+               FROM library_file f JOIN library_book b ON b.sha256 = f.sha256
+               WHERE b.book_id = ? ORDER BY f.account, f.path"#,
+            book_id
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// `None` when there is no such book.
+    pub async fn ink_state(&self, book_id: &str) -> Result<Option<InkState>, Error> {
+        sqlx::query_as!(
+            InkState,
+            "SELECT ink_sig AS sig, ink_seen_sig AS seen_sig, ink_seen_at AS seen_at FROM library_book WHERE book_id = ?",
+            book_id
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Records `sig` as observed first at `at`.
+    pub async fn set_ink_seen(&self, book_id: &str, sig: &str, at: i64) -> Result<(), Error> {
+        sqlx::query!("UPDATE library_book SET ink_seen_sig = ?, ink_seen_at = ? WHERE book_id = ?", sig, at, book_id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Records `sig` as written.
+    pub async fn set_ink_written(&self, book_id: &str, sig: &str) -> Result<(), Error> {
+        sqlx::query!("UPDATE library_book SET ink_sig = ? WHERE book_id = ?", sig, book_id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn library_write(&self, account: &str, path: &str) -> Result<Option<WriteRow>, Error> {
+        sqlx::query_as!(
+            WriteRow,
+            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at
+               FROM library_write WHERE account = ? AND path = ?"#,
+            account,
+            path
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn upsert_library_write(&self, w: &WriteRow) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(account, path) DO UPDATE SET book_id = excluded.book_id, state = excluded.state,
+               error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at",
+            w.account,
+            w.path,
+            w.book_id,
+            w.state,
+            w.error,
+            w.written_sig,
+            w.written_at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn note_map(&self, book_id: &str) -> Result<Option<NoteMap>, Error> {
+        sqlx::query_as!(NoteMap, "SELECT map_json, updated_at FROM reader_note_map WHERE book_id = ?", book_id)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn upsert_note_map(&self, book_id: &str, map_json: &str, updated_at: i64) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO reader_note_map (book_id, map_json, updated_at) VALUES (?, ?, ?)
+             ON CONFLICT(book_id) DO UPDATE SET map_json = excluded.map_json, updated_at = excluded.updated_at",
+            book_id,
+            map_json,
+            updated_at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// The `since` value a Gateway changes feed was last read up to.
+    pub async fn checkpoint(&self, feed: &str) -> Result<Option<String>, Error> {
+        sqlx::query_scalar!("SELECT since FROM gateway_checkpoint WHERE feed = ?", feed)
+            .fetch_optional(self.pool())
+            .await
+            .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn set_checkpoint(&self, feed: &str, since: &str) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO gateway_checkpoint (feed, since) VALUES (?, ?)
+             ON CONFLICT(feed) DO UPDATE SET since = excluded.since",
+            feed,
+            since
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
     }
 }
