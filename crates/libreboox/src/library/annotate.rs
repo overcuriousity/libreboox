@@ -386,44 +386,62 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
 /// such objects may be unknown to it (an original hybrid file, libreboox's own update of one, or an
 /// update by someone else that did not repeat `/XRefStm`).
 ///
-/// This walks the `/Prev` chain in the raw bytes, reading each section's trailer (or cross-reference
-/// stream dictionary) itself, and collects every `/XRefStm`, newest first. Each of those streams is
-/// read and decoded here, and its entries are merged into lopdf's cross-reference table for every
-/// object number lopdf does not know yet (newest stream first); those objects, compressed ones
-/// included, are then loaded with lopdf's own `Reader`. Returns the newest `/XRefStm`, which the
-/// update's trailer repeats. A stream that cannot be read refuses the file.
+/// This walks the `/Prev` chain in the raw bytes and reads every section itself: its table (in-use
+/// entries) or cross-reference stream, and its `/XRefStm` stream (decoded here). The merged
+/// cross-reference follows the sections' precedence: within a section its table wins over its
+/// hidden stream, and a newer section wins over every older one. Wherever lopdf's table misses or
+/// disagrees with it, lopdf's table takes the merged entry and the object is read again with
+/// lopdf's own `Reader`, compressed objects included. Returns the newest `/XRefStm`, which the
+/// update's trailer repeats. A file without any `/XRefStm` is left as lopdf read it; a section or
+/// stream that cannot be read refuses the file.
 fn load_hidden(bytes: &[u8], mut doc: Document) -> Result<(Document, Option<i64>), AnnotateError> {
+    use lopdf::xref::XrefEntry;
     const REFUSED: AnnotateError = AnnotateError("unsupported cross-reference form");
     // lopdf counts offsets from the `%PDF-` header.
     let buf = &bytes[bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0)..];
-    let mut streams = Vec::new();
+    // Every section, newest first: its offset, whether it is a table, and its `/XRefStm`.
+    let mut sections = Vec::new();
     let mut seen = HashSet::new();
     let mut at = Some(i64::try_from(doc.xref_start).map_err(|_| REFUSED)?);
     while let Some(offset) = at.filter(|o| seen.insert(*o)) {
         if seen.len() > 10_000 {
             return Err(REFUSED);
         }
-        let dict = usize::try_from(offset).ok().and_then(|o| section_dict(buf, o)).ok_or(REFUSED)?;
-        if let Some(x) = dict_int(dict, b"/XRefStm") {
-            streams.push(x);
-        }
+        let offset = usize::try_from(offset).map_err(|_| REFUSED)?;
+        let (table, dict) = section_dict(buf, offset).ok_or(REFUSED)?;
+        sections.push((offset, table, dict_int(dict, b"/XRefStm")));
         at = dict_int(dict, b"/Prev");
     }
-    let Some(&newest) = streams.first() else {
+    let Some(newest) = sections.iter().find_map(|s| s.2) else {
         return Ok((doc, None));
     };
-    let mut added = Vec::new();
-    for x in streams {
-        for (id, entry) in xref_stream_entries(buf, x).ok_or(REFUSED)? {
-            if doc.reference_table.get(id).is_none() {
-                if let lopdf::xref::XrefEntry::Normal { generation, .. } = entry {
-                    added.push((id, generation));
-                } else {
-                    added.push((id, 0));
-                }
-                doc.reference_table.insert(id, entry);
+    // The merged cross-reference: within a section its table wins over its hidden stream, and a
+    // newer section wins over every older one.
+    let mut merged: BTreeMap<u32, XrefEntry> = BTreeMap::new();
+    for (offset, table, stream) in sections {
+        let mut own: BTreeMap<u32, XrefEntry> = BTreeMap::new();
+        let listed = if table { table_entries(buf, offset) } else { xref_stream_entries(buf, offset) };
+        own.extend(listed.ok_or(REFUSED)?);
+        if let Some(x) = stream {
+            let x = usize::try_from(x).map_err(|_| REFUSED)?;
+            for (id, e) in xref_stream_entries(buf, x).ok_or(REFUSED)? {
+                own.entry(id).or_insert(e);
             }
         }
+        for (id, e) in own {
+            merged.entry(id).or_insert(e);
+        }
+    }
+    // Where lopdf's table misses or disagrees, it takes the merged entry and the object is read
+    // again from there.
+    let mut changed = Vec::new();
+    for (id, e) in merged {
+        if doc.reference_table.get(id).is_some_and(|old| same(old, &e)) {
+            continue;
+        }
+        let generation = if let XrefEntry::Normal { generation, .. } = e { generation } else { 0 };
+        doc.reference_table.insert(id, e);
+        changed.push((id, generation));
     }
     let mut reader = lopdf::Reader {
         buffer: buf,
@@ -433,9 +451,11 @@ fn load_hidden(bytes: &[u8], mut doc: Document) -> Result<(Document, Option<i64>
         password: None,
         strict: false,
     };
-    for id in added {
-        if reader.document.objects.contains_key(&id) {
-            continue;
+    for id in changed {
+        let stale: Vec<ObjectId> =
+            reader.document.objects.range((id.0, 0)..=(id.0, u16::MAX)).map(|(k, _)| *k).collect();
+        for k in stale {
+            reader.document.objects.remove(&k);
         }
         let obj = reader.get_object(id, &mut HashSet::new()).map_err(|_| REFUSED)?;
         reader.document.objects.insert(id, obj);
@@ -445,12 +465,47 @@ fn load_hidden(bytes: &[u8], mut doc: Document) -> Result<(Document, Option<i64>
     Ok((doc, Some(newest)))
 }
 
-/// The dictionary of the cross-reference section at `at`: the trailer after a table (`xref`), or
-/// the dictionary of a cross-reference stream object.
-fn section_dict(buf: &[u8], at: usize) -> Option<&[u8]> {
+fn same(a: &lopdf::xref::XrefEntry, b: &lopdf::xref::XrefEntry) -> bool {
+    use lopdf::xref::XrefEntry::{Compressed, Normal};
+    match (a, b) {
+        (Normal { offset: o1, generation: g1 }, Normal { offset: o2, generation: g2 }) => o1 == o2 && g1 == g2,
+        (Compressed { container: c1, index: i1 }, Compressed { container: c2, index: i2 }) => c1 == c2 && i1 == i2,
+        _ => false,
+    }
+}
+
+/// The in-use (`n`) entries of the cross-reference table at `at`; free entries define nothing.
+fn table_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::XrefEntry)>> {
     let rest = buf.get(at..)?;
     let rest = &rest[rest.iter().position(|c| !c.is_ascii_whitespace())?..];
-    let from = if rest.starts_with(b"xref") {
+    let body = rest.strip_prefix(b"xref")?;
+    let end = body.windows(7).position(|w| w == b"trailer")?;
+    let text = std::str::from_utf8(&body[..end]).ok()?;
+    let mut t = text.split_ascii_whitespace();
+    let mut out = Vec::new();
+    while let Some(start) = t.next() {
+        let (start, count): (u32, u32) = (start.parse().ok()?, t.next()?.parse().ok()?);
+        for k in 0..count {
+            let (offset, generation, kind) = (t.next()?, t.next()?, t.next()?);
+            if kind == "n" {
+                let entry = lopdf::xref::XrefEntry::Normal {
+                    offset: offset.parse().ok()?,
+                    generation: generation.parse().ok()?,
+                };
+                out.push((start.checked_add(k)?, entry));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The dictionary of the cross-reference section at `at`: the trailer after a table (`xref`), or
+/// the dictionary of a cross-reference stream object.
+fn section_dict(buf: &[u8], at: usize) -> Option<(bool, &[u8])> {
+    let rest = buf.get(at..)?;
+    let rest = &rest[rest.iter().position(|c| !c.is_ascii_whitespace())?..];
+    let table = rest.starts_with(b"xref");
+    let from = if table {
         rest.windows(7).position(|w| w == b"trailer")?
     } else {
         rest.windows(3).position(|w| w == b"obj")?
@@ -468,7 +523,7 @@ fn section_dict(buf: &[u8], at: usize) -> Option<&[u8]> {
                 depth -= 1;
                 i += 2;
                 if depth == 0 {
-                    return Some(&rest[open..i]);
+                    return Some((table, &rest[open..i]));
                 }
             }
             _ if rest[i] == b'(' => {
@@ -517,11 +572,12 @@ fn dict_int(dict: &[u8], key: &[u8]) -> Option<i64> {
 }
 
 /// The entries of the cross-reference stream object at `at`.
-fn xref_stream_entries(buf: &[u8], at: i64) -> Option<Vec<(u32, lopdf::xref::XrefEntry)>> {
+fn xref_stream_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::XrefEntry)>> {
     use lopdf::xref::XrefEntry;
-    let at = usize::try_from(at).ok()?;
     // "<n> <g> obj": the object's number and generation.
-    let head = std::str::from_utf8(buf.get(at..)?.get(..buf.len().saturating_sub(at).min(64))?).ok()?;
+    let near = buf.get(at..)?;
+    let near = &near[..near.len().min(64)];
+    let head = std::str::from_utf8(&near[..near.windows(3).position(|w| w == b"obj")?]).ok()?;
     let mut words = head.split_whitespace();
     let (n, g): (u32, u16) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
     let mut doc = Document::new();
@@ -1270,6 +1326,58 @@ mod tests {
             let text = format!("{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
             assert!(q.status.success(), "qpdf {f:?}: {text}");
         }
+    }
+
+    /// An object defined in an older section's table and redefined only in a newer section's
+    /// hidden stream: the newer definition counts.
+    #[test]
+    fn hybrid_newer_hidden_definition_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let mut bytes = hybrid();
+        let prev = {
+            let at = bytes.windows(9).rposition(|w| w == b"startxref").unwrap() + 10;
+            std::str::from_utf8(&bytes[at..]).unwrap().split_whitespace().next().unwrap().to_owned()
+        };
+        // The update: page 1 (object 3) again, inside object stream 9, listed only in stream 10.
+        let page = b"<</Type/Page/Parent 2 0 R/Resources<<>>/LbxNewer true>>";
+        let head = b"3 0 ";
+        let objstm = bytes.len();
+        bytes.extend_from_slice(
+            format!("9 0 obj\n<</Type/ObjStm/N 1/First {}/Length {}>>stream\n", head.len(), head.len() + page.len())
+                .as_bytes(),
+        );
+        bytes.extend_from_slice(head);
+        bytes.extend_from_slice(page);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        let xs = bytes.len();
+        let mut e = vec![2u8];
+        e.extend(9u32.to_be_bytes());
+        e.extend(0u16.to_be_bytes());
+        for off in [objstm, xs] {
+            e.push(1);
+            e.extend(u32::try_from(off).unwrap().to_be_bytes());
+            e.extend(0u16.to_be_bytes());
+        }
+        bytes.extend_from_slice(
+            format!("10 0 obj\n<</Type/XRef/Size 11/W[1 4 2]/Index[3 1 9 2]/Length {}>>stream\n", e.len()).as_bytes(),
+        );
+        bytes.extend_from_slice(&e);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 1\n0000000000 65535 f\r\n");
+        bytes.extend_from_slice(
+            format!("trailer\n<</Size 11/Root 1 0 R/Prev {prev}/XRefStm {xs}>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        std::fs::write(&input, &bytes).unwrap();
+        qpdf_clean(&input);
+        let s = [stroke("n", &page_key("pdf-3-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0);
+        qpdf_clean(&out);
+        let doc = Document::load(&out).unwrap();
+        let p = doc.get_dictionary((3, 0)).unwrap();
+        assert!(p.has(b"LbxNewer"), "the newer definition was written back: {p:?}");
+        assert_eq!(annots(&doc, (3, 0)).len(), 1);
     }
 
     /// A compressed hidden cross-reference stream is read too.
