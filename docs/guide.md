@@ -441,7 +441,7 @@ The tablet's AI features run on your own OpenAI-compatible endpoint (any server 
 EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on the tablet. A tap downloads and opens them.
 
 **Set up:** add a WebDAV account first (**Integrations**), then **Integrations**, **Library**.
-- **Folder**: pick the account and enter the folder; **Add folder**. Any number of folders.
+- **Folders**: pick the account, **Choose folders**, open folders and tick the ones you want (each with its own Include subfolders and mode: Read only, or Annotations go into the file); **Add folders**. A new WebDAV account can be added there too. Any number of folders.
 - **Include subfolders**: off by default. Off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 folders and 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
 - **Check every (minutes)**: 5 to 1440, default 30. **Check now** runs a pass at once. One pass runs at a time. Removing a folder stops a running check for it.
 
