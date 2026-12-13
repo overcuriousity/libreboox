@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.4] - 2026-12-13
+
 ### Added
 
 - Account changes the username and the password, each with the current password. A new password has at least 12 characters and is hashed like a reset one (argon2); changing it signs out every other browser (this one stays signed in) and deletes `<data_dir>/initial-owner-password`. `owner-password` prints the account's current name.
