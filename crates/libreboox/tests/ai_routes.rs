@@ -63,6 +63,7 @@ const SERVED: &[&str] = &[
     "/api/v2/service/ai/meetings/minutes",
     "/api/1/service/translateViaStream",
     "/api/1/service/translate",
+    "/api/1/service/sendMessageWithStream",
     "/api/v2/service/ai/conversation",
     "/api/v2/service/ai/conversation/c1",
     "/api/v2/service/ai/conversation/c1/record",
@@ -155,9 +156,9 @@ async fn body_over_limit_is_413() {
     let raw = serde_json::to_string(&lines).unwrap();
     assert!(!raw.contains("v-over-limit") && !raw.contains(&h.bearer), "{raw}");
     h.st.settings.update(&h.st.store, |i| i.ai.capture_until = None).await.unwrap();
-    // Exactly the limit reaches the feature (today's answer).
+    // Exactly the limit reaches the feature (1 MiB of spaces is not JSON).
     let (s, _, _) = h.call(Method::POST, uri, true, Some("application/json"), vec![b' '; MIB]).await;
-    assert_eq!(s, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(s, StatusCode::BAD_REQUEST);
     // The conversation routes take 256 KiB.
     let uri = "/api/v2/service/ai/conversation";
     let (s, _, _) = h.call(Method::POST, uri, true, Some("application/json"), vec![b' '; 256 * 1024 + 1]).await;
