@@ -463,15 +463,17 @@ async fn interrupt_ends_stream_status_5() {
     let fake = FakeAi::start();
     let h = AiHarness::new(dir.path(), Some(&fake)).await;
     fake.script(Script::Sse(vec!["a".into(), "b".into()], Duration::from_secs(5)));
-    let ai = h.st.ai.clone();
-    let stop = tokio::spawn(async move {
-        while !ai.interrupt("conv-1") {
+    // Interrupt once the upstream call has reached the fake: an interrupt in the moment between
+    // registering the stream and sending the call would end it with no call at all.
+    let stop = async {
+        while fake.calls().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-    });
+        assert!(h.st.ai.interrupt("conv-1"), "the stream is registered");
+    };
     let started = std::time::Instant::now();
-    let lines = stream(&h, &chat_body(json!({"EnableFollowUp": true}), ask("Q"))).await;
-    stop.await.unwrap();
+    let body = chat_body(json!({"EnableFollowUp": true}), ask("Q"));
+    let (lines, ()) = tokio::join!(stream(&h, &body), stop);
     assert!(started.elapsed() < Duration::from_secs(4), "{lines:?}");
     let n = lines.len();
     assert!(lines.iter().all(|l| l["result_code"] == 0), "{lines:?}");
