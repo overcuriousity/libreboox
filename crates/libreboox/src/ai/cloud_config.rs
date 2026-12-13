@@ -7,7 +7,7 @@
 //! `clusterLang` (the cluster's `lang`), `configStatus`/`active` 1 and the newest `updatedAt`
 //! (proven); the other fields and the channel follow the message documents seen so far (inferred).
 //!
-//! Published at start ([`publish_at_start`]), after the owner saves the AI endpoint
+//! Published at start ([`publish_at_start`]), after the owner saves the AI models
 //! ([`publish_soon`]) and after a device revoke rotates the key ([`rotate_key`]). With the book
 //! summary not set up the document is off: `configStatus` 0, `active` 0, `content` `"{}"`.
 //! Publishing never logs the key, the document or its URL.

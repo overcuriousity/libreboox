@@ -66,7 +66,7 @@ pub struct Timings {
     pub keepalive: Duration,
     /// One-shot calls (`chat`, `transcribe`): the whole call.
     pub total: Duration,
-    /// "Test connection" (`models`): the whole call.
+    /// Listing an endpoint's models (`models`, the AI page's Refresh): the whole call.
     pub check: Duration,
 }
 
