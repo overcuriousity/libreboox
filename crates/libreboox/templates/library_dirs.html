@@ -1,11 +1,12 @@
 {%- if dirs.is_empty() %}
-<div id="library-dirs" class="oc-empty"><p>No folders yet. Choose them below.</p></div>
+<div id="library-dirs" class="oc-empty"><p>{% if has_accounts %}No folders yet. Choose them below.{% else %}No folders yet. Add a WebDAV account below, then choose its folders.{% endif %}</p></div>
 {%- else %}
 <ul id="library-dirs" class="oc-list lb-list" role="list">
 {%- for d in dirs %}
   <li class="oc-list__item">
     <div class="oc-list__main oc-stack lb-tight">
       <span class="oc-list__title lb-break">{{ d.label }} · <span class="oc-mono">{{ d.path }}</span></span>
+      {{ d.state }}
       <div class="oc-row lb-wrap">
         <label class="oc-row"><input type="checkbox" id="lib-sub-{{ d.id }}" name="subfolders" aria-describedby="lib-sub-hint-{{ d.id }}"{% if d.subfolders %} checked{% endif %} hx-post="/integrations/library/dirs/{{ d.id }}/subfolders" hx-trigger="change" hx-target="#library-dirs" hx-swap="outerHTML"> Include subfolders</label>
         <label class="oc-sr-only" for="lib-mode-{{ d.id }}">Mode</label><select class="oc-input" id="lib-mode-{{ d.id }}" name="mode" data-oc-menu hx-post="/integrations/library/dirs/{{ d.id }}/mode" hx-trigger="change" hx-target="#library-dirs" hx-swap="outerHTML"><option value="read_only"{% if !d.write_back %} selected{% endif %}>Read only</option><option value="write_back"{% if d.write_back %} selected{% endif %}>Annotations go into the file</option></select>
@@ -24,9 +25,10 @@
           <p class="oc-secondary">Keep books: they stay in the tablet's Library.</p>
           <p class="oc-secondary" id="lib-remove-hint-{{ d.id }}">With its books: they disappear from the tablet's Library and their annotations are deleted. Nothing is deleted on the WebDAV server.</p>
         </div>
-        <div class="oc-dialog__actions lb-wrap"><button type="button" class="oc-btn" data-oc-dialog-close>Cancel</button><button type="submit" class="oc-btn" name="books" value="keep">Remove folder, keep books</button><button type="submit" class="oc-btn oc-btn--danger" name="books" value="remove" aria-describedby="lib-remove-hint-{{ d.id }}">Remove folder and its books</button></div>
+        <div class="oc-dialog__actions lb-wrap"><button type="button" class="oc-btn" data-oc-dialog-close>Cancel</button><button type="submit" class="oc-btn" name="books" value="keep">Remove folder, keep books</button><button type="button" class="oc-btn oc-btn--danger" data-oc-dialog-open="lib-purge-{{ d.id }}" aria-describedby="lib-remove-hint-{{ d.id }}">Remove folder and its books…</button></div>
       </form>
     </dialog>
+    {{ d.purge }}
   </li>
 {%- endfor %}
 </ul>

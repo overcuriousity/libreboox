@@ -2,9 +2,9 @@
   <div class="oc-page-head"><h1 class="oc-text-page">Status</h1></div>
   <dl class="oc-facts">
 <dt>Gateway admin</dt>
-<dd class="lb-wrap">{{ self.gateway() }}{% if !reachable %} <span class="oc-secondary">Sync Gateway does not answer. See the deployment guide, section 2.</span>{% endif %}</dd>
+<dd class="lb-lines">{{ self.gateway() }}{% if !reachable %}<span class="oc-secondary">Sync Gateway does not answer. See the deployment guide, section 2.</span>{% endif %}</dd>
 <dt>Database configured</dt>
-<dd class="lb-wrap">{{ self.database() }}{% if let Some(why) = database %} <span class="oc-secondary">{% if reachable %}{{ why }} See the deployment guide, section 2.{% else %}Needs Sync Gateway first.{% endif %}</span>{% endif %}</dd>
+<dd class="lb-lines">{{ self.database() }}{% if let Some(why) = database %}<span class="oc-secondary">{% if reachable %}{{ why }} See the deployment guide, section 2.{% else %}Needs Sync Gateway first.{% endif %}</span>{% endif %}</dd>
 <dt>Stored objects</dt>
 <dd><span class="oc-value oc-num">{{ objects }}</span></dd>
 <dt>Stored bytes</dt>

@@ -1,5 +1,6 @@
-<div id="library-picker" class="oc-stack">
+<div id="library-picker" class="oc-stack{% if browse.is_some() %} lb-panel{% endif %}">
 {%- if let Some(b) = browse %}
+  <h4 class="oc-label" id="library-choose">Choose folders</h4>
   <p class="lb-break">{{ b.label }} · <span class="oc-mono">{{ b.path }}</span></p>
   {%- if let Some(e) = b.error %}{{ e }}{% endif %}
   <form class="oc-stack" hx-post="/integrations/library/dirs/batch" hx-target="#integrations" hx-swap="outerHTML">

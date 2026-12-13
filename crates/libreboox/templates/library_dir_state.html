@@ -1,0 +1,1 @@
+<span id="lib-dir-state-{{ id }}" class="lb-break"{% if oob %} hx-swap-oob="true"{% endif %}><span class="oc-secondary">{{ checked }}</span>{% if let Some(e) = error %} <span class="oc-status oc-status--danger"><span>{{ e }}</span></span>{% endif %}{% if let Some(n) = note %} <span class="oc-secondary">{{ n }}</span>{% endif %}</span>

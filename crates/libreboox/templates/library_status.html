@@ -5,11 +5,6 @@
   {%- else if removing %}
   <p class="oc-secondary" role="status">Removing books…</p>
   {%- endif %}
-  {%- for l in lines %}
-  <p class="lb-break">{{ l.folder }} · <span class="oc-mono">{{ l.path }}</span> <span class="oc-secondary">{{ l.mode }} · {{ l.checked }}</span>
-  {%- if let Some(e) = l.error %} <span class="oc-status oc-status--danger"><span>{{ e }}</span></span>{% endif %}
-  {%- if let Some(n) = l.note %} <span class="oc-secondary">{{ n }}</span>{% endif %}</p>
-  {%- endfor %}
   <h3 class="oc-label" id="library-books">Books</h3>
   {%- if !writes.is_empty() %}
   <ul class="oc-list lb-list" role="list" aria-label="Annotated books">
@@ -19,7 +14,7 @@
   </ul>
   {%- endif %}
   {%- if books.is_empty() %}
-  <div class="oc-empty"><p>No books yet.</p></div>
+  <p class="oc-secondary">No books yet.</p>
   {%- else %}
   <div class="oc-table-wrap">
   <table class="oc-table">

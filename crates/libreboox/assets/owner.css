@@ -15,3 +15,16 @@
 .lb-break .oc-status, .lb-list .oc-status { white-space: normal; }
 
 .lb-list details > summary { cursor: pointer; padding-block: var(--space-1); }
+
+/* A facts value with a hint: the hint on its own line under the value. */
+.oc-facts > dd.lb-lines { flex-direction: column; align-items: flex-start; }
+
+/* The picker's browse: a block of its own under the folder list. */
+.lb-panel {
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-3);
+}
+
+/* While the account form is open, it is the one way to add an account. */
+#integrations:has(#library-picker details[open]) .lb-add-account { display: none; }

@@ -607,9 +607,9 @@ async fn status_shows_gateway_down() {
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/status").await;
     let gateway = section(&page, "Gateway admin");
-    assert!(gateway.contains("oc-status--danger") && gateway.contains(">No<"), "{gateway}");
+    assert!(gateway.contains("oc-status--danger") && gateway.contains(">No.<"), "{gateway}");
     let db = section(&page, "Database configured");
-    assert!(db.contains("oc-status--danger") && db.contains(">No<"), "{db}");
+    assert!(db.contains("oc-status--danger") && db.contains(">No.<"), "{db}");
     assert!(section(&page, "Stored objects").contains(">0<"), "{page}");
 }
 
@@ -631,7 +631,7 @@ async fn status_shows_gateway_up_and_blob_totals() {
 
     fake.state.lock().unwrap().sync = "function(doc){}".into();
     let db = section(&h.page("/status").await, "Database configured").to_owned();
-    assert!(db.contains(">No<"), "{db}");
+    assert!(db.contains(">No.<"), "{db}");
 }
 
 #[tokio::test]
@@ -644,7 +644,7 @@ async fn status_never_waits_more_than_3_s_for_the_gateway() {
     let started = Instant::now();
     let page = tokio::time::timeout(Duration::from_secs(6), h.page("/status")).await.expect("page hangs");
     assert!(started.elapsed() < Duration::from_millis(4_000), "{:?}", started.elapsed());
-    assert!(section(&page, "Gateway admin").contains(">No<"));
+    assert!(section(&page, "Gateway admin").contains(">No.<"));
     drop(silent);
 }
 
@@ -1234,13 +1234,15 @@ async fn web_remove_dialog_two_choices() {
         "{lib}"
     );
     assert!(lib.contains(r#"name="books" value="keep""#), "{lib}");
-    assert!(lib.contains(r#"name="books" value="remove""#), "{lib}");
+    assert!(lib.contains(r#"hx-vals="{&#34;books&#34;:&#34;remove&#34;}""#), "{lib}");
     // Anything else is refused.
     let res = h.post(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "all")])).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(h.settings.current().library.dirs.len(), 1);
     // "remove" queues one removal with the folder's account, path and subfolders.
-    let html = h.fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove")])).await;
+    let html = h
+        .fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove"), ("name", "books")]))
+        .await;
     assert!(h.settings.current().library.dirs.is_empty());
     let rows = h.store.removals().await.unwrap();
     assert_eq!(rows.len(), 1);
@@ -1442,10 +1444,11 @@ async fn writeback_states_rendered() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let acc = write_back_folders(&h).await;
-    // Each folder says its mode.
+    // Each folder card says its mode.
+    let page = h.page("/integrations").await;
+    assert!(page.contains("<option value=\"write_back\" selected>Annotations go into the file"), "{page}");
+    assert!(page.contains("<option value=\"read_only\" selected>Read only"), "{page}");
     let html = library_status(&h).await;
-    assert!(html.contains("Annotations go into the file"), "{html}");
-    assert!(html.contains("Read only"), "{html}");
     assert!(!html.contains("Written back"), "{html}");
     let rows = [
         ("w/Done.pdf", "written", None, Some(1_800_000_000_000)),
@@ -1502,7 +1505,8 @@ async fn removal_waits_visibly_when_gateway_down() {
     let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "books", false).await;
     let id = h.settings.current().library.dirs[0].id.clone();
-    h.fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove")])).await;
+    h.fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove"), ("name", "books")]))
+        .await;
     let html = library_status(&h).await;
     assert!(html.contains("Removing books…") && !html.contains("Waiting"), "{html}");
     h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_GATEWAY.to_owned()));
@@ -1817,7 +1821,11 @@ async fn one_form_adds_webdav_accounts() {
     assert_eq!(page.matches("hx-post=\"/integrations/library/picker/account\"").count(), 1, "{page}");
     assert!(!page.contains("hx-post=\"/integrations/webdav\""), "{page}");
     assert_eq!(page.matches("autocomplete=\"new-password\"").count(), 1, "{page}");
-    // The WebDAV section's button opens the picker with that form, ready to type in.
+    // Once there are accounts, the WebDAV section's button opens the picker with that form, ready
+    // to type in.
+    h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    let page = h.page("/integrations").await;
+    assert_eq!(page.matches("hx-post=\"/integrations/library/picker/account\"").count(), 1, "{page}");
     assert!(page.contains("hx-get=\"/integrations/library/picker?new=1\""), "{page}");
     let res = h
         .send(
@@ -1981,7 +1989,7 @@ async fn changing_a_listed_folder_keeps_the_picker() {
         assert!(html.contains("id=\"library-status\"") && html.contains("hx-swap-oob=\"true\""), "{html}");
     }
     let html = h.fragment(&format!("/integrations/library/dirs/{id}/mode"), &form(&[("mode", "read_only")])).await;
-    assert!(html.contains("Read only ·"), "the status follows: {html}");
+    assert!(html.contains("<option value=\"read_only\" selected>"), "the list follows: {html}");
 }
 
 /// Each block of the Library section has its heading; the picker names what Include subfolders
@@ -2019,5 +2027,149 @@ async fn status_says_what_to_do_when_sync_gateway_is_not_ready() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &fake.url, true).await;
     let db = section(&h.page("/status").await, "Database configured").to_owned();
-    assert!(db.contains(">No<") && db.contains("See the deployment guide, section 2."), "{db}");
+    assert!(db.contains(">No.<") && db.contains("See the deployment guide, section 2."), "{db}");
+}
+
+/// The owner pages' own stylesheet, as the page links it.
+async fn owner_css(h: &Harness) -> String {
+    let page = h.page("/status").await;
+    let href = page
+        .split("href=\"")
+        .skip(1)
+        .map(|rest| &rest[..rest.find('"').unwrap()])
+        .find(|href| href.contains("owner") && href.contains(".css"))
+        .expect("the owner stylesheet");
+    let href = href.to_owned();
+    text(h.get(&href).await).await
+}
+
+/// "No." is a sentence of its own; what to do follows on its own line.
+#[tokio::test]
+async fn status_no_is_followed_by_its_hint_on_its_own_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/status").await;
+    let gateway = section(&page, "Gateway admin");
+    assert!(gateway.starts_with("<dt>Gateway admin</dt>\n<dd class=\"lb-lines\">"), "{gateway}");
+    assert!(
+        gateway.contains("<span>No.</span></span><span class=\"oc-secondary\">Sync Gateway does not answer."),
+        "{gateway}"
+    );
+    let css = owner_css(&h).await;
+    assert!(css.contains(".oc-facts > dd.lb-lines"), "{css}");
+}
+
+/// With nothing set up, each block says what is true now, and there is one way to add an account.
+#[tokio::test]
+async fn empty_integrations_say_where_to_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/integrations").await;
+    let webdav =
+        &page[page.find("aria-labelledby=\"webdav\"").unwrap()..page.find("aria-labelledby=\"library\"").unwrap()];
+    assert!(webdav.contains("<p>No WebDAV account yet. Add one under Library.</p>"), "{webdav}");
+    assert!(!webdav.contains("<button"), "{webdav}");
+    let lib = library_section(&page);
+    assert!(lib.contains("No folders yet. Add a WebDAV account below, then choose its folders."), "{lib}");
+    assert!(!lib.contains("Choose them below."), "{lib}");
+    assert_eq!(page.matches(">Add account<").count(), 1, "{page}");
+    // With an account, the folders can be chosen; the WebDAV list offers Add account, which hides
+    // while the account form is open.
+    h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    let page = h.page("/integrations").await;
+    assert!(library_section(&page).contains("No folders yet. Choose them below."), "{page}");
+    assert!(page.contains("class=\"oc-form__actions lb-add-account\""), "{page}");
+    let css = owner_css(&h).await;
+    assert!(css.contains("#integrations:has(#library-picker details[open]) .lb-add-account"), "{css}");
+}
+
+/// The picker's browse is a block of its own under its heading.
+#[tokio::test]
+async fn the_browse_block_has_its_own_heading() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let html = text(browse(&h, &format!("account={acc}")).await).await;
+    assert!(html.starts_with("<div id=\"library-picker\" class=\"oc-stack lb-panel\">"), "{html}");
+    let heading = html.find(">Choose folders</h4>").expect(&html);
+    assert!(heading < html.find("Home · ").expect(&html), "{html}");
+}
+
+/// No empty box under Books.
+#[tokio::test]
+async fn no_books_is_one_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let html = library_status(&h).await;
+    assert!(html.contains("<p class=\"oc-secondary\">No books yet.</p>"), "{html}");
+}
+
+/// Each folder card says when it was checked and what went wrong; the status has no folder lines.
+#[tokio::test]
+async fn each_folder_card_shows_its_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    h.add_dir(&acc, "a", false).await;
+    h.add_dir(&acc, "b", false).await;
+    let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
+    let card = |page: &str, id: &str| {
+        let start = page.find(&format!("id=\"lib-dir-state-{id}\"")).expect(page);
+        let rest = &page[start..];
+        rest[..rest.find("</span>\n").unwrap_or(rest.len())].to_owned()
+    };
+    let page = h.page("/integrations").await;
+    assert!(card(&page, &ids[0]).contains("Not checked yet"), "{page}");
+    h.store.set_dir_status(&ids[1], 1_800_000_000_000, Some("The server did not answer.")).await.unwrap();
+    let page = h.page("/integrations").await;
+    let b = card(&page, &ids[1]);
+    assert!(
+        b.contains("Checked 2027-01-15") && b.contains("oc-status--danger") && b.contains("The server did not answer."),
+        "{b}"
+    );
+    // The status, as Check now and the poll answer it, brings each card's line out of band.
+    let html = library_status(&h).await;
+    let status = &html[..html.find("<span id=\"lib-dir-state-").expect(&html)];
+    assert!(!status.contains("Not checked yet") && !status.contains("Read only ·"), "{status}");
+    for id in &ids {
+        assert!(
+            html.contains(&format!("<span id=\"lib-dir-state-{id}\" class=\"lb-break\" hx-swap-oob=\"true\">")),
+            "{html}"
+        );
+    }
+}
+
+/// Removing a folder with its books cannot be undone: the folder's name is typed first (INT-02).
+#[tokio::test]
+async fn removing_a_folder_with_its_books_asks_for_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    h.add_dir(&acc, "Comics/Old", false).await;
+    let id = h.settings.current().library.dirs[0].id.clone();
+    let page = h.page("/integrations").await;
+    let lib = library_section(&page);
+    assert!(lib.contains(&format!("data-oc-dialog-open=\"lib-purge-{id}\"")), "{lib}");
+    let purge = &lib[lib.find(&format!("<dialog id=\"lib-purge-{id}\"")).expect(lib)..];
+    let purge = &purge[..purge.find("</dialog>").unwrap()];
+    assert!(purge.contains("data-oc-confirm-name=\"Old\"") && purge.contains("Type Old to confirm"), "{purge}");
+    assert!(purge.contains("hx-vals=\"{&#34;books&#34;:&#34;remove&#34;}\""), "{purge}");
+    assert!(purge.contains(" disabled>Remove folder and its books</button>"), "{purge}");
+    // Keeping the books needs no name.
+    let keep = &lib[lib.find(&format!("<dialog id=\"lib-remove-{id}\"")).unwrap()..];
+    assert!(!keep[..keep.find("</dialog>").unwrap()].contains("data-oc-confirm-name"), "{keep}");
+    // Without the name, or with another, nothing is removed.
+    let uri = format!("/integrations/library/dirs/{id}/remove");
+    for name in ["", "old", "Comics/Old"] {
+        let res = h.post(&uri, &form(&[("books", "remove"), ("name", name)])).await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{name}");
+        assert!(text(res).await.contains("Type Old to confirm."));
+        assert_eq!(h.settings.current().library.dirs.len(), 1);
+        assert!(h.store.removals().await.unwrap().is_empty());
+    }
+    let res = h.post(&uri, &form(&[("books", "remove"), ("name", "Old")])).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["hx-retarget"], "#integrations");
+    assert!(h.settings.current().library.dirs.is_empty());
+    assert_eq!(h.store.removals().await.unwrap().len(), 1);
 }
