@@ -5,7 +5,6 @@
 
 use askama::Template;
 use axum::extract::{Query, State};
-use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
@@ -14,10 +13,10 @@ use oc_kit::identity::users;
 use oc_kit::security::rate_limit;
 use oc_kit::ui::{Html, HxAttrs, Notice, PasskeyList, Select};
 use serde::Deserialize;
+use tower_sessions::Session;
 
 use super::{Ctx, everyday};
 use crate::app::AppState;
-use crate::config::APP;
 use crate::error::Error;
 
 /// The shortest password the owner may choose (a reset generates 20 characters).
@@ -109,7 +108,7 @@ async fn render(
     Ok(everyday(ctx, "/account", "Account", body).into_response())
 }
 
-/// Letters, digits and `.`, `_`, `-`, `@`, at most 64 characters; `None` when that holds.
+/// ASCII letters, digits and `.`, `_`, `-`, `@`, at most 64 characters; `None` when that holds.
 pub fn name_problem(name: &str) -> Option<String> {
     if name.is_empty() {
         return Some("Enter a username.".into());
@@ -117,8 +116,8 @@ pub fn name_problem(name: &str) -> Option<String> {
     if name.chars().count() > MAX_NAME {
         return Some(format!("Use at most {MAX_NAME} characters."));
     }
-    if !name.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@')) {
-        return Some("Use letters, digits, '.', '_', '-' or '@' only.".into());
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@')) {
+        return Some("Use letters a-z, digits, '.', '_', '-' or '@' only.".into());
     }
     None
 }
@@ -148,14 +147,19 @@ async fn change_name(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NameFor
         return render(&st, &ctx, None, name, errors).await;
     }
     // The top bar shows the display name; it follows the username.
-    sqlx::query("UPDATE oc_users SET username = ?, display_name = ? WHERE id = ?")
+    let updated = sqlx::query("UPDATE oc_users SET username = ?, display_name = ? WHERE id = ?")
         .bind(&name)
         .bind(&name)
         .bind(ctx.user.id)
         .execute(st.store.pool())
-        .await
-        .map_err(oc_kit::OcError::from)?;
-    Ok(Redirect::to("/account?changed=name").into_response())
+        .await;
+    match updated {
+        Ok(_) => Ok(Redirect::to("/account?changed=name").into_response()),
+        Err(sqlx::Error::Database(d)) if d.is_unique_violation() => {
+            render(&st, &ctx, None, name, vec![("username", "That username is taken.".into())]).await
+        }
+        Err(e) => Err(oc_kit::OcError::from(e).into()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -183,7 +187,7 @@ pub fn password_problem(new: &str, repeat: &str) -> Option<String> {
 async fn change_password(
     State(st): State<AppState>,
     ctx: Ctx,
-    headers: HeaderMap,
+    session: Session,
     Form(f): Form<PasswordForm>,
 ) -> Result<Response, Error> {
     let mut errors = Vec::new();
@@ -197,23 +201,14 @@ async fn change_password(
         return render(&st, &ctx, None, ctx.user.username.clone(), errors).await;
     }
     users::set_password(st.store.pool(), ctx.user.id, &f.new).await?;
-    sign_out_others(&st, &headers).await?;
+    sign_out_others(&st, &session).await?;
     super::remove_initial_password(&st.cfg.data_dir);
     Ok(Redirect::to("/account?changed=password").into_response())
 }
 
 /// Deletes every session but the one this request carries. Every session is the owner's.
-async fn sign_out_others(st: &AppState, headers: &HeaderMap) -> Result<(), Error> {
-    let name = if st.auth.dep.secure_context { format!("__Host-{APP}-session") } else { format!("{APP}-session") };
-    let this = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v.to_owned())
-        .unwrap_or_default();
+async fn sign_out_others(st: &AppState, session: &Session) -> Result<(), Error> {
+    let this = session.id().map(|id| id.to_string()).unwrap_or_default();
     sqlx::query("DELETE FROM oc_sessions WHERE id != ?")
         .bind(this)
         .execute(st.store.pool())

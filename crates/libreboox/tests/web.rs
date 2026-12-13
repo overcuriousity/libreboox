@@ -275,7 +275,13 @@ async fn account_changes_the_username_with_the_current_password() {
     // A name with a space is refused.
     let form = format!("username=a+b&current={}", urlencode(&h.password));
     let html = text(h.post("/account/name", &form).await).await;
-    assert!(html.contains("Use letters, digits"), "{html}");
+    assert!(html.contains("Use letters a-z, digits"), "{html}");
+    // Non-ASCII letters too.
+    let form = format!("username=%C3%B6wner&current={}", urlencode(&h.password));
+    let html = text(h.post("/account/name", &form).await).await;
+    assert!(html.contains("Use letters a-z, digits"), "{html}");
+    // A refused rename leaves the name as it was.
+    assert!(oc_kit::identity::users::by_username(h.store.pool(), "owner").await.unwrap().is_some());
     // The right one renames the account; sign-in then takes the new name only.
     let form = format!("username=+alice+&current={}", urlencode(&h.password));
     let res = h.post("/account/name", &form).await;
@@ -289,6 +295,36 @@ async fn account_changes_the_username_with_the_current_password() {
     // The CLI reset prints the current name.
     let (name, _) = libreboox::web::reset_owner_password(h.store.pool()).await.unwrap();
     assert_eq!(name, "alice");
+}
+
+#[tokio::test]
+async fn a_taken_username_is_an_inline_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let now = time::OffsetDateTime::now_utc();
+    oc_kit::identity::users::create(h.store.pool(), "taken", "Taken", false, None, now).await.unwrap();
+    let form = format!("username=taken&current={}", urlencode(&h.password));
+    let res = h.post("/account/name", &form).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    assert!(html.contains("That username is taken."), "{html}");
+    assert!(h.sign_in("owner", &h.password).await.is_some(), "the name is unchanged");
+}
+
+#[tokio::test]
+async fn account_changes_are_rate_limited() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    for (uri, form) in
+        [("/account/name", "username=x&current=wrong"), ("/account/password", "current=wrong&new=a&repeat=a")]
+    {
+        let mut codes = Vec::new();
+        for _ in 0..8 {
+            codes.push(h.post(uri, form).await.status());
+        }
+        assert_eq!(codes[0], StatusCode::OK, "{uri}");
+        assert!(codes.contains(&StatusCode::TOO_MANY_REQUESTS), "{uri}: {codes:?}");
+    }
 }
 
 #[tokio::test]

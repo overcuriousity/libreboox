@@ -312,7 +312,7 @@ Passing the code in the environment keeps it out of the process list. The form `
 
 **Finish.** The tablet restarts, because the BOOX apps take their new endpoints only after a restart. The companion switches USB debugging off after that restart. The page then waits up to 5 minutes for the tablet's first sign-in and shows "Tablet signed in" or what to check. If the companion cannot switch it off, it shows "USB debugging is still on: turn it off in Developer options": do that. After a failed run the page also says USB debugging is still on.
 
-**Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
+**Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update the companion**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
 **Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached or has no record, only the command-line script can undo, from the copy of the record kept on the tablet (the browser page is served by libreboox, so download `libreboox-setup.sh` once and keep it on your computer). Without a setup code, run:
 

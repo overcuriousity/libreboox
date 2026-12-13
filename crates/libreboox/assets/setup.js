@@ -47,6 +47,9 @@ function init(section) {
     show("runner-nousb");
     const cli = el("setup-cli");
     if (cli) cli.open = true;
+    // Its tips are for the browser route.
+    const help = el("setup-help");
+    if (help) help.hidden = true;
     return;
   }
   show("runner-start");

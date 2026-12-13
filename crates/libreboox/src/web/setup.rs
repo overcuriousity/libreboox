@@ -189,7 +189,7 @@ async fn enroll_code(State(st): State<AppState>, a: SetupAuth) -> Response {
             Ok(false) => {
                 return fail(
                     StatusCode::TOO_MANY_REQUESTS,
-                    "This setup code has handed out all its enrollment codes. Press Set up tablet again.",
+                    "This setup code has handed out all its enrollment codes. Create a new setup code and start again.",
                 );
             }
             Err(e) => return internal(&e),

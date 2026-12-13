@@ -14,6 +14,7 @@
     </div>
     <div id="runner-start" class="oc-stack" hidden>
       <p>Turn on USB debugging on the tablet, plug it in, press {{ go }}.</p>
+      <p class="oc-secondary">The tablet asks &quot;Allow USB debugging?&quot; once for this browser: tap Allow.</p>
       <div class="oc-row"><button type="button" id="runner-go" class="oc-btn oc-btn--primary">{{ go }}</button><span id="runner-status" class="oc-secondary" role="status">Not connected.</span></div>
     </div>
     <div id="runner-asking" class="oc-notice oc-notice--info" role="status" hidden><span class="oc-notice__text">Asking the tablet: tap Allow on &quot;Allow USB debugging?&quot; on its screen.</span></div>
@@ -40,7 +41,6 @@
     <ol>
       <li>Settings, About: tap the build number until developer options appear.</li>
       <li>Developer options: turn USB debugging on.</li>
-      <li>The tablet asks &quot;Allow USB debugging?&quot; once for this browser: tap Allow (and tick &quot;Always allow from this computer&quot;).</li>
     </ol>
   </details>
   <details>
@@ -61,7 +61,7 @@
     <p>Re-enables exactly the apps setup disabled and restores the Android settings it changed, from this tablet's setup record. The companion stays installed; its Return to stock is separate.</p>
   {%- endif %}
   </details>
-  <details>
+  <details id="setup-help">
     <summary>If the tablet does not connect</summary>
     <ul>
       <li>The tablet is not in the browser's list: USB debugging is off (Developer options), or the cable only charges.</li>
@@ -73,7 +73,7 @@
   <details id="setup-cli">
     <summary>Command line (Firefox)</summary>
     <div class="oc-stack">
-      <p>For a browser without USB access. Needs Google's Android platform tools (<span class="oc-mono">adb</span>).</p>
+      <p>For a browser without USB access. Needs Google's Android platform tools (<span class="oc-mono">adb</span>). The tablet asks &quot;Allow USB debugging?&quot; once for this computer: tap Allow.</p>
       <form class="oc-row" hx-post="/setup/session" hx-target="#setup-session" hx-swap="innerHTML">
         <input type="hidden" name="mode" value="{{ mode }}">
         <button type="submit" class="oc-btn">Create setup code</button>

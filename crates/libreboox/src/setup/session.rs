@@ -1,4 +1,4 @@
-//! Setup sessions: one press of **Set up tablet**. The setup code is random (256 bits), shown once,
+//! Setup sessions: one press of **Create setup code** (Set up tablet, Command line). The setup code is random (256 bits), shown once,
 //! stored only as SHA-256, valid [`TTL`] seconds and bound to the owner who made it. It never appears
 //! in a URL or a log.
 

@@ -1,4 +1,4 @@
-/* Set up tablet: the mode tabs. The current tab is told by weight and an underline, not by colour alone. */
+/* Set up tablet: the mode tabs. The current tab is told by the kit's active fill and an underline, not by colour alone. */
 .lb-tabs {
   display: flex;
   gap: var(--space-1);
@@ -20,7 +20,7 @@
 .lb-tabs a:hover { color: var(--color-fg-primary); background: var(--color-bg-hover); }
 .lb-tabs a[aria-current="page"] {
   color: var(--color-fg-primary);
-  font-weight: 600;
+  background: var(--color-bg-active);
   border-bottom-color: var(--color-accent);
 }
 @media (prefers-reduced-motion: no-preference) {
