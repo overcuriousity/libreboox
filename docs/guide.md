@@ -196,7 +196,9 @@ The first start creates the account `owner` and writes its password to a file on
 sudo cat /var/lib/libreboox/initial-owner-password
 ```
 
-Sign in at `https://libreboox.example.org/`. Under Account you can add a passkey. Then replace the first password with `owner-password` (below): that also deletes the file. If the password is lost, set a new one the same way. Sign-ins made before a reset stay signed in. This runs inside the service's sandbox as the service's own dynamic user (`User=libreboox`), so it uses the service's data and works while libreboox runs:
+Sign in at `https://libreboox.example.org/` (you land on Integrations). Under **Account**, change the password (at least 12 characters; the current one is asked first). That deletes the file and signs out every other browser; this one stays signed in. Account also changes the username (with the current password) and adds passkeys. There is one owner and no sign-in through an identity provider (OIDC): a config file with `[auth.oidc]` is refused.
+
+If the password is lost, `owner-password` (below) sets a new random one and prints it with the account's current name; it deletes the file too. Sign-ins made before such a reset stay signed in. This runs inside the service's sandbox as the service's own dynamic user (`User=libreboox`), so it uses the service's data and works while libreboox runs:
 
 ```sh
 systemd-run --pty --wait -p DynamicUser=yes -p User=libreboox -p StateDirectory=libreboox \
@@ -293,12 +295,12 @@ One operation from libreboox's web app does all of it: the companion is installe
 2. Developer options: turn USB debugging on. Nothing else.
 
 **In Chromium, Chrome or Edge** (WebUSB; https is required):
-1. Sign in to libreboox, open **Devices**, then **Set up tablet**. The page lists what setup changes before it runs.
+1. Sign in to libreboox, open **Devices**, then **Set up tablet**. "What setup changes" on that page lists the changes before it runs.
 2. Plug the tablet in and press **Set up**. The browser shows a device chooser: pick the tablet.
 3. The tablet asks "Allow USB debugging?": tap **Allow**. The browser keeps its own key, so this is asked once per browser. These two prompts are the only taps.
 4. The page shows each step and its result as text. It ends with the tablet's restart.
 
-**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, press the **Set up tablet** button (**Update the companion** or **Undo setup** in the other modes; **Set up** is the button of the in-browser runner): the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` once from the page and keep it on your computer (offline Undo needs it, see below), plug the tablet in, and run:
+**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, open **Command line (Firefox)** and press **Create setup code** (in the Set up, Update the companion or Undo tab, for that operation): the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` once from the page and keep it on your computer (offline Undo needs it, see below), plug the tablet in, and run:
 
 ```sh
 LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org setup
@@ -353,7 +355,7 @@ The manual way, typing libreboox's address and an enrollment code into the compa
 - `https://<your libreboox>/blocklist.txt`: one host per line (for DNS blockers and firewalls that take a domain list).
 - `https://<your libreboox>/blocklist-hosts.txt`: hosts-file format, `0.0.0.0 <host>` per line.
 
-Both are linked on **Set up tablet** and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. Each file's header names two IP addresses of Onyx test servers, which only a firewall rule can block, and the NTP and connectivity-check hosts that are deliberately not listed yet (below).
+Both are linked on **Integrations** (Tablet) and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. Each file's header names two IP addresses of Onyx test servers, which only a firewall rule can block, and the NTP and connectivity-check hosts that are deliberately not listed yet (below).
 
 **How, with any firewall or DNS blocker:**
 

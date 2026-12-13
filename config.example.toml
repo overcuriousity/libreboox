@@ -1,6 +1,5 @@
 # libreboox. Environment variables override any key as LIBREBOOX__SECTION__KEY, for example
 # LIBREBOOX__BIND=127.0.0.1:9000 or LIBREBOOX__APP__GATEWAY__ADMIN_URL=http://127.0.0.1:4985.
-# A key ending in _FILE reads the value from a file: LIBREBOOX__AUTH__OIDC__CLIENT_SECRET_FILE=/run/secrets/oidc.
 
 # The https address the tablet and the browser reach, without a path. Required.
 public_url = "https://libreboox.example.org"
@@ -12,13 +11,6 @@ trusted_proxies = ["127.0.0.1/32", "::1/128"]
 [auth]
 local = true
 passkeys = true
-
-# [auth.oidc]
-# issuer = "https://id.example.org/realms/main"
-# client_id = "libreboox"
-# client_secret = "file:///run/secrets/oidc-client-secret"
-# auto_provision = false
-# display_name = "Sign in with SSO"
 
 [app]
 # Template source, NTP host and captive-portal address are not set here: they live in

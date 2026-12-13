@@ -7,7 +7,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use oc_kit::assets::{AssetSet, app_assets, asset_router};
-use oc_kit::auth::{AuthState, Branding, resource_metadata_router};
+use oc_kit::auth::{AuthState, Branding};
 use oc_kit::security::{Limits, secure};
 use rust_embed::RustEmbed;
 
@@ -110,8 +110,7 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
         .merge(crate::web::routes())
         .route("/healthz", get(health))
         .nest("/auth", oc_kit::auth::router(auth.clone()).with_state(auth.clone()).layer(from_fn(sign_in_footer)))
-        .nest("/_oc/prefs", oc_kit::prefs::prefs_router().with_state(auth.clone()))
-        .merge(resource_metadata_router().with_state(auth))
+        .nest("/_oc/prefs", oc_kit::prefs::prefs_router().with_state(auth))
         .with_state(st.clone())
         .layer(sessions);
     let unknown = Router::new().fallback(unknown).with_state(st.clone());

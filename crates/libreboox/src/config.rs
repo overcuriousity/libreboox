@@ -69,6 +69,12 @@ pub fn load_for_check(path: &Path) -> Result<Config, Error> {
 
 impl Config {
     fn from_kit(kit: OcConfig) -> Result<Self, Error> {
+        // Owner decision 2026-12-13: one owner, who signs in with a password or a passkey.
+        if kit.auth.oidc.is_some() {
+            return Err(Error::Config(
+                "libreboox has no OIDC sign-in: remove [auth.oidc] from the config file (the owner signs in with a password or a passkey).".into(),
+            ));
+        }
         let public_url = kit
             .public_url
             .clone()
@@ -255,6 +261,15 @@ mod tests {
         let mut c = c;
         c.companion_apk = PathBuf::from("share/companion.apk");
         assert!(c.validate().unwrap_err().to_string().contains("companion_apk"));
+    }
+
+    #[test]
+    fn an_oidc_section_is_refused() {
+        let err = parse_str(&format!(
+            "public_url = \"https://libreboox.example\"\n[auth.oidc]\nissuer = \"https://id.example\"\nclient_id = \"x\"\nclient_secret = \"y\"\n{GATEWAY}"
+        ))
+        .unwrap_err();
+        assert!(err.to_string().contains("[auth.oidc]"), "{err}");
     }
 
     #[test]

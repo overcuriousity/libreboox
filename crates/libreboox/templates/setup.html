@@ -1,65 +1,20 @@
-<div class="oc-columns oc-stack">
+<div class="oc-columns oc-stack lb-setup">
   <div class="oc-page-head"><h1 class="oc-text-page">Set up tablet</h1></div>
-  <nav class="oc-row" aria-label="What to do">
+  <nav class="lb-tabs" aria-label="Mode">
   {%- for m in modes %}
-    <a class="oc-btn{% if m.current %} oc-btn--primary{% endif %}" href="/setup?mode={{ m.mode }}"{% if m.current %} aria-current="page"{% endif %}>{{ m.label }}</a>
+    <a href="/setup?mode={{ m.mode }}"{% if m.current %} aria-current="page"{% endif %}>{{ m.label }}</a>
   {%- endfor %}
   </nav>
-  {%- if mode == "setup" %}
-  <p>Installs libreboox Companion{% if let Some(v) = companion_version %} {{ v }}, bundled with this libreboox,{% endif %} on the tablet over USB, connects it to libreboox, turns off what should be off, and switches USB debugging off at the end. Nothing is typed on the tablet.</p>
-  {%- else if mode == "update" %}
-  <p>Installs the companion bundled with this libreboox{% if let Some(v) = companion_version %} (version {{ v }}){% endif %} over the one on the tablet. The connection to libreboox stays as it is.</p>
-  {%- else %}
-  <p>Re-enables exactly the apps setup disabled and restores the Android settings it changed, from this tablet's setup record. The companion stays installed; its Return to stock is separate.</p>
-  {%- endif %}
   {%- if mode != "undo" %}{% if let Some(p) = companion_problem %}
   <div class="oc-notice oc-notice--warning" role="status">{{ oc_kit::ui::Icon::Warning }}<span class="oc-notice__text">{{ p }}</span></div>
   {%- endif %}{% endif %}
-  <h2 class="oc-text-section">Before you plug the tablet in</h2>
-  <ol>
-    <li>Settings, About: tap the build number until developer options appear.</li>
-    <li>Developer options: turn USB debugging on.</li>
-  </ol>
-  <p class="oc-secondary">The tablet asks once whether to allow USB debugging from this computer: tap Allow.</p>
-  {%- if mode == "setup" %}
-  <h2 class="oc-text-section">What setup changes</h2>
-  <ul>
-    {%- for (pkg, what) in disable %}
-    <li>Disables {{ what }} (<span class="oc-mono">{{ pkg }}</span>) if it is enabled.</li>
-    {%- endfor %}
-  </ul>
-  <p class="oc-secondary">Each previous value is recorded first, so Undo can restore it.</p>
-  <h2 class="oc-text-section">Blocking BOOX hosts</h2>
-  <p>Setup changes no network setting. Block these hosts in your firewall or DNS blocker, on the tablet or your network: <a href="{{ blocklist }}">block list</a> (one host per line) or <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this libreboox's own host, and switch the blocking off before you return the tablet to stock.</p>
-  {%- endif %}
-  <form class="oc-row" hx-post="/setup/session" hx-target="#setup-session" hx-swap="innerHTML">
-    <input type="hidden" name="mode" value="{{ mode }}">
-    <button type="submit" class="oc-btn oc-btn--primary">{{ start }}</button>
-  </form>
-  <div id="setup-session"></div>
   <section id="setup-runner" class="oc-stack" data-mode="{{ mode }}" aria-label="Setup in this browser">
-    <h2 class="oc-text-section">In this browser, over USB</h2>
     <div id="runner-nousb" class="oc-stack" hidden>
-      <p>This browser cannot talk to USB devices (WebUSB is missing: Chrome, Edge and other Chromium browsers have it, over https). Use the command line instead:</p>
-      <ol>
-        <li>Install Google's Android platform tools, which bring <span class="oc-mono">adb</span>.</li>
-        <li>Press <strong>{{ start }}</strong> above. It shows a setup code, the script to download and the command.</li>
-        <li>Plug the tablet in and run the command in a terminal.</li>
-      </ol>
+      <p>This browser has no USB access (WebUSB: Chrome, Edge and other Chromium browsers, over https). Use the command line below.</p>
     </div>
     <div id="runner-start" class="oc-stack" hidden>
-      <p>Plug the tablet in, press the button and choose the tablet in the list the browser shows. Nothing is typed on the tablet.</p>
-      <p class="oc-secondary">This browser keeps its own adb key. The tablet asks &quot;Allow USB debugging?&quot; once for this browser: tap Allow (and tick &quot;Always allow from this computer&quot;).</p>
-      <div class="oc-row"><button type="button" id="runner-go" class="oc-btn oc-btn--primary">{% if mode == "setup" %}Set up{% else if mode == "update" %}Update{% else %}Undo{% endif %}</button><span id="runner-status" class="oc-secondary" role="status">Not connected.</span></div>
-      <details>
-        <summary>If the tablet does not connect</summary>
-        <ul>
-          <li>The tablet is not in the browser's list: USB debugging is off (Developer options), or the cable only charges.</li>
-          <li>&quot;Close other programs using the tablet&quot;: an adb server on this computer holds it. Run <span class="oc-mono">adb kill-server</span>, then press the button again.</li>
-          <li>Linux: the browser needs permission for the tablet's USB device. Add the udev rule from the libreboox guide (or your distribution's android-udev-rules), then unplug and plug the tablet in again.</li>
-          <li>Nothing happens after choosing the tablet: it waits for Allow on its screen.</li>
-        </ul>
-      </details>
+      <p>Turn on USB debugging on the tablet, plug it in, press {{ go }}.</p>
+      <div class="oc-row"><button type="button" id="runner-go" class="oc-btn oc-btn--primary">{{ go }}</button><span id="runner-status" class="oc-secondary" role="status">Not connected.</span></div>
     </div>
     <div id="runner-asking" class="oc-notice oc-notice--info" role="status" hidden><span class="oc-notice__text">Asking the tablet: tap Allow on &quot;Allow USB debugging?&quot; on its screen.</span></div>
     <div id="runner-running" class="oc-stack" hidden>
@@ -77,5 +32,54 @@
       </div>
     </div>
   </section>
+  {%- if mode != "undo" %}{% if let Some(v) = companion_version %}
+  <p class="oc-secondary">Companion version {{ v }}, bundled with this libreboox.</p>
+  {%- endif %}{% endif %}
+  <details>
+    <summary>Before you plug the tablet in</summary>
+    <ol>
+      <li>Settings, About: tap the build number until developer options appear.</li>
+      <li>Developer options: turn USB debugging on.</li>
+      <li>The tablet asks &quot;Allow USB debugging?&quot; once for this browser: tap Allow (and tick &quot;Always allow from this computer&quot;).</li>
+    </ol>
+  </details>
+  <details>
+  {%- if mode == "setup" %}
+    <summary>What setup changes</summary>
+    <p>Installs the companion, connects it to libreboox, and switches USB debugging off at the end. Nothing is typed on the tablet.</p>
+    <ul>
+      {%- for (pkg, what) in disable %}
+      <li>Disables {{ what }} (<span class="oc-mono">{{ pkg }}</span>) if it is enabled.</li>
+      {%- endfor %}
+    </ul>
+    <p class="oc-secondary">Each previous value is recorded first, so Undo can restore it.</p>
+  {%- else if mode == "update" %}
+    <summary>What Update changes</summary>
+    <p>Installs the bundled companion over the one on the tablet. The connection to libreboox stays as it is.</p>
+  {%- else %}
+    <summary>What Undo changes</summary>
+    <p>Re-enables exactly the apps setup disabled and restores the Android settings it changed, from this tablet's setup record. The companion stays installed; its Return to stock is separate.</p>
+  {%- endif %}
+  </details>
+  <details>
+    <summary>If the tablet does not connect</summary>
+    <ul>
+      <li>The tablet is not in the browser's list: USB debugging is off (Developer options), or the cable only charges.</li>
+      <li>&quot;Close other programs using the tablet&quot;: an adb server on this computer holds it. Run <span class="oc-mono">adb kill-server</span>, then press the button again.</li>
+      <li>Linux: the browser needs permission for the tablet's USB device. Add the udev rule from the libreboox guide (or your distribution's android-udev-rules), then unplug and plug the tablet in again.</li>
+      <li>Nothing happens after choosing the tablet: it waits for Allow on its screen.</li>
+    </ul>
+  </details>
+  <details id="setup-cli">
+    <summary>Command line (Firefox)</summary>
+    <div class="oc-stack">
+      <p>For a browser without USB access. Needs Google's Android platform tools (<span class="oc-mono">adb</span>).</p>
+      <form class="oc-row" hx-post="/setup/session" hx-target="#setup-session" hx-swap="innerHTML">
+        <input type="hidden" name="mode" value="{{ mode }}">
+        <button type="submit" class="oc-btn">Create setup code</button>
+      </form>
+      <div id="setup-session"></div>
+    </div>
+  </details>
   <script type="module" src="{{ crate::app::assets().0.url("setup.js") }}"></script>
 </div>

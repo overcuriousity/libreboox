@@ -203,7 +203,9 @@ main() {
   }
 
   # The first start writes the owner's password to a root-only file; show it once, here on the
-  # terminal (never in the journal). Changing it with `owner-password` deletes the file.
+  # terminal (never in the journal). Changing the password (Account, or `owner-password`) deletes
+  # the file. The account is named `owner` when it is created; Account can rename it later, so the
+  # name is printed as fact only when this run created the account (no file before, one now).
   show_owner() {
     pwfile="/var/lib/$app/initial-owner-password"
     n=0
@@ -211,12 +213,15 @@ main() {
     if [ -s "$pwfile" ]; then
       say ""
       say "Sign in at $cc_url"
-      say "  User:     owner"
+      if [ "$pw_before" = 0 ]; then
+        say "  User:     owner"
+      else
+        say "  User:     owner, unless renamed under Account"
+      fi
       say "  Password: $(cat "$pwfile")"
-      say "  After signing in, add a passkey under Account, then replace this password (that deletes $pwfile):"
-      say "    sudo systemd-run --pty --wait -p DynamicUser=yes -p User=$app -p StateDirectory=$app $bin owner-password --config /etc/$app/config.toml"
+      say "  After signing in, change this password under Account (that deletes $pwfile)."
     else
-      say "  Owner:    the password set earlier stays; for a new one:"
+      say "  Owner:    the username and password set earlier stay; for a new password:"
       say "    sudo systemd-run --pty --wait -p DynamicUser=yes -p User=$app -p StateDirectory=$app $bin owner-password --config /etc/$app/config.toml"
     fi
   }
@@ -628,6 +633,9 @@ main() {
     version=$("$bundle/$app" --version 2>/dev/null | cut -d' ' -f2)
     [ -n "$version" ] || die "Cannot run $bundle/$app (wrong architecture, or $work is mounted noexec; set TMPDIR elsewhere)."
     unit="/etc/systemd/system/$app.service"
+    # Whether the first password existed before this run: if not, this run created the account.
+    pw_before=0
+    [ ! -s "/var/lib/$app/initial-owner-password" ] || pw_before=1
     if [ ! -f "$unit" ]; then
       first_install
       quiet_package_gateway

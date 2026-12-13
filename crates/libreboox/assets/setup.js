@@ -45,6 +45,8 @@ function init(section) {
   const manager = "usb" in navigator ? AdbDaemonWebUsbDeviceManager.BROWSER : undefined;
   if (!manager) {
     show("runner-nousb");
+    const cli = el("setup-cli");
+    if (cli) cli.open = true;
     return;
   }
   show("runner-start");

@@ -38,7 +38,7 @@ enum Command {
         #[arg(long, default_value = libreboox::gateway::DEFAULT_ROSMAR_DIR)]
         rosmar_dir: PathBuf,
     },
-    /// Give the `owner` account a new password and print it once.
+    /// Give the owner's account a new password and print it once, with the account's name.
     OwnerPassword {
         #[arg(long)]
         config: PathBuf,
@@ -92,8 +92,8 @@ async fn run(cli: Cli) -> Result<(), Error> {
         Command::OwnerPassword { config } => {
             let cfg = config::load(&config)?;
             let store = libreboox::store::Store::open(&cfg.data_dir).await?;
-            let pw = libreboox::web::reset_owner_password_in(store.pool(), &cfg.data_dir).await?;
-            println!("New password for {} (shown once): {pw}", libreboox::web::OWNER);
+            let (name, pw) = libreboox::web::reset_owner_password_in(store.pool(), &cfg.data_dir).await?;
+            println!("New password for {name} (shown once): {pw}");
             Ok(())
         }
         Command::GatewayConfigure { config, out, rosmar_dir } => {

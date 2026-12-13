@@ -30,8 +30,11 @@ use crate::error::Error;
 pub(crate) use integrations::NO_PASSWORD;
 pub use integrations::{Accounts, Health};
 
-/// The one account, created on first start.
+/// The one account's name on first start; Account can change it.
 pub const OWNER: &str = "owner";
+
+/// Where sign-in lands and the logo points.
+pub const HOME: &str = "/integrations";
 
 /// Creates the owner with a fresh password when no account exists yet, and returns that password
 /// so the caller can print it once.
@@ -79,23 +82,38 @@ fn write_private(path: &Path, pw: &str) -> std::io::Result<()> {
     f.sync_all()
 }
 
-/// Gives the owner a new password and returns it, for a lost first-run password.
-pub async fn reset_owner_password(pool: &SqlitePool) -> Result<String, Error> {
-    let user = users::by_username(pool, OWNER).await?.ok_or(oc_kit::OcError::NotFound)?;
+/// The one account, whatever its name: the first one created that is not disabled.
+pub async fn owner(pool: &SqlitePool) -> Result<User, Error> {
+    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM oc_users WHERE disabled_at IS NULL ORDER BY id LIMIT 1")
+        .fetch_optional(pool)
+        .await
+        .map_err(oc_kit::OcError::from)?;
+    let id = id.ok_or(oc_kit::OcError::NotFound)?;
+    Ok(users::by_id(pool, id).await?.ok_or(oc_kit::OcError::NotFound)?)
+}
+
+/// Gives the owner a new password, for a lost one; returns the account's name and the password.
+pub async fn reset_owner_password(pool: &SqlitePool) -> Result<(String, String), Error> {
+    let user = owner(pool).await?;
     let pw = password::generate(20);
     users::set_password(pool, user.id, &pw).await?;
-    Ok(pw)
+    Ok((user.username, pw))
 }
 
 /// [`reset_owner_password`], then removes the first-password file, whose password no longer works.
-pub async fn reset_owner_password_in(pool: &SqlitePool, data_dir: &Path) -> Result<String, Error> {
-    let pw = reset_owner_password(pool).await?;
+pub async fn reset_owner_password_in(pool: &SqlitePool, data_dir: &Path) -> Result<(String, String), Error> {
+    let r = reset_owner_password(pool).await?;
+    remove_initial_password(data_dir);
+    Ok(r)
+}
+
+/// Removes [`INITIAL_PASSWORD_FILE`] once its password no longer works.
+pub(crate) fn remove_initial_password(data_dir: &Path) {
     match std::fs::remove_file(data_dir.join(INITIAL_PASSWORD_FILE)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => tracing::warn!("Could not remove {INITIAL_PASSWORD_FILE}: {e}"),
     }
-    Ok(pw)
 }
 
 pub fn routes() -> Router<AppState> {
@@ -113,7 +131,7 @@ pub fn routes() -> Router<AppState> {
 
 /// Signed out, the extractor sends the browser to sign in first.
 async fn home(_ctx: Ctx) -> Redirect {
-    Redirect::to("/devices")
+    Redirect::to(HOME)
 }
 
 /// Everything a signed-in page needs to render its shell.
@@ -137,8 +155,8 @@ impl FromRequestParts<AppState> for Ctx {
 
 /// The kit's vocabulary has no tablet or pulse icon; these are the nearest meanings.
 const NAV: [(&str, Icon, &str); 5] = [
-    ("/devices", Icon::Notes, "Devices"),
     ("/integrations", Icon::Link, "Integrations"),
+    ("/devices", Icon::Notes, "Devices"),
     ("/requests", Icon::Timeline, "Requests"),
     ("/status", Icon::Info, "Status"),
     ("/account", Icon::Account, "Account"),
@@ -149,7 +167,7 @@ fn tabs(current: &str) -> Vec<Tab> {
 }
 
 pub(crate) fn everyday(ctx: &Ctx, current: &str, title: &str, body: Html) -> Page {
-    let mut top = TopBar::new(BRANDING, "/devices", ctx.prefs, Some(ctx.user.clone()));
+    let mut top = TopBar::new(BRANDING, HOME, ctx.prefs, Some(ctx.user.clone()));
     top.nav = tabs(current);
     let mut page =
         Page::new(title, Profile::Everyday, top, Html::join([body, Html::raw(crate::app::FOOTER)]), ctx.source);

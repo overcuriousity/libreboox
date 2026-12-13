@@ -4,6 +4,21 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- Account changes the username and the password, each with the current password. A new password has at least 12 characters and is hashed like a reset one (argon2); changing it signs out every other browser (this one stays signed in) and deletes `<data_dir>/initial-owner-password`. `owner-password` prints the account's current name.
+
+### Changed
+
+- Integrations is the first tab (Integrations, Devices, Requests, Status, Account) and where sign-in lands.
+- Devices: **Set up tablet** is the primary action; **New enrollment code** is a plain button next to it.
+- Set up tablet: the modes (Set up, Update the companion, Undo) are tabs, not buttons. The page leads with one line and the browser's **Set up** button; the steps before plugging in, what setup changes, connection help and the command line (**Command line (Firefox)**, whose button is now **Create setup code**) are collapsed. The block list links moved to Integrations (Tablet).
+- The installer's summary says to change the first password under Account, and names the user `owner` as fact only when that run created the account.
+
+### Removed
+
+- OIDC sign-in (owner decision, 2026-12-13: libreboox has a single owner): a config with `[auth.oidc]` is refused, `/auth/oidc/*` and `/.well-known/oauth-protected-resource` are gone, and the example config no longer shows the section. Passwords and passkeys stay.
+
 ## [2026.12.3] - 2026-12-13
 
 ### Added

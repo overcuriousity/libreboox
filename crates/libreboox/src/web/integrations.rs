@@ -208,6 +208,8 @@ struct View {
     captive_default: Html,
     ntp: String,
     ntp_default: String,
+    blocklist: &'static str,
+    blocklist_hosts: &'static str,
     errors: Vec<(&'static str, String)>,
 }
 
@@ -267,6 +269,8 @@ fn view(st: &AppState, d: Draft) -> View {
         captive_default: addr(&format!("{}/generate_204", st.cfg.base())),
         ntp: tablet.ntp,
         ntp_default: DEFAULT_NTP.join(", "),
+        blocklist: super::blocklist::LIST,
+        blocklist_hosts: super::blocklist::HOSTS,
         errors: d.errors,
     }
 }

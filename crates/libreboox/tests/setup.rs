@@ -802,11 +802,35 @@ async fn setup_page_shows_code_command_and_runner_slot() {
     assert!(page.contains("com.onyx.igetshop") && page.contains("com.onyx.appmarket"), "list shown before running");
     assert!(page.contains("This libreboox has no companion bundled"), "no companion bundled yet: {page}");
     assert!(!page.contains("RethinkDNS"), "{page}");
-    // One short paragraph points at the block list, served by libreboox in both formats.
-    assert!(page.contains("Block these hosts in your firewall or DNS blocker"), "{page}");
-    assert!(page.contains("href=\"/blocklist.txt\"") && page.contains("href=\"/blocklist-hosts.txt\""), "{page}");
+    // The block list moved to Integrations.
+    assert!(!page.contains("href=\"/blocklist.txt\""), "{page}");
+    // The modes are tabs (links with aria-current), not buttons; one primary: the browser runner's.
+    assert!(page.contains("<nav class=\"lb-tabs\" aria-label=\"Mode\">"), "{page}");
+    assert!(page.contains("<a href=\"/setup?mode=setup\" aria-current=\"page\">Set up</a>"), "{page}");
+    assert!(page.contains("<a href=\"/setup?mode=update\">Update the companion</a>"), "{page}");
+    assert!(page.contains("<a href=\"/setup?mode=undo\">Undo</a>"), "{page}");
+    assert!(!page.contains("href=\"/setup?mode=update\" class"), "{page}");
+    assert_eq!(page.matches("oc-btn--primary").count(), 1, "{page}");
+    assert!(page.contains("id=\"runner-go\" class=\"oc-btn oc-btn--primary\">Set up</button>"), "{page}");
+    assert!(page.contains("/_libreboox/") && page.contains("setup.css"), "the tab styles: {page}");
+    // The browser route leads; everything else is behind a disclosure, the command line last.
+    let lead = page.find("Turn on USB debugging on the tablet, plug it in, press Set up.").expect("the lead line");
+    let first_details = page.find("<details").unwrap();
+    assert!(lead < first_details, "{page}");
+    for summary in [
+        "Before you plug the tablet in",
+        "What setup changes",
+        "If the tablet does not connect",
+        "Command line (Firefox)",
+    ] {
+        assert!(page.contains(&format!("<summary>{summary}</summary>")), "{summary}: {page}");
+    }
+    assert!(page.find("<summary>Command line (Firefox)</summary>").unwrap() < page.find("Create setup code").unwrap());
+    assert!(!page.contains(">Set up tablet</button>"), "the code button is not named like the runner's: {page}");
     let undo = h.page("/setup?mode=undo").await;
     assert!(undo.contains("data-mode=\"undo\""));
+    assert!(undo.contains("<a href=\"/setup?mode=undo\" aria-current=\"page\">Undo</a>"), "{undo}");
+    assert!(undo.contains("<summary>What Undo changes</summary>") && undo.contains("press Undo."), "{undo}");
     assert!(!undo.contains("no companion bundled"), "Undo needs no companion");
     h.store_companion().await;
     let page = h.page("/setup?mode=update").await;

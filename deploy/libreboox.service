@@ -8,9 +8,9 @@ Type=notify
 NotifyAccess=main
 WatchdogSec=30
 ExecStart=/usr/local/bin/libreboox serve --config /etc/libreboox/config.toml
-# Secrets stay root-only on disk and reach the service as credentials, e.g. for OIDC:
-# LoadCredential=oidc-secret:/etc/libreboox/oidc-secret
-# with client_secret = "file:///run/credentials/libreboox.service/oidc-secret" in config.toml
+# Secrets stay root-only on disk and reach the service as credentials, e.g. Sync Gateway's admin login:
+# LoadCredential=gateway-admin:/etc/libreboox/gateway-admin
+# with admin_credential_file = "/run/credentials/libreboox.service/gateway-admin" under [app.gateway]
 Restart=on-failure
 DynamicUser=yes
 StateDirectory=libreboox

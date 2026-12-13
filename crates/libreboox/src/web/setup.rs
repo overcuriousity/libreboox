@@ -353,9 +353,8 @@ struct SetupPage {
     /// The bundled companion's version, `name (code)`.
     companion_version: Option<String>,
     disable: Vec<(&'static str, &'static str)>,
-    start: &'static str,
-    blocklist: &'static str,
-    blocklist_hosts: &'static str,
+    /// The browser runner's button.
+    go: &'static str,
 }
 
 #[derive(Template)]
@@ -404,15 +403,15 @@ async fn page(State(st): State<AppState>, ctx: Ctx, Query(q): Query<ModeForm>) -
         companion_problem: bundled.problem(st.companion_apk.path()),
         companion_version: bundled.ready().map(|i| format!("{} ({})", i.version_name, i.version_code)),
         disable: steps::DISABLE.to_vec(),
-        start: match mode {
-            Mode::Setup => "Set up tablet",
-            Mode::Update => "Update the companion",
-            Mode::Undo => "Undo setup",
+        go: match mode {
+            Mode::Setup => "Set up",
+            Mode::Update => "Update",
+            Mode::Undo => "Undo",
         },
-        blocklist: super::blocklist::LIST,
-        blocklist_hosts: super::blocklist::HOSTS,
     };
-    Ok(everyday(&ctx, "/devices", "Set up tablet", Html::render(&view)).into_response())
+    let mut page = everyday(&ctx, "/devices", "Set up tablet", Html::render(&view));
+    page.extra_css.push(crate::app::assets().0.url("setup.css"));
+    Ok(page.into_response())
 }
 
 /// Creates a setup session. The code is in this answer only.

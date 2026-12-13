@@ -1,6 +1,30 @@
 <div class="oc-columns oc-stack">
   <div class="oc-page-head"><h1 class="oc-text-page">Account</h1></div>
-  {{ who }}
+  {%- if let Some(n) = notice %}{{ n }}{% endif %}
+  {%- if local %}
+  <section class="oc-stack" aria-labelledby="username-head">
+    <h2 class="oc-text-section" id="username-head">Username</h2>
+    <form class="oc-form" method="post" action="/account/name">
+      <div class="oc-field"><label for="account-username">Username</label><input class="oc-input" id="account-username" name="username" value="{{ username }}" maxlength="64" required autocomplete="username" autocapitalize="off" spellcheck="false"></div>
+      {%- if let Some(e) = self.err("username") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="name-current">Current password</label><input class="oc-input" id="name-current" name="current" type="password" required autocomplete="current-password"></div>
+      {%- if let Some(e) = self.err("name-current") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Change username</button></div>
+    </form>
+  </section>
+  <section class="oc-stack" aria-labelledby="password-head">
+    <h2 class="oc-text-section" id="password-head">Password</h2>
+    <form class="oc-form" method="post" action="/account/password">
+      <input type="text" name="username" value="{{ username }}" autocomplete="username" hidden>
+      <div class="oc-field"><label for="password-current">Current password</label><input class="oc-input" id="password-current" name="current" type="password" required autocomplete="current-password"></div>
+      {%- if let Some(e) = self.err("password-current") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="password-new">New password</label><input class="oc-input" id="password-new" name="new" type="password" minlength="{{ min_password }}" maxlength="256" required autocomplete="new-password" aria-describedby="password-rule"><span class="oc-secondary" id="password-rule">At least {{ min_password }} characters.</span></div>
+      <div class="oc-field"><label for="password-repeat">Repeat new password</label><input class="oc-input" id="password-repeat" name="repeat" type="password" minlength="{{ min_password }}" maxlength="256" required autocomplete="new-password"></div>
+      {%- if let Some(e) = self.err("new") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Change password</button></div>
+    </form>
+  </section>
+  {%- endif %}
   <section class="oc-stack" aria-labelledby="appearance">
     <h2 class="oc-text-section" id="appearance">Appearance</h2>
     <div class="oc-row">{{ theme }}{{ density }}</div>

@@ -32,6 +32,8 @@ struct Harness {
     settings: libreboox::settings::Settings,
     now: Arc<AtomicI64>,
     cookie: String,
+    /// The first-run password.
+    password: String,
 }
 
 fn closed_port() -> String {
@@ -69,12 +71,9 @@ async fn harness_with(
     let settings = st.settings.clone();
     let password = libreboox::web::ensure_owner(store.pool()).await.unwrap().expect("first start creates the owner");
     let app = build(st).await.unwrap().layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
-    let mut h = Harness { app, store, settings, now, cookie: String::new() };
+    let mut h = Harness { app, store, settings, now, cookie: String::new(), password };
     if signed_in {
-        let form = format!("username=owner&password={}&next=/", urlencode(&password));
-        let res = h.post("/auth/sign-in", &form).await;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER);
-        h.cookie = res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
+        h.cookie = h.sign_in("owner", &h.password.clone()).await.expect("the first-run sign-in works");
     }
     h
 }
@@ -84,6 +83,22 @@ fn urlencode(s: &str) -> String {
 }
 
 impl Harness {
+    /// Signs in with a password: the new session's cookie, or `None` when refused.
+    async fn sign_in(&self, user: &str, password: &str) -> Option<String> {
+        let form = format!("username={}&password={}&next=/", urlencode(user), urlencode(password));
+        let r = Request::builder()
+            .method(Method::POST)
+            .uri("/auth/sign-in")
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .unwrap();
+        let res = self.send(r).await;
+        (res.status() == StatusCode::SEE_OTHER)
+            .then(|| res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned())
+    }
+
     fn req(&self, method: Method, uri: &str) -> axum::http::request::Builder {
         let mut b = Request::builder().method(method.clone()).uri(uri).header(header::HOST, HOST);
         if !self.cookie.is_empty() {
@@ -185,17 +200,149 @@ async fn pages_require_sign_in() {
 async fn every_page_renders_under_the_everyday_profile_with_a_labelled_tab_bar() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
+    // Sign-in lands on Integrations, the first tab; the logo points there too.
     let res = h.get("/").await;
-    assert_eq!(res.headers()[header::LOCATION], "/devices");
+    assert_eq!(res.headers()[header::LOCATION], "/integrations");
+    const ORDER: [&str; 5] = ["Integrations", "Devices", "Requests", "Status", "Account"];
     for uri in ["/devices", "/requests", "/status", "/account", "/integrations"] {
         let html = h.page(uri).await;
         assert!(html.contains("oc-app--everyday"), "{uri}");
         assert!(html.contains("class=\"oc-tabbar\""), "{uri}");
-        for label in ["Devices", "Requests", "Status", "Integrations"] {
-            assert!(html.contains(&format!("<span>{label}</span>")), "{uri}: {label}");
+        assert!(html.contains("class=\"oc-topbar__logo\" href=\"/integrations\""), "{uri}");
+        for bar in ["class=\"oc-topnav\"", "class=\"oc-tabbar\""] {
+            let nav = &html[html.find(bar).unwrap()..];
+            let nav = &nav[..nav.find("</nav>").unwrap()];
+            let at: Vec<usize> = ORDER
+                .iter()
+                .map(|l| nav.find(&format!("<span>{l}</span>")).unwrap_or_else(|| panic!("{uri}: {l}")))
+                .collect();
+            assert!(at.windows(2).all(|w| w[0] < w[1]), "{uri} {bar}: {nav}");
         }
         assert!(html.contains(&format!("href=\"{uri}\" aria-current=\"page\"")), "{uri}");
     }
+}
+
+#[tokio::test]
+async fn devices_page_leads_with_set_up_tablet_and_keeps_the_enrollment_code_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/devices").await;
+    assert_eq!(page.matches("oc-btn--primary").count(), 1, "one primary: {page}");
+    assert!(
+        page.contains("<form method=\"get\" action=\"/setup\"><button type=\"submit\" class=\"oc-btn oc-btn--primary\">Set up tablet</button></form>"),
+        "{page}"
+    );
+    assert!(page.contains("<button type=\"button\" class=\"oc-btn\" hx-post=\"/devices/code\""), "{page}");
+    assert!(page.find("Set up tablet</button>").unwrap() < page.find("New enrollment code").unwrap(), "{page}");
+}
+
+#[tokio::test]
+async fn integrations_links_the_block_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/integrations").await;
+    assert!(page.contains("To block BOOX hosts"), "{page}");
+    assert!(page.contains("href=\"/blocklist.txt\"") && page.contains("href=\"/blocklist-hosts.txt\""), "{page}");
+}
+
+/// libreboox has one owner: no OIDC sign-in, no OAuth resource metadata.
+#[tokio::test]
+async fn there_is_no_oidc() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), false).await;
+    let res = h.get("/auth/sign-in").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    assert!(!html.contains("oidc") && !html.contains("SSO"), "{html}");
+    for uri in ["/auth/oidc/start", "/auth/oidc/callback", "/.well-known/oauth-protected-resource"] {
+        assert_eq!(h.get(uri).await.status(), StatusCode::NOT_FOUND, "{uri}");
+    }
+}
+
+#[tokio::test]
+async fn account_changes_the_username_with_the_current_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/account").await;
+    assert!(page.contains("action=\"/account/name\"") && page.contains("action=\"/account/password\""), "{page}");
+    assert!(page.contains("value=\"owner\""), "{page}");
+    // A wrong current password changes nothing.
+    let res = h.post("/account/name", "username=alice&current=wrong-password").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    assert!(html.contains("The current password is wrong."), "{html}");
+    assert!(oc_kit::identity::users::by_username(h.store.pool(), "owner").await.unwrap().is_some());
+    // A name with a space is refused.
+    let form = format!("username=a+b&current={}", urlencode(&h.password));
+    let html = text(h.post("/account/name", &form).await).await;
+    assert!(html.contains("Use letters, digits"), "{html}");
+    // The right one renames the account; sign-in then takes the new name only.
+    let form = format!("username=+alice+&current={}", urlencode(&h.password));
+    let res = h.post("/account/name", &form).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(res.headers()[header::LOCATION], "/account?changed=name");
+    let page = h.page("/account?changed=name").await;
+    assert!(page.contains("Username changed.") && page.contains("value=\"alice\""), "{page}");
+    assert!(page.contains(">alice</a>"), "the top bar shows the new name: {page}");
+    assert!(h.sign_in("owner", &h.password).await.is_none());
+    assert!(h.sign_in("alice", &h.password).await.is_some());
+    // The CLI reset prints the current name.
+    let (name, _) = libreboox::web::reset_owner_password(h.store.pool()).await.unwrap();
+    assert_eq!(name, "alice");
+}
+
+#[tokio::test]
+async fn account_changes_the_password_and_signs_out_other_browsers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path(), &closed_port(), true).await;
+    let other = h.sign_in("owner", &h.password.clone()).await.unwrap();
+    let file = dir.path().join("data").join(libreboox::web::INITIAL_PASSWORD_FILE);
+    std::fs::write(&file, format!("{}\n", h.password)).unwrap();
+    let new = "correct horse battery";
+    // Wrong current password, too short, or not repeated: nothing changes.
+    for (form, says) in [
+        (format!("current=wrong&new={0}&repeat={0}", urlencode(new)), "The current password is wrong."),
+        (format!("current={}&new=short&repeat=short", urlencode(&h.password)), "Use at least 12 characters."),
+        (format!("current={}&new={}&repeat=other+password+1", urlencode(&h.password), urlencode(new)), "differ"),
+    ] {
+        let res = h.post("/account/password", &form).await;
+        assert_eq!(res.status(), StatusCode::OK, "{form}");
+        let html = text(res).await;
+        assert!(html.contains(says), "{says}: {html}");
+    }
+    assert!(file.exists());
+    assert!(h.sign_in("owner", &h.password.clone()).await.is_some());
+    let other_res = h.send(
+        Request::get("/devices")
+            .header(header::HOST, HOST)
+            .header(header::ACCEPT, "text/html")
+            .header(header::COOKIE, &other)
+            .body(Body::empty())
+            .unwrap(),
+    );
+    assert_eq!(other_res.await.status(), StatusCode::OK, "still signed in before the change");
+
+    let form = format!("current={}&new={1}&repeat={1}", urlencode(&h.password), urlencode(new));
+    let res = h.post("/account/password", &form).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(res.headers()[header::LOCATION], "/account?changed=password");
+    assert!(!file.exists(), "the first-password file goes with its password");
+    // This browser stays signed in; every other one is signed out.
+    assert!(h.page("/account?changed=password").await.contains("Password changed."));
+    let res = h
+        .send(
+            Request::get("/devices")
+                .header(header::HOST, HOST)
+                .header(header::ACCEPT, "text/html")
+                .header(header::COOKIE, &other)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert!(res.status().is_redirection(), "{}", res.status());
+    assert!(h.sign_in("owner", &h.password.clone()).await.is_none(), "the old password is gone");
+    h.password = new.to_owned();
+    assert!(h.sign_in("owner", new).await.is_some());
 }
 
 #[tokio::test]
