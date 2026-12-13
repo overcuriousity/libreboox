@@ -220,7 +220,7 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
         .map(|w| write_line(w, notes.iter().find(|(b, _)| *b == w.book_id).map(|(_, n)| n)))
         .collect();
     Ok(Html::render(&StatusView {
-        checking: checking || st.library.pass_running(),
+        checking: checking || st.library.checking(),
         removing,
         waiting: removing.then(|| st.library.removal_wait()).flatten(),
         writes,

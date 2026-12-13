@@ -78,6 +78,8 @@ struct Inner {
     in_pass: AtomicBool,
     /// Why the last minute tick could not finish a folder removal.
     removal_wait: std::sync::Mutex<Option<String>>,
+    /// "Check now" was asked for and its pass has not started.
+    requested: AtomicBool,
     /// The last minute tick could not read the tablet's changes from Sync Gateway.
     gateway_down: AtomicBool,
 }
@@ -101,6 +103,7 @@ impl Drop for PassFlag<'_> {
 impl Mirror {
     /// Ends the current wait of [`run`]: a pass starts now, or right after the running one.
     pub fn check_now(&self) {
+        self.0.requested.store(true, Ordering::SeqCst);
         self.0.wake.notify_one();
     }
 
@@ -118,6 +121,17 @@ impl Mirror {
     /// does not count.
     pub fn pass_running(&self) -> bool {
         self.0.in_pass.load(Ordering::SeqCst)
+    }
+
+    /// Whether the status shows "Checking": a pass runs, or "Check now" asked for one that has not
+    /// started yet (it waits for a minute tick to finish).
+    pub fn checking(&self) -> bool {
+        self.0.requested.load(Ordering::SeqCst) || self.pass_running()
+    }
+
+    /// A pass started: the "Check now" it answers is no longer pending.
+    fn pass_started(&self) {
+        self.0.requested.store(false, Ordering::SeqCst);
     }
 
     /// Records whether the minute tick could read the tablet's changes from Sync Gateway; true when
@@ -229,6 +243,7 @@ async fn wait(m: &Mirror, ended: tokio::time::Instant, interval: impl Fn() -> Du
 pub async fn pass(st: &AppState) -> PassReport {
     let _one = st.library.0.pass.lock().await;
     let _flag = PassFlag::set(&st.library.0.in_pass);
+    st.library.pass_started();
     let mut r = PassReport::default();
     let mut publisher = Publisher::new(st);
     match st.store.unpublished_books().await {
@@ -781,6 +796,24 @@ mod tests {
             assert!(m.pass_running());
         }
         assert!(!m.pass_running());
+    }
+
+    /// "Check now" shows as checking from the click until its pass has run, also while the request
+    /// waits for a minute tick to finish.
+    #[tokio::test]
+    async fn check_now_checking_until_pass_runs() {
+        let m = Mirror::default();
+        assert!(!m.checking());
+        let tick = m.lock().await;
+        m.check_now();
+        assert!(m.checking(), "asked for, not started yet");
+        drop(tick);
+        {
+            let _flag = PassFlag::set(&m.0.in_pass);
+            m.pass_started();
+            assert!(m.checking());
+        }
+        assert!(!m.checking());
     }
 
     #[tokio::test]
