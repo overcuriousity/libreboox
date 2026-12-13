@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use base64::Engine;
@@ -46,6 +46,8 @@ pub struct Store {
     uid: Arc<str>,
     /// The key of [`Store::device_hash`]: one SHA-256 block, so HMAC uses it as it is.
     device_key: Arc<[u8; 64]>,
+    /// The data directory the database lives in (files the AI tables name are below it).
+    data_dir: Arc<PathBuf>,
     pub(crate) clock: Clock,
 }
 
@@ -63,7 +65,13 @@ impl Store {
             .ok()
             .and_then(|k| k.try_into().ok())
             .ok_or_else(|| Error::Config("The stored device key is not 64 bytes of hex.".into()))?;
-        Ok(Self { pool, uid: uid.into(), device_key: Arc::new(key), clock: system_clock() })
+        Ok(Self {
+            pool,
+            uid: uid.into(),
+            device_key: Arc::new(key),
+            data_dir: Arc::new(data_dir.to_path_buf()),
+            clock: system_clock(),
+        })
     }
 
     /// Inserts the identity row if absent (a concurrent first start cannot create two), gives it a
@@ -105,6 +113,16 @@ impl Store {
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    /// The data directory the store was opened in.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// The store clock (Unix seconds).
+    pub fn now(&self) -> i64 {
+        (self.clock)()
     }
 
     /// Stores (or replaces) a secret. The value is never logged.

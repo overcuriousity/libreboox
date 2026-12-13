@@ -5,6 +5,7 @@
 //! `SyncGatewaySession` cookie). Everything else goes on to the owner UI, whose fallback records it.
 
 pub mod account;
+pub mod ai;
 pub mod blip;
 pub mod cluster;
 pub mod envelope;
@@ -32,6 +33,9 @@ pub enum Route {
     Companion,
     /// The path with `/api/v2`, `/api/1` and `/api` stripped.
     Account(String),
+    /// An AI route [`ai::owns`] takes: the API-relative path ([`api_key`]), or the raw path of the
+    /// one root route (`/compatible-mode/v1/files`).
+    Ai(String),
     Blip,
     Oss,
     LogSink,
@@ -193,8 +197,9 @@ const TABLE: &[(Scope, Match, Category)] = &[
     (Api, Under("/screenSavers"), Refused),
     (Api, Under("/mottos"), Refused),
     (Api, Under("/poetries"), Refused),
-    // AI / Assistant, meeting minutes, book parsing, speech recognition: refused for now (spec
-    // §6.2.5, §6.7).
+    // AI / Assistant, meeting minutes, book parsing, speech recognition: the paths `ai::owns` takes
+    // are answered there (spec §6.2.5); everything else below these stays refused (live speech,
+    // meeting push, `service/volc`: spec §6.7).
     (Api, Under("/service/ai"), Refused),
     (Api, Is("/ai/prompt/list"), Refused),
     (Api, Under("/bookparse"), Refused),
@@ -250,6 +255,17 @@ fn listed(path: &str) -> Option<Category> {
     })
 }
 
+/// The key [`ai::owns`] takes for this request, if it takes it: the API-relative path, or the raw
+/// path for the one root route. The root route is not taken below the API, nor API routes at the
+/// root.
+fn ai_key<'a>(method: &Method, path: &'a str) -> Option<&'a str> {
+    if path == ai::FILES {
+        return ai::owns(method, path).map(|_| path);
+    }
+    let key = api_key(path)?;
+    (key != ai::FILES && ai::owns(method, key).is_some()).then_some(key)
+}
+
 /// Paths of the main API that go to the account API (Alexandria `service.go` `Owns`).
 const ACCOUNT_PREFIXES: [&str; 8] = [
     "/api/1",
@@ -261,6 +277,11 @@ const ACCOUNT_PREFIXES: [&str; 8] = [
     "/api/devices",
     "/api/userPowers",
 ];
+
+/// Whether `path` goes to the account API (below one of [`ACCOUNT_PREFIXES`]).
+fn account_route(path: &str) -> bool {
+    ACCOUNT_PREFIXES.iter().any(|p| strip_segments(path, p).is_some_and(|r| r.starts_with('/')))
+}
 
 pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> Route {
     if path == "/generate_204" {
@@ -290,12 +311,15 @@ pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> R
     if *method == Method::GET && path == "/sink/data/api/certificates/findByNameWithKey" {
         return Route::CloudCertificates;
     }
+    if let Some(key) = ai_key(method, path) {
+        return Route::Ai(key.to_owned());
+    }
     match listed(path) {
         Some(Category::Telemetry) => return Route::Telemetry,
         Some(_) => return Route::Refused,
         None => {}
     }
-    if ACCOUNT_PREFIXES.iter().any(|p| strip_segments(path, p).is_some_and(|r| r.starts_with('/'))) {
+    if account_route(path) {
         return Route::Account(account_path(path).to_owned());
     }
     Route::Unknown
@@ -420,7 +444,7 @@ impl Boox {
 
 /// Middleware around the owner UI: a recognised BOOX request is answered here, anything else goes on.
 /// No trace layer: paths and queries must not be logged. No body limit here: the handlers cap what
-/// they read (JSON at 64 KiB in later tasks; blobs and the WebSocket tunnel stream).
+/// they read (JSON at 64 KiB; the AI routes by `ai::LIMITS`; blobs and the WebSocket tunnel stream).
 pub async fn dispatch(State(b): State<Boox>, req: Request, next: Next) -> Response {
     let auth = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     match classify(req.method(), req.uri().path(), auth, &b.ids) {
@@ -457,6 +481,7 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::Companion => crate::companion::handle(st, req).await,
         Route::Account(path) if powers::owns(req.method(), &path) => powers::handle(st, &path, req).await,
         Route::Account(path) => account::handle(st, &path, req).await,
+        Route::Ai(key) => ai::handle(st, &key, req).await,
         Route::Blip => blip::handle(st, req).await,
         Route::Oss => oss::handle(st, req).await,
         Route::TemplateHub => templates::hub(st, req.method(), req.headers()).await,
@@ -496,6 +521,7 @@ mod tests {
     #[test]
     fn classify_table() {
         let a = |p: &str| Route::Account(p.to_owned());
+        let ai_ = |p: &str| Route::Ai(p.to_owned());
         let cases: &[(Method, &str, Option<&str>, Route)] = &[
             (Method::POST, "/api/1/users/signin", None, a("/users/signin")),
             (Method::GET, "/api/v2/users/me", None, a("/users/me")),
@@ -508,7 +534,7 @@ mod tests {
             (Method::GET, "/", None, Route::Unknown),
             (Method::POST, "/api/1/statistics/update", None, Route::Telemetry),
             (Method::GET, "/api/1/apks", None, Route::Refused),
-            (Method::GET, "/api/v2/service/ai/conversation", None, Route::Refused),
+            (Method::GET, "/api/v2/service/ai/conversation", None, ai_("/service/ai/conversation")),
             (Method::POST, "/api/v1/companion/enroll", None, Route::Companion),
             (Method::GET, "/wp-login.php", None, Route::Unknown),
             // Beyond the brief's table.
@@ -536,7 +562,7 @@ mod tests {
             (Method::POST, "/api/myScriptActives", None, Route::Refused),
             (Method::GET, "/api/1/firmware/update", None, Route::Refused),
             (Method::POST, "/api/1/appDatas/uploadData", None, Route::Refused),
-            (Method::POST, "/compatible-mode/v1/files", None, Route::Refused),
+            (Method::POST, "/compatible-mode/v1/files", None, ai_("/compatible-mode/v1/files")),
             (Method::GET, "/api/1/apksx", None, a("/apksx")),
             (Method::POST, "/api/1/betaGroups/queryBeta", None, Route::Refused),
             (Method::GET, "/api/1/faqs/category/list", None, Route::Telemetry),
@@ -559,6 +585,33 @@ mod tests {
             (Method::GET, "/healthz", None, Route::Unknown),
             (Method::POST, "/generate_204", None, Route::Unknown),
             (Method::HEAD, "/generate_204", None, Route::Generate204),
+            // The AI routes (Task A4): what `ai::owns` takes, before the table.
+            (Method::POST, "/api/1/service/sendMessageWithStream", None, ai_("/service/sendMessageWithStream")),
+            (Method::POST, "/api/1/service/ai/meetings/push", None, Route::Refused),
+            (Method::GET, "/api/1/service/asr/token", None, Route::Refused),
+            (Method::GET, "/api/v2/users/anonymousId", None, ai_("/users/anonymousId")),
+            (Method::POST, "/api/v2/users/anonymousId", None, a("/users/anonymousId")),
+            (
+                Method::GET,
+                "/api/v2/service/ai/conversation/c1/record/",
+                None,
+                ai_("/service/ai/conversation/c1/record"),
+            ),
+            (Method::GET, "/api/v2/service/ai/conversation/c1/x", None, Route::Refused),
+            (Method::PATCH, "/api/v2/service/ai/conversation", None, Route::Refused),
+            (Method::GET, "/api/v2/service/ai/modelConfig", Some("Bearer x"), ai_("/service/ai/modelConfig")),
+            (Method::GET, "/api/1/api/1/service/asr/languages", None, ai_("/service/asr/languages")),
+            (Method::GET, "/api/1/service/asr/result/5e3a91c0", None, ai_("/service/asr/result/5e3a91c0")),
+            (Method::GET, "/api/1/service/asr/result", None, Route::Refused),
+            (Method::GET, "/compatible-mode/v1/files", None, Route::Refused),
+            (Method::POST, "/api/1/compatible-mode/v1/files", None, a("/compatible-mode/v1/files")),
+            (Method::POST, "/compatible-mode/v1/files/", None, Route::Unknown),
+            (Method::GET, "/service/ai/modelConfig", None, Route::Unknown),
+            (Method::POST, "/api/1/service/translate", None, ai_("/service/translate")),
+            (Method::POST, "/api/1/service/translateX", None, a("/service/translateX")),
+            (Method::GET, "/api/1/ai/prompt/list", None, ai_("/ai/prompt/list")),
+            (Method::GET, "/api/v2/bookparse/record/12345678", None, ai_("/bookparse/record/12345678")),
+            (Method::GET, "/api/v2/bookparse/record", None, Route::Refused),
         ];
         for (m, p, auth, want) in cases {
             assert_eq!(&classify(m, p, *auth, &ids()), want, "{m} {p} {auth:?}");

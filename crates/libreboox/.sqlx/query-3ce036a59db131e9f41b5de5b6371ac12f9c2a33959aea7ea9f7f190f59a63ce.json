@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", name AS \"name!\", doc_id AS \"doc_id!\", engine AS \"engine!\", model AS \"model!\",\n                      book_info AS \"book_info!\", created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n               FROM ai_conversation\n               WHERE (?1 = '' OR instr(lower(name), lower(?1)) > 0)\n                 AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND id < ?3))\n               ORDER BY updated_at DESC, id DESC LIMIT ?4",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "doc_id!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "doc_id"
+          }
+        }
+      },
+      {
+        "name": "engine!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "engine"
+          }
+        }
+      },
+      {
+        "name": "model!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "book_info!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "book_info"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ai_conversation",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3ce036a59db131e9f41b5de5b6371ac12f9c2a33959aea7ea9f7f190f59a63ce"
+}

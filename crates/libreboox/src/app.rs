@@ -83,6 +83,8 @@ impl AppState {
         companion_apk.status().await;
         let mut ai = crate::ai::AiState::default();
         ai.capture = crate::ai::capture::Capture::new(&cfg.data_dir, settings.clone());
+        // No job survives a restart: a poll reads "failed", never "generating" forever.
+        crate::ai::jobs::fail_unfinished(&store).await?;
         Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache, companion_apk, ai })
     }
 }
@@ -108,6 +110,8 @@ pub(crate) fn assets() -> &'static (&'static AssetSet, Router) {
 /// security stack, where the owner pages sit behind sessions and the fallback records the request.
 pub async fn build(st: AppState) -> Result<Router, Error> {
     let dep = st.cfg.kit.deployment()?;
+    // Old AI jobs and files go now and hourly, by the store's clock (a test's, if it set one).
+    crate::ai::jobs::start_pruning(&st.store).await;
     let sessions = oc_kit::session::session_layer(st.store.pool(), APP, &dep).await?;
     let auth = st.auth.clone();
     let owner = Router::new()

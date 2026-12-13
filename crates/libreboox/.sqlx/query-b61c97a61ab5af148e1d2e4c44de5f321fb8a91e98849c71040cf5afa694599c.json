@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT id AS \"id!\", conversation AS \"conversation!\", account AS \"account!\", content AS \"content!\",\n                      status AS \"status!\", fields AS \"fields!\", created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n               FROM ai_record WHERE conversation = ?1 AND (?2 IS NULL OR seq < ?2)\n               ORDER BY seq DESC LIMIT ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "name": "conversation!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "conversation"
+          }
+        }
+      },
+      {
+        "name": "account!",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "content!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "content"
+          }
+        }
+      },
+      {
+        "name": "status!",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "status"
+          }
+        }
+      },
+      {
+        "name": "fields!",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "fields"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at!",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ai_record",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b61c97a61ab5af148e1d2e4c44de5f321fb8a91e98849c71040cf5afa694599c"
+}

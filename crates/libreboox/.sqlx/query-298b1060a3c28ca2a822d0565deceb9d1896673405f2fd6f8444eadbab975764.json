@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ai_conversation (id, name, doc_id, engine, model, book_info, created_at, updated_at)\n               VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, '{}'), ?7, ?7)\n               ON CONFLICT (id) DO UPDATE SET\n                 name = CASE WHEN ?2 = '' THEN name ELSE ?2 END,\n                 doc_id = CASE WHEN ?3 = '' THEN doc_id ELSE ?3 END,\n                 engine = CASE WHEN ?4 = '' THEN engine ELSE ?4 END,\n                 model = CASE WHEN ?5 = '' THEN model ELSE ?5 END,\n                 book_info = COALESCE(?6, book_info),\n                 updated_at = ?7",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "298b1060a3c28ca2a822d0565deceb9d1896673405f2fd6f8444eadbab975764"
+}
