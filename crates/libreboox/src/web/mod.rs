@@ -2,6 +2,7 @@
 //! sign-in and uses the everyday profile.
 
 mod account;
+mod ai;
 mod blocklist;
 mod devices;
 mod integrations;
@@ -121,6 +122,7 @@ pub fn routes() -> Router<AppState> {
         .route("/", get(home))
         .merge(devices::routes())
         .merge(integrations::routes())
+        .merge(ai::routes())
         .merge(tablet_apps::routes())
         .merge(setup::routes())
         .merge(blocklist::routes())

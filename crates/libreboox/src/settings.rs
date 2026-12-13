@@ -34,6 +34,92 @@ pub struct NextcloudAccount {
     pub user: String,
 }
 
+/// A BOOX AI feature, each served by one upstream model (see [`AiSettings::model_for`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Feature {
+    Chat,
+    Vision,
+    Translation,
+    Summary,
+    Minutes,
+    Transcription,
+}
+
+/// The upstream model per feature; empty means "not set" (some fall back to another, see
+/// [`AiSettings::model_for`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FeatureModels {
+    pub chat: String,
+    pub vision: String,
+    pub translation: String,
+    pub summary: String,
+    pub minutes: String,
+    pub transcription: String,
+}
+
+/// A model the tablet's model picker shows, served by `upstream`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabletModel {
+    /// 8 lowercase hex digits.
+    pub id: String,
+    pub name: String,
+    pub upstream: String,
+    /// The picker's preselection; at most one model has it.
+    pub default: bool,
+}
+
+/// A prompt the tablet lists for a scene; `template` may hold `{author}`, `{book}`, `{text}`,
+/// `{lang}` and `{words}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Prompt {
+    /// Unique; letters, digits, `-`, `_` and `.` only (it is part of a URL path).
+    pub name: String,
+    pub title: String,
+    pub scene: String,
+    pub template: String,
+}
+
+/// The owner's OpenAI-compatible endpoint and what it serves. The API key is in the secret table
+/// ([`AI_KEY`]), never here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    /// The base including `/v1`.
+    pub endpoint: Option<Url>,
+    pub models: FeatureModels,
+    pub tablet_models: Vec<TabletModel>,
+    pub prompts: Vec<Prompt>,
+    /// Body capture is on until this time (Unix seconds).
+    pub capture_until: Option<i64>,
+}
+
+impl AiSettings {
+    /// The upstream model for a feature: `None` without an endpoint or when the feature's model
+    /// (after its fallback) is empty. Translation and Summary fall back to Chat, Minutes to Vision.
+    pub fn model_for(&self, f: Feature) -> Option<&str> {
+        self.endpoint.as_ref()?;
+        let m = &self.models;
+        let s: &str = match f {
+            Feature::Chat => &m.chat,
+            Feature::Vision => &m.vision,
+            Feature::Translation if m.translation.is_empty() => &m.chat,
+            Feature::Translation => &m.translation,
+            Feature::Summary if m.summary.is_empty() => &m.chat,
+            Feature::Summary => &m.summary,
+            Feature::Minutes if m.minutes.is_empty() => &m.vision,
+            Feature::Minutes => &m.minutes,
+            Feature::Transcription => &m.transcription,
+        };
+        (!s.is_empty()).then_some(s)
+    }
+}
+
+/// The secret-table id of the AI endpoint's API key.
+pub const AI_KEY: &str = "ai:api-key";
+/// The secret-table id of the key the tablet uploads books with (`/compatible-mode/v1/files`).
+pub const AI_FILES_KEY: &str = "ai:files-key";
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Integrations {
     pub templates: TemplateSource,
@@ -42,12 +128,14 @@ pub struct Integrations {
     /// Replaces the default `<public_url>/generate_204`.
     pub captive_portal_url: Option<Url>,
     pub nextcloud: Vec<NextcloudAccount>,
+    pub ai: AiSettings,
 }
 
 const K_TEMPLATES: &str = "templates";
 const K_NTP: &str = "ntp_override";
 const K_CAPTIVE: &str = "captive_portal_url";
 pub const K_NEXTCLOUD: &str = "nextcloud";
+const K_AI: &str = "ai";
 
 struct Inner {
     current: RwLock<Arc<Integrations>>,
@@ -75,6 +163,14 @@ pub enum Field {
     NextcloudHttp,
     TemplatePath,
     TemplateAccount,
+    /// The AI endpoint is not an http or https address.
+    AiEndpoint,
+    /// The AI endpoint is plain http outside the local network.
+    AiEndpointHttp,
+    /// A per-feature or tablet model is refused.
+    AiModel,
+    /// A prompt is refused.
+    AiPrompt,
 }
 
 fn invalid(field: Field, msg: String) -> Error {
@@ -193,6 +289,7 @@ impl Integrations {
                 format!("The Nextcloud address of {:?} must use https outside the local network.", a.label),
             ));
         }
+        self.ai.validate()?;
         match &self.templates {
             TemplateSource::None => {}
             TemplateSource::Local(p) if !p.is_absolute() => {
@@ -215,6 +312,76 @@ impl Integrations {
     }
 }
 
+/// Longest model name, tablet model name and prompt title or name accepted.
+const MAX_NAME: usize = 200;
+/// Longest prompt template accepted (64 KiB).
+const MAX_TEMPLATE: usize = 64 * 1024;
+
+fn plain(s: &str, max: usize) -> bool {
+    s.len() <= max && !s.chars().any(char::is_control)
+}
+
+/// A prompt name or scene: 1 to 64 letters, digits, `-`, `_` or `.`.
+fn is_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+impl AiSettings {
+    fn validate(&self) -> Result<(), Error> {
+        if let Some(u) = &self.endpoint {
+            if !is_http(u) {
+                return Err(invalid(Field::AiEndpoint, format!("The AI endpoint must be http or https; got {u}.")));
+            }
+            // The API key goes along as a bearer token: in clear only inside the owner's network.
+            if u.scheme() == "http" && !is_local_host(u) {
+                return Err(invalid(
+                    Field::AiEndpointHttp,
+                    "The AI endpoint must use https outside the local network.".into(),
+                ));
+            }
+        }
+        let m = &self.models;
+        for name in [&m.chat, &m.vision, &m.translation, &m.summary, &m.minutes, &m.transcription] {
+            if !plain(name, MAX_NAME) || name.trim() != name {
+                return Err(invalid(Field::AiModel, "A model name is too long or holds control characters.".into()));
+            }
+        }
+        for (i, t) in self.tablet_models.iter().enumerate() {
+            let id_ok = t.id.len() == 8 && t.id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if !id_ok || self.tablet_models[..i].iter().any(|o| o.id == t.id) {
+                return Err(invalid(Field::AiModel, "A tablet model has a bad or repeated id.".into()));
+            }
+            if t.name.trim().is_empty() || t.upstream.trim().is_empty() {
+                return Err(invalid(Field::AiModel, "Enter a name and the endpoint's model.".into()));
+            }
+            if !plain(&t.name, MAX_NAME) || !plain(&t.upstream, MAX_NAME) {
+                return Err(invalid(Field::AiModel, "A model name is too long or holds control characters.".into()));
+            }
+        }
+        if self.tablet_models.iter().filter(|t| t.default).count() > 1 {
+            return Err(invalid(Field::AiModel, "Only one tablet model can be the default.".into()));
+        }
+        for (i, p) in self.prompts.iter().enumerate() {
+            if p.name.is_empty() || p.template.trim().is_empty() {
+                return Err(invalid(Field::AiPrompt, "Enter a name and a template.".into()));
+            }
+            if !is_token(&p.name) || !is_token(&p.scene) {
+                return Err(invalid(
+                    Field::AiPrompt,
+                    "Use only letters, digits, - _ and . in a prompt's name and scene.".into(),
+                ));
+            }
+            if !plain(&p.title, MAX_NAME) || p.template.len() > MAX_TEMPLATE || p.template.contains('\0') {
+                return Err(invalid(Field::AiPrompt, "The prompt's title or template is too long.".into()));
+            }
+            if self.prompts[..i].iter().any(|o| o.name == p.name) {
+                return Err(invalid(Field::AiPrompt, format!("A prompt named {:?} exists already.", p.name)));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Settings {
     pub async fn load(store: &Store) -> Result<Self, Error> {
         let rows: Vec<(String, String)> = sqlx::query!(r#"SELECT key AS "key!", value FROM setting"#)
@@ -230,6 +397,7 @@ impl Settings {
             ntp_override: decode(&rows, K_NTP, &mut bad).flatten(),
             captive_portal_url: decode(&rows, K_CAPTIVE, &mut bad).flatten(),
             nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
+            ai: decode(&rows, K_AI, &mut bad).unwrap_or_default(),
         };
         Ok(Self(Arc::new(Inner {
             current: RwLock::new(Arc::new(integ)),
@@ -277,6 +445,7 @@ impl Settings {
             serde_json::to_string(&next.captive_portal_url),
         )?;
         put(K_NEXTCLOUD, old.nextcloud != next.nextcloud, serde_json::to_string(&next.nextcloud))?;
+        put(K_AI, old.ai != next.ai, serde_json::to_string(&next.ai))?;
         let (this, store, now) = (self.clone(), store.clone(), (store.clock)());
         tokio::spawn(async move {
             let _guard = guard;

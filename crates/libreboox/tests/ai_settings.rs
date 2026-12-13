@@ -1,0 +1,454 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! Integrations → AI: the endpoint, its key, the per-feature models, the tablet's model list and
+//! prompts, "Test connection", and `ai::upstream`, through the finished app.
+
+mod support;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use axum::body::Body;
+use axum::extract::connect_info::MockConnectInfo;
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::Response;
+use http_body_util::BodyExt;
+use libreboox::ai::upstream;
+use libreboox::app::{AppState, build};
+use libreboox::error::Error;
+use libreboox::settings::{AI_KEY, AiSettings, Feature, FeatureModels, Field, Prompt, TabletModel};
+use libreboox::web::Health;
+use support::fake_ai::{FakeAi, Script};
+use tower::ServiceExt;
+
+const HOST: &str = "libreboox.test";
+const ORIGIN: &str = "https://libreboox.test";
+const KEY: &str = "sk-secret-1";
+const NOW: i64 = 1_800_000_000;
+
+struct Harness {
+    app: axum::Router,
+    st: AppState,
+    cookie: String,
+}
+
+async fn harness(dir: &std::path::Path, signed_in: bool) -> Harness {
+    let path = dir.join("libreboox.toml");
+    let toml = format!(
+        "public_url = \"{ORIGIN}\"\ndata_dir = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:9\"\n",
+        dir.join("data")
+    );
+    std::fs::write(&path, toml).unwrap();
+    let cfg = libreboox::config::load(&path).unwrap();
+    let mut st = AppState::open(cfg).await.unwrap();
+    let now = Arc::new(AtomicI64::new(NOW));
+    st.store = st.store.clone().with_clock(Arc::new(move || now.load(Ordering::SeqCst)));
+    let password = libreboox::web::ensure_owner(st.store.pool()).await.unwrap().unwrap();
+    let app = build(st.clone()).await.unwrap().layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
+    let mut h = Harness { app, st, cookie: String::new() };
+    if signed_in {
+        let form = format!("username=owner&password={}&next=/", enc(&password));
+        let r = h
+            .req(Method::POST, "/auth/sign-in")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(form))
+            .unwrap();
+        let res = h.send(r).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        h.cookie = res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
+    }
+    h
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+fn form(pairs: &[(&str, &str)]) -> String {
+    let mut s = url::form_urlencoded::Serializer::new(String::new());
+    for (k, v) in pairs {
+        s.append_pair(k, v);
+    }
+    s.finish()
+}
+
+async fn text(res: Response) -> String {
+    String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+}
+
+impl Harness {
+    fn req(&self, method: Method, uri: &str) -> axum::http::request::Builder {
+        let mut b = Request::builder().method(method.clone()).uri(uri).header(header::HOST, HOST);
+        if !self.cookie.is_empty() {
+            b = b.header(header::COOKIE, &self.cookie);
+        }
+        if method != Method::GET {
+            b = b.header(header::ORIGIN, ORIGIN);
+        }
+        b
+    }
+
+    async fn send(&self, r: Request<Body>) -> Response {
+        self.app.clone().oneshot(r).await.unwrap()
+    }
+
+    async fn post(&self, uri: &str, body: &str) -> Response {
+        let r = self
+            .req(Method::POST, uri)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header("hx-request", "true")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        self.send(r).await
+    }
+
+    /// The page, after checking it is a 200 that passes `oc-check`.
+    async fn page(&self) -> String {
+        let r = self.req(Method::GET, "/integrations/ai").header(header::ACCEPT, "text/html").body(Body::empty());
+        let res = self.send(r.unwrap()).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = text(res).await;
+        let findings = oc_check::check_html_for(&html, ORIGIN);
+        assert!(findings.is_empty(), "{findings:?}");
+        html
+    }
+
+    /// A form's answer: a 200 htmx fragment, not cached, that passes `oc-check`.
+    async fn fragment(&self, uri: &str, body: &str) -> String {
+        let res = self.post(uri, body).await;
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store", "{uri}");
+        let html = text(res).await;
+        let findings = oc_check::check_html_for(&html, ORIGIN);
+        assert!(findings.is_empty(), "{uri}: {findings:?}");
+        html
+    }
+
+    fn ai(&self) -> AiSettings {
+        self.st.settings.current().ai.clone()
+    }
+
+    async fn save(&self, endpoint: &str, chat: &str, vision: &str) -> String {
+        self.fragment(
+            "/integrations/ai",
+            &form(&[
+                ("endpoint", endpoint),
+                ("chat", chat),
+                ("vision", vision),
+                ("translation", ""),
+                ("summary", ""),
+                ("minutes", ""),
+                ("transcription", ""),
+            ]),
+        )
+        .await
+    }
+}
+
+fn refused(r: Result<(), Error>) -> Field {
+    match r {
+        Err(Error::Invalid { field, .. }) => field,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn defaults_are_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let ai = h.ai();
+    assert_eq!(ai, AiSettings::default());
+    assert!(ai.endpoint.is_none());
+    assert_eq!(ai.model_for(Feature::Chat), None);
+    assert!(upstream(&h.st, Feature::Chat).await.unwrap().is_none());
+    assert!(h.st.ai.health().is_none());
+    let html = h.page().await;
+    assert!(html.contains("Off"), "{html}");
+    // A model without an endpoint is still off.
+    h.st.settings.update(&h.st.store, |i| i.ai.models.chat = "c".into()).await.unwrap();
+    assert_eq!(h.ai().model_for(Feature::Chat), None);
+    assert!(upstream(&h.st, Feature::Chat).await.unwrap().is_none());
+}
+
+#[test]
+fn model_fallbacks() {
+    let ai = AiSettings {
+        endpoint: Some("http://10.0.0.5:8000/v1".parse().unwrap()),
+        models: FeatureModels { chat: "c".into(), vision: "v".into(), ..FeatureModels::default() },
+        ..AiSettings::default()
+    };
+    assert_eq!(ai.model_for(Feature::Chat), Some("c"));
+    assert_eq!(ai.model_for(Feature::Vision), Some("v"));
+    assert_eq!(ai.model_for(Feature::Translation), Some("c"));
+    assert_eq!(ai.model_for(Feature::Summary), Some("c"));
+    assert_eq!(ai.model_for(Feature::Minutes), Some("v"));
+    assert_eq!(ai.model_for(Feature::Transcription), None);
+
+    let own = AiSettings {
+        models: FeatureModels {
+            chat: "c".into(),
+            vision: String::new(),
+            translation: "t".into(),
+            summary: "s".into(),
+            minutes: "m".into(),
+            transcription: "w".into(),
+        },
+        ..ai
+    };
+    assert_eq!(own.model_for(Feature::Translation), Some("t"));
+    assert_eq!(own.model_for(Feature::Summary), Some("s"));
+    assert_eq!(own.model_for(Feature::Minutes), Some("m"));
+    assert_eq!(own.model_for(Feature::Transcription), Some("w"));
+    assert_eq!(own.model_for(Feature::Vision), None, "empty is off");
+}
+
+#[tokio::test]
+async fn endpoint_http_only_on_local_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let set = |u: &'static str| {
+        let st = h.st.clone();
+        async move { st.settings.update(&st.store, |i| i.ai.endpoint = Some(u.parse().unwrap())).await }
+    };
+    set("http://10.0.0.5:8000/v1").await.unwrap();
+    set("https://ai.example.org/v1").await.unwrap();
+    assert_eq!(refused(set("http://ai.example.org/v1").await), Field::AiEndpointHttp);
+    assert_eq!(refused(set("ftp://ai.example.org/v1").await), Field::AiEndpoint);
+    assert_eq!(h.ai().endpoint.unwrap().as_str(), "https://ai.example.org/v1");
+
+    // Through the form: the refusal is shown at the address and nothing changes.
+    let html = h.save("http://ai.example.org/v1", "c", "").await;
+    assert!(html.contains("Use https"), "{html}");
+    let html = h.save("not a url", "c", "").await;
+    assert!(html.contains("Use an http or https address."), "{html}");
+    assert_eq!(h.ai().endpoint.unwrap().as_str(), "https://ai.example.org/v1");
+    assert_eq!(h.ai().models.chat, "");
+    let html = h.save("http://10.0.0.5:8000/v1", "c", "").await;
+    assert!(html.contains("Saved"), "{html}");
+    assert_eq!(h.ai().endpoint.unwrap().as_str(), "http://10.0.0.5:8000/v1");
+    assert_eq!(h.ai().models.chat, "c");
+}
+
+#[tokio::test]
+async fn key_is_stored_never_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let empty = h.page().await;
+    assert!(empty.contains("type=\"password\"") && empty.contains("autocomplete=\"new-password\""), "{empty}");
+    let mut seen = vec![h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await];
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY));
+    seen.push(h.page().await);
+    assert!(seen[1].contains("Stored"), "{}", seen[1]);
+    let rows: Vec<String> =
+        sqlx::query_scalar!(r#"SELECT value AS "v!" FROM setting"#).fetch_all(h.st.store.pool()).await.unwrap();
+    assert!(rows.iter().all(|r| !r.contains(KEY)), "{rows:?}");
+    seen.push(h.save("https://ai.example.org/v1", "c", "").await);
+    for html in &seen {
+        assert!(!html.contains(KEY) && !html.contains("secret-1"), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn key_replace_and_remove() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.save("https://ai.example.org/v1", "c", "").await;
+    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
+    h.fragment("/integrations/ai/key", &form(&[("key", "sk-other-2")])).await;
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some("sk-other-2"));
+    let html = h.fragment("/integrations/ai/key", &form(&[("key", "")])).await;
+    assert!(!html.contains("Stored"), "{html}");
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None);
+    let (up, model) = upstream(&h.st, Feature::Chat).await.unwrap().expect("keyless endpoints are allowed");
+    assert_eq!(model, "c");
+    assert_eq!(up.base.as_str(), "https://ai.example.org/v1/");
+}
+
+#[tokio::test]
+async fn prompt_name_and_template_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let p = |name: &str, template: &str| Prompt {
+        name: name.into(),
+        title: "T".into(),
+        scene: "conversation".into(),
+        template: template.into(),
+    };
+    let add = |pr: Prompt| {
+        let st = h.st.clone();
+        async move { st.settings.update(&st.store, |i| i.ai.prompts.push(pr)).await }
+    };
+    assert_eq!(refused(add(p("", "x")).await), Field::AiPrompt);
+    assert_eq!(refused(add(p("sum", "")).await), Field::AiPrompt);
+    add(p("sum", "Sum up {text}")).await.unwrap();
+    assert_eq!(refused(add(p("sum", "again")).await), Field::AiPrompt, "names are unique");
+
+    // The form: refusals are shown, a second save of a name replaces it.
+    let html = h
+        .fragment("/integrations/ai/prompts", &form(&[("name", ""), ("title", "x"), ("scene", ""), ("template", "y")]))
+        .await;
+    assert!(html.contains("Enter a name"), "{html}");
+    let html = h
+        .fragment(
+            "/integrations/ai/prompts",
+            &form(&[("name", "sum"), ("title", "Summary"), ("scene", ""), ("template", "Short: {text}")]),
+        )
+        .await;
+    assert!(html.contains("Summary"), "{html}");
+    let prompts = h.ai().prompts;
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].template, "Short: {text}");
+    assert_eq!(prompts[0].scene, "conversation", "scene defaults to conversation");
+
+    let html = h.fragment("/integrations/ai/prompts/sum/remove", "").await;
+    assert!(html.contains("Undo"), "{html}");
+    assert!(h.ai().prompts.is_empty());
+}
+
+#[tokio::test]
+async fn one_default_tablet_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", "llama3:8b")])).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Smart"), ("upstream", "qwen")])).await;
+    let models = h.ai().tablet_models;
+    assert_eq!(models.len(), 2);
+    assert!(models.iter().all(|m| m.id.len() == 8 && m.id.bytes().all(|b| b.is_ascii_hexdigit())), "{models:?}");
+    let (a, b) = (models[0].id.clone(), models[1].id.clone());
+    h.fragment(&format!("/integrations/ai/models/{a}/default"), "").await;
+    let d = |id: &str| h.ai().tablet_models.iter().find(|m| m.id == id).unwrap().default;
+    assert!(d(&a) && !d(&b));
+    h.fragment(&format!("/integrations/ai/models/{b}/default"), "").await;
+    assert!(!d(&a) && d(&b));
+
+    // Two defaults are refused by validation.
+    let r =
+        h.st.settings
+            .update(&h.st.store, |i| i.ai.tablet_models.iter_mut().for_each(|m: &mut TabletModel| m.default = true))
+            .await;
+    assert_eq!(refused(r), Field::AiModel);
+
+    // Remove, then Undo puts it back where it was.
+    let html = h.fragment(&format!("/integrations/ai/models/{a}/remove"), "").await;
+    assert!(html.contains("Removed &#39;Fast&#39;") && html.contains("Undo"), "{html}");
+    assert_eq!(h.ai().tablet_models.len(), 1);
+    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
+    let restore = &restore[..restore.find('"').unwrap()];
+    h.fragment(restore, "").await;
+    assert_eq!(h.ai().tablet_models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Fast", "Smart"]);
+    // A second Undo is too late.
+    assert!(h.fragment(restore, "").await.contains("Undo is no longer possible"));
+    assert_eq!(h.post("/integrations/ai/models/nope/default", "").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn test_connection_reports_models() {
+    let fake = FakeAi::start();
+    fake.script(Script::Models(vec!["c", "v"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.save(&fake.url, "c", "x").await;
+    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
+    let html = h.fragment("/integrations/ai/test", "").await;
+    assert!(html.contains("Working"), "{html}");
+    assert!(html.contains("Not offered by the endpoint"), "x is missing: {html}");
+    assert_eq!(html.matches("Not offered by the endpoint").count(), 1, "c is offered: {html}");
+    assert_eq!(h.st.ai.health(), Some(Health::Working { at: NOW }));
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].path, "/v1/models");
+    assert_eq!(calls[0].auth.as_deref(), Some("Bearer sk-secret-1"));
+    // The state survives a reload.
+    assert!(h.page().await.contains("Working"));
+}
+
+#[tokio::test]
+async fn test_connection_failure_shows_reason_without_key() {
+    let fake = FakeAi::start();
+    fake.script(Script::Status(401));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.save(&fake.url, "c", "").await;
+    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
+    let logs = support::logs::capture();
+    let html = h.fragment("/integrations/ai/test", "").await;
+    assert!(html.contains("Failing"), "{html}");
+    assert!(html.contains("The AI endpoint refused the API key."), "{html}");
+    assert!(!html.contains(KEY), "{html}");
+    assert!(!logs.text().contains(KEY), "{}", logs.text());
+    assert!(matches!(h.st.ai.health(), Some(Health::Failing { .. })));
+    let page = h.page().await;
+    assert!(page.contains("Failing") && page.contains("refused the API key") && !page.contains(KEY), "{page}");
+}
+
+#[tokio::test]
+async fn nothing_calls_out_unconfigured() {
+    let fake = FakeAi::start();
+    fake.script(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
+    let html = h.fragment("/integrations/ai/test", "").await;
+    assert!(html.contains("Not set up"), "{html}");
+    h.page().await;
+    assert!(fake.calls().is_empty());
+    assert!(h.st.ai.health().is_none());
+}
+
+#[tokio::test]
+async fn edit_applies_without_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.save("https://ai.example.org/v1", "c", "").await;
+    assert_eq!(upstream(&h.st, Feature::Chat).await.unwrap().unwrap().1, "c");
+    h.save("https://ai.example.org/v1", "c2", "").await;
+    assert_eq!(upstream(&h.st, Feature::Chat).await.unwrap().unwrap().1, "c2");
+    assert_eq!(upstream(&h.st, Feature::Translation).await.unwrap().unwrap().1, "c2");
+    assert!(upstream(&h.st, Feature::Vision).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn ai_page_passes_oc_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(dir.path(), true).await;
+    h.save("https://ai.example.org/v1", "c", "").await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", "llama3:8b")])).await;
+    h.fragment(
+        "/integrations/ai/prompts",
+        &form(&[("name", "sum"), ("title", "Summary"), ("scene", "conversation"), ("template", "{book}: {text}")]),
+    )
+    .await;
+    let html = h.page().await;
+    assert!(html.contains("oc-app--everyday"), "{html}");
+    assert!(html.contains("href=\"/integrations\" aria-current=\"page\""), "under the Integrations tab");
+    for s in ["{author}", "{book}", "{text}", "{lang}", "{words}"] {
+        assert_eq!(html.matches(s).count(), 1, "{s} listed once: {html}");
+    }
+    // Owner-entered addresses are data, not links.
+    assert!(html.contains("ai.example.org") && !html.contains("https://ai.example.org"), "{html}");
+    let integ = text(h.send(h.req(Method::GET, "/integrations").body(Body::empty()).unwrap()).await).await;
+    assert!(integ.contains("href=\"/integrations/ai\""), "linked from Integrations");
+
+    h.cookie.clear();
+    let res = h
+        .send(h.req(Method::GET, "/integrations/ai").header(header::ACCEPT, "text/html").body(Body::empty()).unwrap())
+        .await;
+    assert!(res.status().is_redirection(), "{}", res.status());
+    assert!(res.headers()[header::LOCATION].to_str().unwrap().starts_with("/auth/sign-in"));
+    for uri in [
+        "/integrations/ai",
+        "/integrations/ai/key",
+        "/integrations/ai/test",
+        "/integrations/ai/models",
+        "/integrations/ai/models/x/remove",
+        "/integrations/ai/models/x/default",
+        "/integrations/ai/prompts",
+        "/integrations/ai/prompts/x/remove",
+        "/integrations/ai/restore/x",
+    ] {
+        let res = h.post(uri, "endpoint=https%3A%2F%2Fevil.example%2Fv1&key=k&name=n&upstream=u&template=t").await;
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    assert!(h.st.store.secret(AI_KEY).await.unwrap().is_none());
+}

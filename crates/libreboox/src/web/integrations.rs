@@ -1,4 +1,5 @@
-//! Integrations: Nextcloud accounts, the template source, and the values the tablet is given.
+//! Integrations: Nextcloud accounts, the template source, the values the tablet is given, and a
+//! link to the AI settings (`web::ai`).
 //!
 //! App passwords are written to the secret table and never rendered, logged or echoed back.
 //! Account state (working, failing) lives in memory only, so it reads "Not tested" after a restart.
@@ -118,12 +119,16 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         Field::NextcloudHttp => ("url", "Use https. Plain http is accepted only for an address on your own network."),
         Field::TemplatePath => ("path", "Enter an absolute path, like /srv/templates."),
         Field::TemplateAccount => ("account", "Choose a Nextcloud account."),
+        // Refused on the AI page only (`web::ai`).
+        Field::AiEndpoint | Field::AiEndpointHttp | Field::AiModel | Field::AiPrompt => {
+            ("ai", "Check the AI settings.")
+        }
     }
 }
 
 /// Escaped text for an element or attribute. The colon is an entity too: owner-entered addresses
 /// are shown as data, never as links, and `oc-check` reads a literal `https://` as a link.
-fn addr(s: &str) -> Html {
+pub(super) fn addr(s: &str) -> Html {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -139,14 +144,14 @@ fn addr(s: &str) -> Html {
     Html::raw(o)
 }
 
-fn badge(kind: &str, icon: Icon, word: &str) -> Html {
+pub(super) fn badge(kind: &str, icon: Icon, word: &str) -> Html {
     Html::raw(format!(
         "<span class=\"oc-status oc-status--{kind}\">{}<span>{word}</span></span>",
         icon.sized(IconSize::Row)
     ))
 }
 
-fn utc(at: i64) -> String {
+pub(super) fn utc(at: i64) -> String {
     format!("{} UTC", when(Some(at)))
 }
 
@@ -210,6 +215,8 @@ struct View {
     ntp_default: String,
     blocklist: &'static str,
     blocklist_hosts: &'static str,
+    /// The AI endpoint's state in one word.
+    ai: &'static str,
     errors: Vec<(&'static str, String)>,
 }
 
@@ -271,6 +278,7 @@ fn view(st: &AppState, d: Draft) -> View {
         ntp_default: DEFAULT_NTP.join(", "),
         blocklist: super::blocklist::LIST,
         blocklist_hosts: super::blocklist::HOSTS,
+        ai: super::ai::state_word(st),
         errors: d.errors,
     }
 }
@@ -282,7 +290,7 @@ fn answer(st: &AppState, d: Draft, notices: Vec<Notice>) -> Response {
     Html::join(parts).into_response()
 }
 
-fn done(text: String) -> Notice {
+pub(super) fn done(text: String) -> Notice {
     Notice::success(text).autohide(oc_kit::trash::UNDO_MS)
 }
 
@@ -323,7 +331,7 @@ fn new_id() -> String {
 
 /// The address as the form shows it again after a refusal: user info (a second copy of the
 /// credentials) removed, whether or not the address parses.
-fn without_userinfo(s: &str) -> String {
+pub(super) fn without_userinfo(s: &str) -> String {
     let s = s.trim();
     if let Ok(mut u) = Url::parse(s)
         && u.has_host()

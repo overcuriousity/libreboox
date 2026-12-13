@@ -45,6 +45,8 @@ pub struct AppState {
     pub template_cache: crate::boox::template_source::TemplateCache,
     /// The companion APK shipped in the release bundle (`[app] companion_apk`).
     pub companion_apk: crate::bundled::BundledCompanion,
+    /// The AI features' runtime state: client, limits, the endpoint's last check, running streams.
+    pub ai: crate::ai::AiState,
 }
 
 impl AppState {
@@ -79,7 +81,8 @@ impl AppState {
         // Inspected now so the log says what setup will install; again whenever the file changes.
         let companion_apk = crate::bundled::BundledCompanion::new(cfg.companion_apk.clone());
         companion_apk.status().await;
-        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache, companion_apk })
+        let ai = crate::ai::AiState::default();
+        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache, companion_apk, ai })
     }
 }
 
