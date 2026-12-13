@@ -15,7 +15,7 @@
 //! The PDF is parsed and written only in the child `libreboox annotate` ([`run_child`]), started by
 //! [`annotate`] with the limits of `libreboox extract` (see [`crate::ai::extract`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
@@ -314,7 +314,9 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     let bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
     // lopdf reads a copy without `/XRefStm`; `load_hidden` adds what those streams list, and the
     // update is written after the original bytes.
-    let doc = Document::load_mem(&hide_xrefstm(&bytes)).map_err(|_| AnnotateError("unreadable PDF"))?;
+    let (copy, renamed) = hide_xrefstm(&bytes);
+    let doc = Document::load_mem(&copy).map_err(|_| AnnotateError("unreadable PDF"))?;
+    drop(copy);
     if doc.is_encrypted() || doc.was_encrypted() {
         return Err(AnnotateError("encrypted PDF"));
     }
@@ -324,6 +326,7 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
         return Err(AnnotateError("PDF object numbers exhausted"));
     }
     let (doc, xrefstm) = load_hidden(&bytes, doc)?;
+    let doc = restore_renamed(&bytes, doc, &renamed)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
     if pages.is_empty() {
         return Err(AnnotateError("PDF has no pages"));
@@ -539,8 +542,9 @@ fn section_dict(buf: &[u8], at: usize) -> Option<(bool, DictInts)> {
 /// itself (strictly, unbounded); [`load_hidden`] reads them from the original bytes. Every
 /// `trailer` keyword counts, whatever chain is followed; [`save`] refuses output that would carry
 /// a renamed byte.
-fn hide_xrefstm(bytes: &[u8]) -> Vec<u8> {
+fn hide_xrefstm(bytes: &[u8]) -> (Vec<u8>, Vec<usize>) {
     let mut copy = bytes.to_vec();
+    let mut renamed = Vec::new();
     let mut from = 0;
     while let Some(found) = bytes[from..].windows(7).position(|w| w == b"trailer") {
         let at = from + found + 7;
@@ -548,10 +552,61 @@ fn hide_xrefstm(bytes: &[u8]) -> Vec<u8> {
             && let Some((_, pos)) = dict.get(b"XRefStm".as_slice())
         {
             copy[*pos..*pos + 8].copy_from_slice(HIDDEN_KEY);
+            renamed.push(*pos);
         }
         from = at;
     }
-    copy
+    (copy, renamed)
+}
+
+/// `doc` with every object whose bytes hold a position [`hide_xrefstm`] renamed (a `trailer`
+/// look-alike inside an object, e.g. in a string) read again from the original `bytes`, and with
+/// it every object stored in it when it is an object stream: nothing lopdf read from the renamed
+/// copy reaches the output. An object's bytes run from its offset to the next object's.
+fn restore_renamed(bytes: &[u8], doc: Document, renamed: &[usize]) -> Result<Document, AnnotateError> {
+    use lopdf::xref::XrefEntry;
+    if renamed.is_empty() {
+        return Ok(doc);
+    }
+    let head = bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
+    let buf = &bytes[head..];
+    let mut by_offset: Vec<(u32, ObjectId)> = Vec::new();
+    for (id, e) in &doc.reference_table.entries {
+        if let XrefEntry::Normal { offset, generation } = e {
+            by_offset.push((*offset, (*id, *generation)));
+        }
+    }
+    by_offset.sort_unstable();
+    let mut hit = BTreeSet::new();
+    for p in renamed.iter().filter_map(|p| p.checked_sub(head)) {
+        let p = u32::try_from(p).unwrap_or(u32::MAX);
+        if let Some(i) = by_offset.partition_point(|(o, _)| *o <= p).checked_sub(1) {
+            hit.insert(by_offset[i].1);
+        }
+    }
+    let mut ids: BTreeSet<ObjectId> = hit.iter().copied().collect();
+    for (id, e) in &doc.reference_table.entries {
+        if let XrefEntry::Compressed { container, .. } = e
+            && hit.iter().any(|h| h.0 == *container)
+        {
+            ids.insert((*id, 0));
+        }
+    }
+    let mut reader = lopdf::Reader {
+        buffer: buf,
+        document: doc,
+        encryption_state: None,
+        raw_objects: BTreeMap::new(),
+        password: None,
+        strict: false,
+    };
+    for id in ids {
+        if reader.document.objects.contains_key(&id) {
+            let obj = reader.get_object(id, &mut HashSet::new()).map_err(|_| AnnotateError("unreadable PDF"))?;
+            reader.document.objects.insert(id, obj);
+        }
+    }
+    Ok(reader.document)
 }
 
 /// Where the newest cross-reference section starts, found as lopdf finds it: the last `%%EOF` in
@@ -1808,7 +1863,7 @@ mod tests {
         let (b, c) = (std::fs::read(path("b.pdf")).unwrap(), std::fs::read(path("c.pdf")).unwrap());
         assert!(b.starts_with(&original) && c.starts_with(&b));
         // Loaded as libreboox loads it, page 4 carries both strokes.
-        let doc = Document::load_mem(&hide_xrefstm(&c)).unwrap();
+        let doc = Document::load_mem(&hide_xrefstm(&c).0).unwrap();
         let (doc, _) = load_hidden(&c, doc).unwrap();
         let names: Vec<_> =
             annots(&doc, (4, 0)).iter().map(|a| a.get(b"NM").unwrap().as_str().unwrap().to_vec()).collect();
@@ -1914,8 +1969,8 @@ mod tests {
         assert!(std::fs::read(&out).unwrap().starts_with(&benign));
     }
 
-    /// A page holding a string that looks like a trailer with `/XRefStm` would carry the renamed
-    /// key into the output: refused instead.
+    /// A page holding a string that looks like a trailer with `/XRefStm` is annotated, read from
+    /// the original bytes: its string unchanged, no renamed key written.
     #[test]
     fn renamed_key_never_written() {
         let b = book();
@@ -1924,9 +1979,16 @@ mod tests {
         page.set("LbxNote", Object::string_literal("trailer<</XRefStm 5>>"));
         doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
         doc.save(b.path()).unwrap();
+        let original = std::fs::read(b.path()).unwrap();
         let s = [stroke("k", &b.key(1), 2, &[(1.0, 1.0, 1.0)])];
-        assert!(annotate_pdf(&b.path(), &s, &b.out()).is_err());
-        assert!(!b.out().exists());
+        assert_eq!(annotate_pdf(&b.path(), &s, &b.out()).unwrap().unplaced, 0);
+        let out = std::fs::read(b.out()).unwrap();
+        assert!(out.starts_with(&original));
+        let update = &out[original.len()..];
+        assert!(!update.windows(7).any(|w| w == b"XRefSt_"), "renamed key written");
+        assert!(update.windows(23).any(|w| w == b"(trailer<</XRefStm 5>>)"), "string changed");
+        let doc = Document::load(b.out()).unwrap();
+        assert_eq!(annots(&doc, b.pages[0]).len(), 1);
     }
 
     /// Trailing bytes after a hidden stream's entries are ignored, plain or compressed.
