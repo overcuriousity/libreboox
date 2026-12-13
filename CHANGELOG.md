@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- Books from WebDAV folders appear in the BOOX cloud library (guide section 14). **Integrations, Library** takes folders (each with **Include subfolders**, off by default: 10 levels, 10 000 books, hidden names skipped) and a check interval (5 to 1440 minutes, default 30), with **Check now**. EPUB and PDF only, up to 512 MiB, one way (nothing is written to WebDAV), identical content added once, changed content is a new book, removed files leave their books. The tablet still has to confirm it (`docs/qualification/phase3c-library-checklist.md`).
+
 ### Changed
 
 - The web interface says WebDAV instead of Nextcloud (any WebDAV server works; Nextcloud is only an example address), the routes are `/integrations/webdav*`, and the password field no longer says "app password" (an app password is still the better choice where offered). Stored accounts, passwords and the template source keep working unchanged.

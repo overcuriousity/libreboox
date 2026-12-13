@@ -436,6 +436,29 @@ The tablet's AI features run on your own OpenAI-compatible endpoint (any server 
 - Keys, tokens, passwords, device ids and the values of other request headers are replaced by `[removed]`. The rule is broad and may hide more than needed, for example an OSS object `key`.
 - Turn it off and **Delete files** after the test. The files hold your prompts and the AI's answers.
 
+## 14. Books from WebDAV folders
+
+EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on the tablet. A tap downloads and opens them.
+
+**Set up:** add a WebDAV account first (**Integrations**), then **Integrations**, **Library**.
+- **Folder**: pick the account and enter the folder; **Add folder**. Any number of folders.
+- **Include subfolders**: off by default. Off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
+- **Check every (minutes)**: 5 to 1440, default 30. **Check now** runs a pass at once. One pass runs at a time.
+
+**What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped ("too large"), and so is one that is not a valid EPUB or PDF.
+
+**One way.** libreboox only lists and downloads from WebDAV. It never writes, moves or deletes there. Deleting a book on the tablet leaves the WebDAV file alone.
+
+**Changes**
+- Identical content is added once, whatever its name or folder.
+- A file with changed content is a new book; the old one stays.
+- A file removed from WebDAV, or a folder removed from the list, leaves its books in the library.
+- A file still being uploaded is skipped and tried again at the next check.
+- libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
+- libreboox cannot see books already stored on the tablet. The same book copied there by hand may appear twice.
+
+The status under the form lists each folder with its last check, the 20 newest books and the skipped files by reason.
+
 ## Logs and privacy
 
 - Keep the default log level in production. With `RUST_LOG=debug`, oc-kit's trace layer logs the URIs of requests the owner UI answers, unknown paths included, and those paths can carry account ids or keys.
