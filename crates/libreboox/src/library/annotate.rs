@@ -301,15 +301,15 @@ fn page_with_annots(doc: &Document, page: ObjectId, names: &HashSet<Vec<u8>>) ->
 /// streams, signatures and everything else of the original stay as they were. Only a file whose
 /// `%PDF-` header is not at its first byte (the offsets of an update would not line up) is
 /// rewritten whole instead (a signature does not survive that). A hybrid-reference file is read
-/// with the objects of its hidden cross-reference stream ([`load_hybrid`]); one whose stream cannot
-/// be read is refused.
+/// with the objects of its hidden cross-reference streams ([`load_hidden`]); one whose stream
+/// cannot be read is refused.
 ///
 /// Strokes whose page key names no page are counted as unplaced, and so are the strokes of a page
 /// whose `/Annots` is not an array; when nothing is drawn, `out` is a byte copy of the original.
 /// Blocking; the server uses [`annotate`].
 pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<AnnotateReport, AnnotateError> {
-    let mut bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
-    let mut doc = Document::load_mem(&bytes).map_err(|_| AnnotateError("unreadable PDF"))?;
+    let bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
+    let doc = Document::load_mem(&bytes).map_err(|_| AnnotateError("unreadable PDF"))?;
     if doc.is_encrypted() || doc.was_encrypted() {
         return Err(AnnotateError("encrypted PDF"));
     }
@@ -318,9 +318,7 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     if size > i64::from(OBJECT_MAX) {
         return Err(AnnotateError("PDF object numbers exhausted"));
     }
-    if doc.trailer.has(b"XRefStm") {
-        doc = load_hybrid(&mut bytes, doc)?;
-    }
+    let (doc, xrefstm) = load_hidden(&bytes, doc)?;
     let pages: Vec<ObjectId> = doc.get_pages().into_values().collect();
     if pages.is_empty() {
         return Err(AnnotateError("PDF has no pages"));
@@ -370,8 +368,11 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
         dict.set("Annots", annots);
         update.objects.insert(page, Object::Dictionary(dict));
     }
-    let written =
-        if report.strokes == 0 { std::fs::copy(original, out).map(|_| ()) } else { save(bytes, doc, update, out) };
+    let written = if report.strokes == 0 {
+        std::fs::copy(original, out).map(|_| ())
+    } else {
+        save(bytes, doc, update, xrefstm, out)
+    };
     if written.is_err() {
         let _ = std::fs::remove_file(out);
         return Err(AnnotateError("cannot write the PDF"));
@@ -379,44 +380,213 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     Ok(report)
 }
 
-/// A hybrid-reference file (a cross-reference table whose trailer also names a cross-reference
-/// stream, `/XRefStm`, and has no `/Prev`) loaded with every object. lopdf 0.42 reads an
-/// `/XRefStm` only in a trailer that has a `/Prev`, so objects listed only in that stream (often
-/// pages inside object streams) would be unknown. The file is therefore read again with a small
-/// section appended in memory: an empty table whose trailer has `/Prev` (the original table) and the
-/// original's `/XRefStm`, so lopdf merges the stream's entries, compressed objects included. The
-/// appended bytes are taken off again; the returned document carries the original's trailer and
-/// cross-reference offset, so the update is written after the original bytes as usual. A stream
-/// that cannot be read refuses the file.
-fn load_hybrid(bytes: &mut Vec<u8>, original: Document) -> Result<Document, AnnotateError> {
+/// A hybrid-reference file: a cross-reference table section whose trailer also names a
+/// cross-reference stream (`/XRefStm`) listing more objects, often pages inside object streams.
+/// lopdf 0.42 reads an `/XRefStm` only from the newest trailer and only when it has a `/Prev`, so
+/// such objects may be unknown to it (an original hybrid file, libreboox's own update of one, or an
+/// update by someone else that did not repeat `/XRefStm`).
+///
+/// This walks the `/Prev` chain in the raw bytes, reading each section's trailer (or cross-reference
+/// stream dictionary) itself, and collects every `/XRefStm`, newest first. Each of those streams is
+/// read and decoded here, and its entries are merged into lopdf's cross-reference table for every
+/// object number lopdf does not know yet (newest stream first); those objects, compressed ones
+/// included, are then loaded with lopdf's own `Reader`. Returns the newest `/XRefStm`, which the
+/// update's trailer repeats. A stream that cannot be read refuses the file.
+fn load_hidden(bytes: &[u8], mut doc: Document) -> Result<(Document, Option<i64>), AnnotateError> {
     const REFUSED: AnnotateError = AnnotateError("unsupported cross-reference form");
-    let t = &original.trailer;
-    let stream = t.get(b"XRefStm").and_then(Object::as_i64).map_err(|_| REFUSED)?;
-    let (root, generation) = t.get(b"Root").and_then(Object::as_reference).map_err(|_| REFUSED)?;
-    let size = t.get(b"Size").and_then(Object::as_i64).unwrap_or(i64::from(original.max_id) + 1);
     // lopdf counts offsets from the `%PDF-` header.
-    let header = bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
-    let len = bytes.len();
-    let at = len - header + 1;
-    let shim = format!(
-        "\nxref\n0 1\n0000000000 65535 f\r\ntrailer\n<</Size {size}/Root {root} {generation} R/Prev {}/XRefStm {stream}>>\nstartxref\n{at}\n%%EOF\n",
-        original.xref_start
-    );
-    bytes.extend_from_slice(shim.as_bytes());
-    let loaded = Document::load_mem(bytes);
-    bytes.truncate(len);
-    let mut doc = loaded.map_err(|_| REFUSED)?;
-    if doc.is_encrypted() || doc.was_encrypted() {
-        return Err(AnnotateError("encrypted PDF"));
+    let buf = &bytes[bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0)..];
+    let mut streams = Vec::new();
+    let mut seen = HashSet::new();
+    let mut at = Some(i64::try_from(doc.xref_start).map_err(|_| REFUSED)?);
+    while let Some(offset) = at.filter(|o| seen.insert(*o)) {
+        if seen.len() > 10_000 {
+            return Err(REFUSED);
+        }
+        let dict = usize::try_from(offset).ok().and_then(|o| section_dict(buf, o)).ok_or(REFUSED)?;
+        if let Some(x) = dict_int(dict, b"/XRefStm") {
+            streams.push(x);
+        }
+        at = dict_int(dict, b"/Prev");
     }
-    doc.xref_start = original.xref_start;
-    doc.trailer = original.trailer;
-    Ok(doc)
+    let Some(&newest) = streams.first() else {
+        return Ok((doc, None));
+    };
+    let mut added = Vec::new();
+    for x in streams {
+        for (id, entry) in xref_stream_entries(buf, x).ok_or(REFUSED)? {
+            if doc.reference_table.get(id).is_none() {
+                if let lopdf::xref::XrefEntry::Normal { generation, .. } = entry {
+                    added.push((id, generation));
+                } else {
+                    added.push((id, 0));
+                }
+                doc.reference_table.insert(id, entry);
+            }
+        }
+    }
+    let mut reader = lopdf::Reader {
+        buffer: buf,
+        document: doc,
+        encryption_state: None,
+        raw_objects: BTreeMap::new(),
+        password: None,
+        strict: false,
+    };
+    for id in added {
+        if reader.document.objects.contains_key(&id) {
+            continue;
+        }
+        let obj = reader.get_object(id, &mut HashSet::new()).map_err(|_| REFUSED)?;
+        reader.document.objects.insert(id, obj);
+    }
+    let mut doc = reader.document;
+    doc.max_id = doc.max_id.max(doc.reference_table.max_id());
+    Ok((doc, Some(newest)))
+}
+
+/// The dictionary of the cross-reference section at `at`: the trailer after a table (`xref`), or
+/// the dictionary of a cross-reference stream object.
+fn section_dict(buf: &[u8], at: usize) -> Option<&[u8]> {
+    let rest = buf.get(at..)?;
+    let rest = &rest[rest.iter().position(|c| !c.is_ascii_whitespace())?..];
+    let from = if rest.starts_with(b"xref") {
+        rest.windows(7).position(|w| w == b"trailer")?
+    } else {
+        rest.windows(3).position(|w| w == b"obj")?
+    };
+    let rest = &rest[from..];
+    let open = rest.windows(2).position(|w| w == b"<<")?;
+    let (mut depth, mut i) = (0usize, open);
+    while i + 1 < rest.len() {
+        match &rest[i..i + 2] {
+            b"<<" => {
+                depth += 1;
+                i += 2;
+            }
+            b">>" => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    return Some(&rest[open..i]);
+                }
+            }
+            _ if rest[i] == b'(' => {
+                // A literal string: skip it, with escapes and nested parentheses.
+                let mut nest = 0usize;
+                while i < rest.len() {
+                    match rest[i] {
+                        b'\\' => i += 1,
+                        b'(' => nest += 1,
+                        b')' => {
+                            nest -= 1;
+                            if nest == 0 {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The non-negative integer after `key` in a dictionary's bytes.
+fn dict_int(dict: &[u8], key: &[u8]) -> Option<i64> {
+    let mut from = 0;
+    while let Some(p) = dict[from..].windows(key.len()).position(|w| w == key) {
+        let after = &dict[from + p + key.len()..];
+        // `/Prev` must not match `/PrevX`.
+        if after.first().is_some_and(|c| c.is_ascii_whitespace() || c.is_ascii_digit()) {
+            let digits: Vec<u8> = after
+                .iter()
+                .skip_while(|c| c.is_ascii_whitespace())
+                .take_while(|c| c.is_ascii_digit())
+                .copied()
+                .collect();
+            return std::str::from_utf8(&digits).ok()?.parse().ok();
+        }
+        from += p + key.len();
+    }
+    None
+}
+
+/// The entries of the cross-reference stream object at `at`.
+fn xref_stream_entries(buf: &[u8], at: i64) -> Option<Vec<(u32, lopdf::xref::XrefEntry)>> {
+    use lopdf::xref::XrefEntry;
+    let at = usize::try_from(at).ok()?;
+    // "<n> <g> obj": the object's number and generation.
+    let head = std::str::from_utf8(buf.get(at..)?.get(..buf.len().saturating_sub(at).min(64))?).ok()?;
+    let mut words = head.split_whitespace();
+    let (n, g): (u32, u16) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
+    let mut doc = Document::new();
+    doc.reference_table.insert(n, XrefEntry::Normal { offset: u32::try_from(at).ok()?, generation: g });
+    let reader = lopdf::Reader {
+        buffer: buf,
+        document: doc,
+        encryption_state: None,
+        raw_objects: BTreeMap::new(),
+        password: None,
+        strict: false,
+    };
+    let obj = reader.get_object((n, g), &mut HashSet::new()).ok()?;
+    let stream = obj.as_stream().ok()?;
+    if stream.dict.get(b"Type").and_then(Object::as_name).ok() != Some(b"XRef".as_slice()) {
+        return None;
+    }
+    let ints = |key: &[u8]| -> Option<Vec<i64>> {
+        stream.dict.get(key).ok()?.as_array().ok()?.iter().map(|o| o.as_i64().ok()).collect()
+    };
+    let w: Vec<usize> = ints(b"W")?.into_iter().map(|v| usize::try_from(v).ok()).collect::<Option<_>>()?;
+    if w.len() != 3 || w.iter().any(|v| *v > 8) {
+        return None;
+    }
+    let size = stream.dict.get(b"Size").and_then(Object::as_i64).ok()?;
+    let index = ints(b"Index").unwrap_or_else(|| vec![0, size]);
+    let content = if stream.dict.has(b"Filter") { stream.decompressed_content().ok()? } else { stream.content.clone() };
+    let field = |b: &[u8]| b.iter().fold(0u64, |v, c| v << 8 | u64::from(*c));
+    let row = w.iter().sum::<usize>();
+    let mut rows = content.chunks_exact(row.max(1));
+    let mut out = Vec::new();
+    for pair in index.chunks(2) {
+        let [start, count] = pair else { return None };
+        for k in 0..*count {
+            let r = rows.next()?;
+            let (a, rest) = r.split_at(w[0]);
+            let (b, c) = rest.split_at(w[1]);
+            let kind = if w[0] == 0 { 1 } else { field(a) };
+            let id = u32::try_from(start + k).ok()?;
+            let entry = match kind {
+                1 => XrefEntry::Normal {
+                    offset: u32::try_from(field(b)).ok()?,
+                    generation: u16::try_from(field(c)).ok()?,
+                },
+                2 => XrefEntry::Compressed {
+                    container: u32::try_from(field(b)).ok()?,
+                    index: u16::try_from(field(c)).ok()?,
+                },
+                _ => continue,
+            };
+            out.push((id, entry));
+        }
+    }
+    Some(out)
 }
 
 /// Writes `update` after the original's `bytes` as an incremental update, or (header not at the
 /// first byte) the whole document with the update merged in.
-fn save(bytes: Vec<u8>, mut doc: Document, mut update: Document, out: &Path) -> std::io::Result<()> {
+fn save(
+    bytes: Vec<u8>,
+    mut doc: Document,
+    mut update: Document,
+    xrefstm: Option<i64>,
+    out: &Path,
+) -> std::io::Result<()> {
     let mut file = std::io::BufWriter::new(std::fs::File::create(out)?);
     if !bytes.starts_with(b"%PDF-") {
         doc.max_id = update.max_id;
@@ -428,11 +598,15 @@ fn save(bytes: Vec<u8>, mut doc: Document, mut update: Document, out: &Path) -> 
     }
     // A fresh trailer: the document's catalog, info and file id, and the previous section.
     let mut trailer = Dictionary::new();
-    // A hybrid file's `/XRefStm` is carried on, so the result can be read whole again.
-    for key in [b"Root".as_slice(), b"Info", b"ID", b"XRefStm"] {
+    for key in [b"Root".as_slice(), b"Info", b"ID"] {
         if let Ok(v) = doc.trailer.get(key) {
             trailer.set(key, v.clone());
         }
+    }
+    // The newest `/XRefStm` of a hybrid file is repeated, so readers (libreboox included) still
+    // find the objects only it lists.
+    if let Some(x) = xrefstm {
+        trailer.set("XRefStm", x);
     }
     trailer.set("Prev", Object::Integer(i64::try_from(doc.xref_start).map_err(std::io::Error::other)?));
     update.trailer = trailer;
@@ -976,6 +1150,11 @@ mod tests {
     /// A hybrid-reference file (classic table plus `/XRefStm`, no `/Prev`) whose second page and
     /// its object stream are listed only in the hidden cross-reference stream.
     fn hybrid() -> Vec<u8> {
+        hybrid_with(false)
+    }
+
+    /// [`hybrid`], its cross-reference stream Flate-compressed when `deflate` is set.
+    fn hybrid_with(deflate: bool) -> Vec<u8> {
         let mut o = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n".to_vec();
         let mut at = std::collections::BTreeMap::new();
         let obj = |o: &mut Vec<u8>, at: &mut BTreeMap<u32, usize>, n: u32, body: &[u8]| {
@@ -1006,7 +1185,22 @@ mod tests {
         entries.push(1);
         entries.extend(u32::try_from(o.len()).unwrap().to_be_bytes());
         entries.extend(0u16.to_be_bytes());
-        let mut xs = format!("<</Type/XRef/Size 7/W[1 4 2]/Index[4 3]/Length {}>>stream\n", entries.len()).into_bytes();
+        // Compressed: 100 free entries more (objects 7 to 106), so deflating pays.
+        let (size, filter, index) = if deflate {
+            for _ in 0..100 {
+                entries.extend([0u8; 7]);
+            }
+            let mut st = Stream::new(dictionary! {}, entries);
+            st.compress().unwrap();
+            assert!(st.dict.has(b"Filter"), "compressed");
+            entries = st.content;
+            (107, "/Filter/FlateDecode", "4 3 7 100")
+        } else {
+            (7, "", "4 3")
+        };
+        let mut xs =
+            format!("<</Type/XRef/Size {size}/W[1 4 2]/Index[{index}]{filter}/Length {}>>stream\n", entries.len())
+                .into_bytes();
         xs.extend_from_slice(&entries);
         xs.extend_from_slice(b"\nendstream");
         obj(&mut o, &mut at, 6, &xs);
@@ -1016,7 +1210,7 @@ mod tests {
             o.extend_from_slice(format!("{:010} 00000 n\r\n", at[&n]).as_bytes());
         }
         o.extend_from_slice(
-            format!("trailer\n<</Size 7/Root 1 0 R/XRefStm {}>>\nstartxref\n{xref}\n%%EOF\n", at[&6]).as_bytes(),
+            format!("trailer\n<</Size {size}/Root 1 0 R/XRefStm {}>>\nstartxref\n{xref}\n%%EOF\n", at[&6]).as_bytes(),
         );
         o
     }
@@ -1069,6 +1263,80 @@ mod tests {
             let text = format!("{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
             assert!(q.status.success(), "qpdf: {text}");
         }
+    }
+
+    fn qpdf_clean(f: &Path) {
+        if let Ok(q) = std::process::Command::new("qpdf").arg("--check").arg(f).output() {
+            let text = format!("{}{}", String::from_utf8_lossy(&q.stdout), String::from_utf8_lossy(&q.stderr));
+            assert!(q.status.success(), "qpdf {f:?}: {text}");
+        }
+    }
+
+    /// A compressed hidden cross-reference stream is read too.
+    #[test]
+    fn hybrid_deflated_xrefstm() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let bytes = hybrid_with(true);
+        assert!(bytes.windows(12).any(|w| w == b"/FlateDecode"));
+        std::fs::write(&input, &bytes).unwrap();
+        qpdf_clean(&input);
+        let s = [stroke("z", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0);
+        qpdf_clean(&out);
+    }
+
+    /// Three generations of libreboox's output of a hybrid file: twice on the visible page, then on
+    /// the page listed only in the original's hidden stream, which is still found.
+    #[test]
+    fn hybrid_three_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let gens: Vec<PathBuf> = (0..4).map(|i| dir.path().join(format!("{i}.pdf"))).collect();
+        std::fs::write(&gens[0], hybrid()).unwrap();
+        let on = |page: &str, id: &str| stroke(id, &page_key(page), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)]);
+        let rounds = [
+            vec![on("pdf-3-0", "a")],
+            vec![on("pdf-3-0", "a"), on("pdf-3-0", "b")],
+            vec![on("pdf-3-0", "a"), on("pdf-3-0", "b"), on("pdf-4-0", "c")],
+        ];
+        for (i, strokes) in rounds.iter().enumerate() {
+            let r = annotate_pdf(&gens[i], strokes, &gens[i + 1]).unwrap();
+            assert_eq!(r.unplaced, 0, "generation {}", i + 1);
+            assert!(std::fs::read(&gens[i + 1]).unwrap().starts_with(&std::fs::read(&gens[i]).unwrap()));
+            qpdf_clean(&gens[i + 1]);
+        }
+        let doc = Document::load(&gens[3]).unwrap();
+        assert_eq!(annots(&doc, (3, 0)).len(), 2);
+        assert_eq!(annots(&doc, (4, 0)).len(), 1);
+    }
+
+    /// A hybrid file someone else updated without repeating `/XRefStm`: the older trailer's stream
+    /// still makes the hidden page known.
+    #[test]
+    fn hybrid_older_trailer_xrefstm() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let mut bytes = hybrid();
+        let prev = {
+            let at = bytes.windows(9).rposition(|w| w == b"startxref").unwrap() + 10;
+            std::str::from_utf8(&bytes[at..]).unwrap().split_whitespace().next().unwrap().to_owned()
+        };
+        // Their update: an Info dictionary, a table and a trailer without /XRefStm.
+        let info = bytes.len();
+        bytes.extend_from_slice(b"7 0 obj\n<</Producer(someone else)>>\nendobj\n");
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n7 1\n{info:010} 00000 n\r\n").as_bytes());
+        bytes.extend_from_slice(
+            format!("trailer\n<</Size 8/Root 1 0 R/Info 7 0 R/Prev {prev}>>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
+        std::fs::write(&input, &bytes).unwrap();
+        qpdf_clean(&input);
+        let s = [stroke("h", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        let r = annotate_pdf(&input, &s, &out).unwrap();
+        assert_eq!(r, AnnotateReport { pages: 1, strokes: 1, unplaced: 0 });
+        assert!(std::fs::read(&out).unwrap().starts_with(&bytes));
+        qpdf_clean(&out);
+        assert_eq!(annots(&Document::load(&out).unwrap(), (4, 0)).len(), 1);
     }
 
     /// A hybrid file with bytes before its header is rewritten whole, hidden objects included,
