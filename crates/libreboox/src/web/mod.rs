@@ -141,6 +141,8 @@ pub(crate) struct Ctx {
     pub user: User,
     pub prefs: Prefs,
     pub source: PrefsSource,
+    /// While AI capture is on: when it ends (Unix seconds). Every page announces it.
+    pub capture_until: Option<i64>,
 }
 
 impl FromRequestParts<AppState> for Ctx {
@@ -151,7 +153,8 @@ impl FromRequestParts<AppState> for Ctx {
             CurrentUser::from_request_parts(parts, st).await.map_err(IntoResponse::into_response)?;
         let PagePrefs(prefs, source) =
             PagePrefs::from_request_parts(parts, st).await.map_err(IntoResponse::into_response)?;
-        Ok(Ctx { user, prefs, source })
+        let capture_until = st.ai.capture.until((st.store.clock)());
+        Ok(Ctx { user, prefs, source, capture_until })
     }
 }
 
@@ -171,8 +174,9 @@ fn tabs(current: &str) -> Vec<Tab> {
 pub(crate) fn everyday(ctx: &Ctx, current: &str, title: &str, body: Html) -> Page {
     let mut top = TopBar::new(BRANDING, HOME, ctx.prefs, Some(ctx.user.clone()));
     top.nav = tabs(current);
+    let banner = ai::banner(ctx.capture_until, false);
     let mut page =
-        Page::new(title, Profile::Everyday, top, Html::join([body, Html::raw(crate::app::FOOTER)]), ctx.source);
+        Page::new(title, Profile::Everyday, top, Html::join([banner, body, Html::raw(crate::app::FOOTER)]), ctx.source);
     page.tabbar = Some(TabBar { items: tabs(current) });
     page
 }

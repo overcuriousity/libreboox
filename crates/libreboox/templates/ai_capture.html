@@ -1,0 +1,17 @@
+<section id="ai-capture" class="oc-stack" aria-labelledby="ai-capture-head"{% if oob %} hx-swap-oob="true"{% endif %}>
+    <h2 class="oc-text-section" id="ai-capture-head">Capture</h2>
+    <div aria-live="polite">{{ state }}</div>
+    <p class="oc-secondary">Records the tablet's AI requests and answers for 24 hours, to check what it sends.</p>
+    <details>
+      <summary>What is recorded</summary>
+      <p>Each AI request and answer: route, direction, status, content type and language headers, and bodies up to 256 KiB. Keys, account and device identifiers, audio, books and images are left out.</p>
+      <p>Files: <span class="oc-mono">ai-capture/</span> in the data directory, one per day, readable by libreboox only. Capture stops at 64 MiB and turns itself off after 24 hours. The files stay until you delete them.</p>
+    </details>
+    <p>{{ files }}</p>
+    <div class="oc-form__actions">
+      <form hx-post="/integrations/ai/capture" hx-swap="none"><input type="hidden" name="capture" value="{% if on %}off{% else %}on{% endif %}"><button type="submit" class="oc-btn">{% if on %}Turn off{% else %}Turn on{% endif %}</button></form>
+      {%- if has_files %}
+      <button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/capture/delete" hx-swap="none">Delete files</button>
+      {%- endif %}
+    </div>
+</section>

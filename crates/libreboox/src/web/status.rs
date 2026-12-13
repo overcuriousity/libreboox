@@ -59,7 +59,7 @@ fn state(ok: bool) -> Html {
 }
 
 /// Binary units, one decimal from KiB up.
-fn size(bytes: i64) -> String {
+pub(super) fn size(bytes: i64) -> String {
     const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
     if bytes < 1024 {
         return format!("{bytes} B");

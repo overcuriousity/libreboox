@@ -81,7 +81,8 @@ impl AppState {
         // Inspected now so the log says what setup will install; again whenever the file changes.
         let companion_apk = crate::bundled::BundledCompanion::new(cfg.companion_apk.clone());
         companion_apk.status().await;
-        let ai = crate::ai::AiState::default();
+        let mut ai = crate::ai::AiState::default();
+        ai.capture = crate::ai::capture::Capture::new(&cfg.data_dir, settings.clone());
         Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache, companion_apk, ai })
     }
 }
