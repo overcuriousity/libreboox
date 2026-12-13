@@ -403,14 +403,15 @@ fn load_hidden(bytes: &[u8], mut doc: Document) -> Result<(Document, Option<i64>
     let mut sections = Vec::new();
     let mut seen = HashSet::new();
     let mut at = Some(i64::try_from(doc.xref_start).map_err(|_| REFUSED)?);
-    while let Some(offset) = at.filter(|o| seen.insert(*o)) {
-        if seen.len() > 10_000 {
+    while let Some(offset) = at {
+        // A chain that loops (or is absurdly long) is broken: refused.
+        if !seen.insert(offset) || seen.len() > 10_000 {
             return Err(REFUSED);
         }
         let offset = usize::try_from(offset).map_err(|_| REFUSED)?;
         let (table, dict) = section_dict(buf, offset).ok_or(REFUSED)?;
-        sections.push((offset, table, dict_int(dict, b"/XRefStm")));
-        at = dict_int(dict, b"/Prev");
+        sections.push((offset, table, dict.get(b"XRefStm".as_slice()).copied()));
+        at = dict.get(b"Prev".as_slice()).copied();
     }
     let Some(newest) = sections.iter().find_map(|s| s.2) else {
         return Ok((doc, None));
@@ -499,76 +500,167 @@ fn table_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::XrefEnt
     Some(out)
 }
 
-/// The dictionary of the cross-reference section at `at`: the trailer after a table (`xref`), or
-/// the dictionary of a cross-reference stream object.
-fn section_dict(buf: &[u8], at: usize) -> Option<(bool, &[u8])> {
+/// The cross-reference section at `at`: whether it is a table, and the integer entries of its
+/// dictionary (the `trailer` after a table, or the cross-reference stream's dictionary).
+fn section_dict(buf: &[u8], at: usize) -> Option<(bool, HashMap<Vec<u8>, i64>)> {
     let rest = buf.get(at..)?;
     let rest = &rest[rest.iter().position(|c| !c.is_ascii_whitespace())?..];
     let table = rest.starts_with(b"xref");
     let from = if table {
-        rest.windows(7).position(|w| w == b"trailer")?
+        rest.windows(7).position(|w| w == b"trailer")? + 7
     } else {
-        rest.windows(3).position(|w| w == b"obj")?
+        rest.windows(3).position(|w| w == b"obj")? + 3
     };
-    let rest = &rest[from..];
-    let open = rest.windows(2).position(|w| w == b"<<")?;
-    let (mut depth, mut i) = (0usize, open);
-    while i + 1 < rest.len() {
-        match &rest[i..i + 2] {
-            b"<<" => {
-                depth += 1;
-                i += 2;
-            }
-            b">>" => {
-                depth -= 1;
-                i += 2;
-                if depth == 0 {
-                    return Some((table, &rest[open..i]));
-                }
-            }
-            _ if rest[i] == b'(' => {
-                // A literal string: skip it, with escapes and nested parentheses.
-                let mut nest = 0usize;
-                while i < rest.len() {
-                    match rest[i] {
-                        b'\\' => i += 1,
-                        b'(' => nest += 1,
-                        b')' => {
-                            nest -= 1;
-                            if nest == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-                i += 1;
-            }
-            _ => i += 1,
-        }
-    }
-    None
+    parse_dict(rest, from, 0).map(|(_, d)| (table, d))
 }
 
-/// The non-negative integer after `key` in a dictionary's bytes.
-fn dict_int(dict: &[u8], key: &[u8]) -> Option<i64> {
-    let mut from = 0;
-    while let Some(p) = dict[from..].windows(key.len()).position(|w| w == key) {
-        let after = &dict[from + p + key.len()..];
-        // `/Prev` must not match `/PrevX`.
-        if after.first().is_some_and(|c| c.is_ascii_whitespace() || c.is_ascii_digit()) {
-            let digits: Vec<u8> = after
-                .iter()
-                .skip_while(|c| c.is_ascii_whitespace())
-                .take_while(|c| c.is_ascii_digit())
-                .copied()
-                .collect();
-            return std::str::from_utf8(&digits).ok()?.parse().ok();
+/// PDF whitespace and delimiters.
+fn is_space(c: u8) -> bool {
+    matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'\x0c' | 0)
+}
+
+fn is_regular(c: u8) -> bool {
+    !is_space(c) && !matches!(c, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
+}
+
+/// Skips whitespace and comments.
+fn skip_space(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() {
+        if is_space(b[i]) {
+            i += 1;
+        } else if b[i] == b'%' {
+            while i < b.len() && !matches!(b[i], b'\r' | b'\n') {
+                i += 1;
+            }
+        } else {
+            break;
         }
-        from += p + key.len();
     }
-    None
+    i
+}
+
+/// The end of the run of regular characters at `i`.
+fn regular_end(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && is_regular(b[i]) {
+        i += 1;
+    }
+    i
+}
+
+/// The dictionary starting at `i` (after whitespace), read as PDF tokens: where it ends, and its
+/// top-level entries whose value is a plain integer (not a reference). Strings, hex strings,
+/// comments, arrays and nested dictionaries are skipped whole.
+fn parse_dict(b: &[u8], i: usize, depth: usize) -> Option<(usize, HashMap<Vec<u8>, i64>)> {
+    let mut i = skip_space(b, i);
+    if depth > 32 || !b.get(i..)?.starts_with(b"<<") {
+        return None;
+    }
+    i += 2;
+    let mut out = HashMap::new();
+    loop {
+        i = skip_space(b, i);
+        if b.get(i..)?.starts_with(b">>") {
+            return Some((i + 2, out));
+        }
+        if b[i] != b'/' {
+            return None;
+        }
+        let end = regular_end(b, i + 1);
+        let key = b[i + 1..end].to_vec();
+        let (next, int) = parse_value(b, end, depth)?;
+        if let Some(v) = int {
+            out.insert(key, v);
+        }
+        i = next;
+    }
+}
+
+/// One value at `i`: where it ends, and the number when it is a plain integer.
+fn parse_value(b: &[u8], i: usize, depth: usize) -> Option<(usize, Option<i64>)> {
+    let i = skip_space(b, i);
+    let c = *b.get(i)?;
+    match c {
+        b'<' if b.get(i + 1) == Some(&b'<') => parse_dict(b, i, depth + 1).map(|(e, _)| (e, None)),
+        b'<' => Some((i + b[i..].iter().position(|c| *c == b'>')? + 1, None)),
+        b'(' => {
+            let (mut j, mut nest) = (i, 0usize);
+            loop {
+                match *b.get(j)? {
+                    b'\\' => j += 1,
+                    b'(' => nest += 1,
+                    b')' => {
+                        nest -= 1;
+                        if nest == 0 {
+                            return Some((j + 1, None));
+                        }
+                    }
+                    _ => {}
+                }
+                j += 1;
+            }
+        }
+        b'[' => {
+            if depth > 32 {
+                return None;
+            }
+            let mut j = i + 1;
+            loop {
+                j = skip_space(b, j);
+                if *b.get(j)? == b']' {
+                    return Some((j + 1, None));
+                }
+                j = parse_value(b, j, depth + 1)?.0;
+            }
+        }
+        b'/' => Some((regular_end(b, i + 1), None)),
+        _ if is_regular(c) => {
+            let end = regular_end(b, i);
+            let word = std::str::from_utf8(&b[i..end]).ok()?;
+            let Ok(n) = word.parse::<i64>() else {
+                return Some((end, None)); // a real, true, false or null
+            };
+            // `<n> <g> R` is a reference, not an integer.
+            let j = skip_space(b, end);
+            let g_end = regular_end(b, j);
+            if g_end > j && b[j..g_end].iter().all(u8::is_ascii_digit) {
+                let k = skip_space(b, g_end);
+                if b.get(k) == Some(&b'R') && b.get(k + 1).is_none_or(|c| !is_regular(*c)) {
+                    return Some((k + 1, None));
+                }
+            }
+            Some((end, Some(n)))
+        }
+        _ => None,
+    }
+}
+
+/// A cross-reference stream's decoded bytes, at most `cap` of them. A Flate stream is inflated with
+/// a bounded reader first, so a stream that inflates past `cap` is refused as soon as it passes it;
+/// lopdf then decodes it (filters and PNG predictor). Other filters are decoded by lopdf and
+/// checked after.
+fn xref_stream_content(stream: &Stream, cap: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let flate = match stream.dict.get(b"Filter") {
+        Err(_) => {
+            return (stream.content.len() <= cap).then(|| stream.content.clone());
+        }
+        Ok(Object::Name(n)) => n == b"FlateDecode",
+        Ok(Object::Array(a)) => matches!(a.as_slice(), [Object::Name(n)] if n == b"FlateDecode"),
+        Ok(_) => false,
+    };
+    if flate {
+        let mut inflated = Vec::new();
+        let read = flate2::read::ZlibDecoder::new(stream.content.as_slice())
+            .take(u64::try_from(cap).ok()?.saturating_add(1))
+            .read_to_end(&mut inflated);
+        if read.is_ok() && inflated.len() > cap {
+            return None;
+        }
+        if read.is_ok() && !stream.dict.has(b"DecodeParms") {
+            return Some(inflated);
+        }
+    }
+    stream.decompressed_content().ok().filter(|c| c.len() <= cap)
 }
 
 /// The entries of the cross-reference stream object at `at`.
@@ -604,9 +696,24 @@ fn xref_stream_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::X
     }
     let size = stream.dict.get(b"Size").and_then(Object::as_i64).ok()?;
     let index = ints(b"Index").unwrap_or_else(|| vec![0, size]);
-    let content = if stream.dict.has(b"Filter") { stream.decompressed_content().ok()? } else { stream.content.clone() };
-    let field = |b: &[u8]| b.iter().fold(0u64, |v, c| v << 8 | u64::from(*c));
+    // No more objects than a PDF may have, and no more bytes than those entries need (one more per
+    // row for a PNG predictor): checked before and while inflating.
+    let (mut count, mut highest) = (0i64, 0i64);
+    for pair in index.chunks(2) {
+        let [start, n] = pair else { return None };
+        if *start < 0 || *n < 0 {
+            return None;
+        }
+        count = count.checked_add(*n)?;
+        highest = highest.max(start.checked_add(*n)?.saturating_sub(1));
+    }
+    if count > i64::from(OBJECT_MAX) || highest > i64::from(OBJECT_MAX) {
+        return None;
+    }
     let row = w.iter().sum::<usize>();
+    let cap = usize::try_from(count).ok()?.checked_mul(row + 1)?;
+    let content = xref_stream_content(stream, cap)?;
+    let field = |b: &[u8]| b.iter().fold(0u64, |v, c| v << 8 | u64::from(*c));
     let mut rows = content.chunks_exact(row.max(1));
     let mut out = Vec::new();
     for pair in index.chunks(2) {
@@ -1206,11 +1313,23 @@ mod tests {
     /// A hybrid-reference file (classic table plus `/XRefStm`, no `/Prev`) whose second page and
     /// its object stream are listed only in the hidden cross-reference stream.
     fn hybrid() -> Vec<u8> {
-        hybrid_with(false)
+        hybrid_with(Xs::Plain)
     }
 
-    /// [`hybrid`], its cross-reference stream Flate-compressed when `deflate` is set.
-    fn hybrid_with(deflate: bool) -> Vec<u8> {
+    /// The hidden cross-reference stream of [`hybrid_with`].
+    #[derive(PartialEq)]
+    enum Xs {
+        Plain,
+        /// Flate-compressed, with 100 free entries more.
+        Deflate,
+        /// Three entries declared, but it inflates to 200 000 bytes more.
+        Bomb,
+        /// One free entry more, numbered past the highest object number a PDF may have.
+        HugeIndex,
+    }
+
+    /// [`hybrid`] with another hidden cross-reference stream.
+    fn hybrid_with(mode: Xs) -> Vec<u8> {
         let mut o = b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n".to_vec();
         let mut at = std::collections::BTreeMap::new();
         let obj = |o: &mut Vec<u8>, at: &mut BTreeMap<u32, usize>, n: u32, body: &[u8]| {
@@ -1242,17 +1361,28 @@ mod tests {
         entries.extend(u32::try_from(o.len()).unwrap().to_be_bytes());
         entries.extend(0u16.to_be_bytes());
         // Compressed: 100 free entries more (objects 7 to 106), so deflating pays.
-        let (size, filter, index) = if deflate {
-            for _ in 0..100 {
-                entries.extend([0u8; 7]);
-            }
+        let deflate = |entries: Vec<u8>| {
             let mut st = Stream::new(dictionary! {}, entries);
             st.compress().unwrap();
             assert!(st.dict.has(b"Filter"), "compressed");
-            entries = st.content;
-            (107, "/Filter/FlateDecode", "4 3 7 100")
-        } else {
-            (7, "", "4 3")
+            st.content
+        };
+        let (size, filter, index) = match mode {
+            Xs::Plain => (7, "", "4 3"),
+            Xs::Deflate => {
+                entries.extend([0u8; 700]);
+                entries = deflate(entries);
+                (107, "/Filter/FlateDecode", "4 3 7 100")
+            }
+            Xs::Bomb => {
+                entries.extend(vec![0u8; 200_000]);
+                entries = deflate(entries);
+                (7, "/Filter/FlateDecode", "4 3")
+            }
+            Xs::HugeIndex => {
+                entries.extend([0u8; 7]);
+                (7, "", "4 3 8388608 1")
+            }
         };
         let mut xs =
             format!("<</Type/XRef/Size {size}/W[1 4 2]/Index[{index}]{filter}/Length {}>>stream\n", entries.len())
@@ -1380,12 +1510,61 @@ mod tests {
         assert_eq!(annots(&doc, (3, 0)).len(), 1);
     }
 
+    /// A hidden stream that inflates past what its entries need, or that declares more objects
+    /// than a PDF may have, is refused (quickly: the inflate stops at the cap).
+    #[test]
+    fn hybrid_oversized_xrefstm_refused() {
+        for mode in [Xs::Bomb, Xs::HugeIndex] {
+            let dir = tempfile::tempdir().unwrap();
+            let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+            std::fs::write(&input, hybrid_with(mode)).unwrap();
+            let s = [stroke("b", &page_key("pdf-3-0"), 2, &[(1.0, 1.0, 1.0)])];
+            assert!(annotate_pdf(&input, &s, &out).is_err());
+            assert!(!out.exists());
+        }
+    }
+
+    /// A `/Prev` chain that loops (here: onto itself) refuses the file.
+    #[test]
+    fn prev_cycle_refused() {
+        let b = book();
+        let mut doc = Document::load(b.path()).unwrap();
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let xref = bytes.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+        let at = bytes.windows(9).rposition(|w| w == b"trailer\n<").unwrap() + 8;
+        let at = at + bytes[at..].windows(2).position(|w| w == b"<<").unwrap() + 2;
+        bytes.splice(at..at, format!("/Prev {xref}").bytes());
+        std::fs::write(b.path(), &bytes).unwrap();
+        let s = [stroke("c", &b.key(1), 2, &[(1.0, 1.0, 1.0)])];
+        assert!(annotate_pdf(&b.path(), &s, &b.out()).is_err());
+        assert!(!b.out().exists());
+    }
+
+    /// Keys are read as PDF tokens: `/Prev` and `/XRefStm` inside a string, a hex string or a
+    /// comment, or as a nested dictionary's key, are not the trailer's.
+    #[test]
+    fn trailer_keys_read_as_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let mut bytes = hybrid();
+        let at = bytes.windows(10).rposition(|w| w == b"trailer\n<<").unwrap() + 10;
+        let decoys = "/LbxNote (a /Prev 5 (nested) \\) /XRefStm 9)/LbxHex <2F50726576>/LbxDict<</Prev 7>>%/Prev 3\n";
+        bytes.splice(at..at, decoys.bytes());
+        std::fs::write(&input, &bytes).unwrap();
+        qpdf_clean(&input);
+        let s = [stroke("t", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0);
+        qpdf_clean(&out);
+    }
+
     /// A compressed hidden cross-reference stream is read too.
     #[test]
     fn hybrid_deflated_xrefstm() {
         let dir = tempfile::tempdir().unwrap();
         let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
-        let bytes = hybrid_with(true);
+        let bytes = hybrid_with(Xs::Deflate);
         assert!(bytes.windows(12).any(|w| w == b"/FlateDecode"));
         std::fs::write(&input, &bytes).unwrap();
         qpdf_clean(&input);
