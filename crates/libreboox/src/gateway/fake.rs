@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -32,7 +32,10 @@ pub struct FakeState {
     pub cookie_name: Option<String>,
     /// Documents by id, each with its `_id` and `_rev` (`<n>-fake`).
     pub docs: BTreeMap<String, Value>,
+    /// The sequence of each document's last write (`_changes`).
+    pub seqs: BTreeMap<String, u64>,
     next: u64,
+    seq: u64,
 }
 
 #[derive(Clone)]
@@ -56,6 +59,7 @@ impl FakeGateway {
             .route("/{db}/_user/{name}/_session", delete(delete_user_sessions))
             .route("/{db}/_session", post(create_session))
             .route("/{db}/_session/{id}", delete(delete_session))
+            .route("/{db}/_changes", get(changes))
             .route("/{db}/{id}", get(get_doc).put(put_doc))
             .with_state((db.to_owned(), state.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -80,6 +84,20 @@ impl FakeGateway {
 
     pub fn doc(&self, id: &str) -> Option<Value> {
         self.state.lock().unwrap().docs.get(id).cloned()
+    }
+
+    /// Stores `doc` as document `id` directly (no size limit, no `_rev` check), as the next change.
+    pub fn put_raw(&self, id: &str, mut doc: Value) {
+        let mut s = self.state.lock().unwrap();
+        let rev = format!("{}-fake", s.docs.get(id).map_or(0, |_| 1) + 1);
+        if let Some(o) = doc.as_object_mut() {
+            o.insert("_id".into(), json!(id));
+            o.insert("_rev".into(), json!(rev));
+        }
+        s.docs.insert(id.to_owned(), doc);
+        s.seq += 1;
+        let seq = s.seq;
+        s.seqs.insert(id.to_owned(), seq);
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -219,5 +237,54 @@ async fn put_doc(State(st): St, Path((db, id)): Path<(String, String)>, Json(bod
         o.insert("_rev".into(), json!(rev));
     }
     s.docs.insert(id.clone(), doc);
+    s.seq += 1;
+    let seq = s.seq;
+    s.seqs.insert(id.clone(), seq);
     (StatusCode::CREATED, Json(json!({"id": id, "ok": true, "rev": rev}))).into_response()
+}
+
+/// `GET /{db}/_changes?filter=sync_gateway/bychannel&channels=<c>&include_docs=true&since=&limit=`:
+/// the documents whose `dbId` or `user` is the channel, written after `since`, in sequence order.
+/// Sequences are numbers; `last_seq` is the last one answered, else `since` (0 when empty).
+async fn changes(
+    State(st): St,
+    Path(db): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let mut query: Vec<_> = q.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    query.sort();
+    if let Some(r) = enter(&st, &db, format!("GET /{db}/_changes?{}", query.join("&"))) {
+        return r;
+    }
+    if q.get("filter").map(String::as_str) != Some("sync_gateway/bychannel") {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
+    }
+    let channel = q.get("channels").cloned().unwrap_or_default();
+    let since = q.get("since").cloned().unwrap_or_default();
+    let Ok(from) = (if since.is_empty() { Ok(0) } else { since.parse::<u64>() }) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
+    };
+    let limit = q.get("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(usize::MAX);
+    let docs = q.get("include_docs").map(String::as_str) == Some("true");
+    let s = st.1.lock().unwrap();
+    let mut rows: Vec<(u64, &String)> = s.seqs.iter().map(|(id, n)| (*n, id)).filter(|(n, _)| *n > from).collect();
+    rows.sort();
+    let mut results = Vec::new();
+    let mut last = from;
+    for (n, id) in rows {
+        let doc = &s.docs[id];
+        if doc["dbId"] != json!(channel) && doc["user"] != json!(channel) {
+            continue;
+        }
+        if results.len() >= limit {
+            break;
+        }
+        let mut r = json!({"seq": n, "id": id, "changes": [{"rev": doc["_rev"]}]});
+        if docs {
+            r["doc"] = doc.clone();
+        }
+        results.push(r);
+        last = n;
+    }
+    Json(json!({"results": results, "last_seq": last})).into_response()
 }

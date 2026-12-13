@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! Integrations → AI: the endpoint, its key, the per-feature models, the tablet's model list and
-//! prompts, "Test connection", and `ai::upstream`, through the finished app.
+//! Integrations → AI: the endpoints and their keys, the model lists, the per-feature models, the
+//! tablet's model list and prompts, and `ai::upstream`, through the finished app.
 
 mod support;
 
@@ -14,10 +14,14 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
+use libreboox::ai::client::{ChatRequest, Content, Message, Role};
 use libreboox::ai::upstream;
 use libreboox::app::{AppState, build};
 use libreboox::error::Error;
-use libreboox::settings::{AI_KEY, AiSettings, Feature, FeatureModels, Field, Prompt, TabletModel};
+use libreboox::settings::{
+    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, Feature, FeatureModels, Field, ModelRef, Prompt, TabletModel,
+    ai_key_id,
+};
 use libreboox::web::Health;
 use support::fake_ai::{FakeAi, Script};
 use tower::ServiceExt;
@@ -27,10 +31,41 @@ const ORIGIN: &str = "https://libreboox.test";
 const KEY: &str = "sk-secret-1";
 const NOW: i64 = 1_800_000_000;
 
+/// The key id of the migrated endpoint.
+fn key_id() -> String {
+    ai_key_id(DEFAULT_ENDPOINT)
+}
+
+fn mref(model: &str) -> Option<ModelRef> {
+    Some(ModelRef::new(DEFAULT_ENDPOINT, model))
+}
+
+fn endpoint(url: &str) -> AiEndpoint {
+    AiEndpoint { id: DEFAULT_ENDPOINT.into(), name: String::new(), url: url.parse().unwrap() }
+}
+
+/// The model `r` names, for comparing.
+fn name(r: Option<&ModelRef>) -> Option<&str> {
+    r.map(|r| r.model.as_str())
+}
+
+/// A dropdown's option value: endpoint id, a line break, the model.
+fn opt(id: &str, model: &str) -> String {
+    format!("{id}\n{model}")
+}
+
+/// The Undo button's address in an answer.
+fn restore_uri(html: &str) -> String {
+    let s = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).expect(html);
+    s[..s.find('"').unwrap()].to_owned()
+}
+
 struct Harness {
     app: axum::Router,
     st: AppState,
     cookie: String,
+    /// The store's clock (Unix seconds).
+    now: Arc<AtomicI64>,
 }
 
 async fn harness(dir: &std::path::Path, signed_in: bool) -> Harness {
@@ -43,10 +78,11 @@ async fn harness(dir: &std::path::Path, signed_in: bool) -> Harness {
     let cfg = libreboox::config::load(&path).unwrap();
     let mut st = AppState::open(cfg).await.unwrap();
     let now = Arc::new(AtomicI64::new(NOW));
-    st.store = st.store.clone().with_clock(Arc::new(move || now.load(Ordering::SeqCst)));
+    let clock = now.clone();
+    st.store = st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     let password = libreboox::web::ensure_owner(st.store.pool()).await.unwrap().unwrap();
     let app = build(st.clone()).await.unwrap().layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
-    let mut h = Harness { app, st, cookie: String::new() };
+    let mut h = Harness { app, st, cookie: String::new(), now };
     if signed_in {
         let form = format!("username=owner&password={}&next=/", enc(&password));
         let r = h
@@ -129,20 +165,25 @@ impl Harness {
         self.st.settings.current().ai.clone()
     }
 
-    async fn save(&self, endpoint: &str, chat: &str, vision: &str) -> String {
-        self.fragment(
-            "/integrations/ai",
-            &form(&[
-                ("endpoint", endpoint),
-                ("chat", chat),
-                ("vision", vision),
-                ("translation", ""),
-                ("summary", ""),
-                ("minutes", ""),
-                ("transcription", ""),
-            ]),
-        )
-        .await
+    /// Adds an endpoint through the form.
+    async fn add(&self, url: &str, key: &str, name: &str) -> String {
+        self.fragment("/integrations/ai/endpoints", &form(&[("url", url), ("key", key), ("name", name)])).await
+    }
+
+    /// The id of the endpoint at `url`.
+    fn id_of(&self, url: &str) -> String {
+        let ai = self.ai();
+        let e = ai.endpoints.iter().find(|e| e.url.as_str().trim_end_matches('/') == url.trim_end_matches('/'));
+        e.unwrap_or_else(|| panic!("no endpoint {url}: {:?}", ai.endpoints)).id.clone()
+    }
+
+    /// Saves the feature-model form; features not named are sent empty.
+    async fn choose(&self, chosen: &[(&str, &str)]) -> String {
+        let pairs: Vec<(&str, &str)> = ["chat", "vision", "translation", "summary", "minutes", "transcription"]
+            .into_iter()
+            .map(|f| (f, chosen.iter().find(|(n, _)| *n == f).map_or("", |(_, v)| *v)))
+            .collect();
+        self.fragment("/integrations/ai", &form(&pairs)).await
     }
 }
 
@@ -153,20 +194,24 @@ fn refused(r: Result<(), Error>) -> Field {
     }
 }
 
+/// Every `<input …>` tag of the page.
+fn inputs(html: &str) -> Vec<&str> {
+    html.split("<input").skip(1).map(|s| &s[..s.find('>').unwrap()]).collect()
+}
+
 #[tokio::test]
 async fn defaults_are_off() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
     let ai = h.ai();
     assert_eq!(ai, AiSettings::default());
-    assert!(ai.endpoint.is_none());
+    assert!(ai.endpoints.is_empty());
     assert_eq!(ai.model_for(Feature::Chat), None);
     assert!(upstream(&h.st, Feature::Chat).await.unwrap().is_none());
-    assert!(h.st.ai.health().is_none());
     let html = h.page().await;
-    assert!(html.contains("Off"), "{html}");
-    // A model without an endpoint is still off.
-    h.st.settings.update(&h.st.store, |i| i.ai.models.chat = "c".into()).await.unwrap();
+    assert!(html.contains("No endpoint yet."), "{html}");
+    // A model naming no endpoint is refused.
+    assert_eq!(refused(h.st.settings.update(&h.st.store, |i| i.ai.models.chat = mref("c")).await), Field::AiModel);
     assert_eq!(h.ai().model_for(Feature::Chat), None);
     assert!(upstream(&h.st, Feature::Chat).await.unwrap().is_none());
 }
@@ -174,95 +219,134 @@ async fn defaults_are_off() {
 #[test]
 fn model_fallbacks() {
     let ai = AiSettings {
-        endpoint: Some("http://10.0.0.5:8000/v1".parse().unwrap()),
-        models: FeatureModels { chat: "c".into(), vision: "v".into(), ..FeatureModels::default() },
+        endpoints: vec![endpoint("http://10.0.0.5:8000/v1")],
+        models: FeatureModels { chat: mref("c"), vision: mref("v"), ..FeatureModels::default() },
         ..AiSettings::default()
     };
-    assert_eq!(ai.model_for(Feature::Chat), Some("c"));
-    assert_eq!(ai.model_for(Feature::Vision), Some("v"));
-    assert_eq!(ai.model_for(Feature::Translation), Some("c"));
-    assert_eq!(ai.model_for(Feature::Summary), Some("c"));
-    assert_eq!(ai.model_for(Feature::Minutes), Some("v"));
+    assert_eq!(name(ai.model_for(Feature::Chat)), Some("c"));
+    assert_eq!(name(ai.model_for(Feature::Vision)), Some("v"));
+    assert_eq!(name(ai.model_for(Feature::Translation)), Some("c"));
+    assert_eq!(name(ai.model_for(Feature::Summary)), Some("c"));
+    assert_eq!(name(ai.model_for(Feature::Minutes)), Some("v"));
     assert_eq!(ai.model_for(Feature::Transcription), None);
 
     let own = AiSettings {
         models: FeatureModels {
-            chat: "c".into(),
-            vision: String::new(),
-            translation: "t".into(),
-            summary: "s".into(),
-            minutes: "m".into(),
-            transcription: "w".into(),
+            chat: mref("c"),
+            vision: None,
+            translation: mref("t"),
+            summary: mref("s"),
+            minutes: mref("m"),
+            transcription: mref("w"),
         },
-        ..ai
+        ..ai.clone()
     };
-    assert_eq!(own.model_for(Feature::Translation), Some("t"));
-    assert_eq!(own.model_for(Feature::Summary), Some("s"));
-    assert_eq!(own.model_for(Feature::Minutes), Some("m"));
-    assert_eq!(own.model_for(Feature::Transcription), Some("w"));
-    assert_eq!(own.model_for(Feature::Vision), None, "empty is off");
+    assert_eq!(name(own.model_for(Feature::Translation)), Some("t"));
+    assert_eq!(name(own.model_for(Feature::Summary)), Some("s"));
+    assert_eq!(name(own.model_for(Feature::Minutes)), Some("m"));
+    assert_eq!(name(own.model_for(Feature::Transcription)), Some("w"));
+    assert_eq!(own.model_for(Feature::Vision), None, "not set is off");
+
+    // Without its endpoint a choice serves nothing.
+    let gone = AiSettings { endpoints: vec![], ..ai };
+    assert_eq!(gone.model_for(Feature::Chat), None);
 }
 
 #[tokio::test]
 async fn endpoint_http_only_on_local_network() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
     let set = |u: &'static str| {
         let st = h.st.clone();
-        async move { st.settings.update(&st.store, |i| i.ai.endpoint = Some(u.parse().unwrap())).await }
+        async move { st.settings.update(&st.store, |i| i.ai.endpoints = vec![endpoint(u)]).await }
     };
     set("http://10.0.0.5:8000/v1").await.unwrap();
     set("https://ai.example.org/v1").await.unwrap();
     assert_eq!(refused(set("http://ai.example.org/v1").await), Field::AiEndpointHttp);
     assert_eq!(refused(set("ftp://ai.example.org/v1").await), Field::AiEndpoint);
-    assert_eq!(h.ai().endpoint.unwrap().as_str(), "https://ai.example.org/v1");
+    h.st.settings.update(&h.st.store, |i| i.ai.endpoints.clear()).await.unwrap();
 
-    // Through the form: the refusal is shown at the address and nothing changes.
-    let html = h.save("http://ai.example.org/v1", "c", "").await;
+    // Through the form: the refusal is shown at the form and nothing is added.
+    let html = h.add("http://ai.example.org/v1", "", "").await;
     assert!(html.contains("Use https"), "{html}");
-    let html = h.save("not a url", "c", "").await;
+    let html = h.add("not a url", "", "").await;
     assert!(html.contains("Use an http or https address."), "{html}");
-    assert_eq!(h.ai().endpoint.unwrap().as_str(), "https://ai.example.org/v1");
-    assert_eq!(h.ai().models.chat, "");
-    let html = h.save("http://10.0.0.5:8000/v1", "c", "").await;
-    assert!(html.contains("Saved"), "{html}");
-    assert_eq!(h.ai().endpoint.unwrap().as_str(), "http://10.0.0.5:8000/v1");
-    assert_eq!(h.ai().models.chat, "c");
+    let html = h.add("ftp://ai.example.org/v1", "", "").await;
+    assert!(html.contains("Use an http or https address."), "{html}");
+    assert!(h.ai().endpoints.is_empty());
+    // Plain http on the own network (the fake listens on 127.0.0.1).
+    let html = h.add(&fake.url, "", "").await;
+    assert!(html.contains("Added"), "{html}");
+    assert_eq!(h.ai().endpoints[0].url.as_str(), fake.url);
+}
+
+/// A name that is too long gets its own message, not the address's.
+#[tokio::test]
+async fn endpoint_name_too_long() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let long = "n".repeat(201);
+    let html = h.add("https://ai.example.org/v1", "", &long).await;
+    assert!(html.contains("Use a name of at most 200 characters"), "{html}");
+    assert!(!html.contains("Use an http or https address."), "{html}");
+    assert!(h.ai().endpoints.is_empty());
+    let html = h.add("https://ai.example.org/v1", "", "Home\nbox").await;
+    assert!(html.contains("Use a name of at most 200 characters"), "{html}");
+    let r =
+        h.st.settings
+            .update(&h.st.store, |i| {
+                i.ai.endpoints = vec![AiEndpoint { name: "x".repeat(201), ..endpoint("https://ai.example.org/v1") }]
+            })
+            .await;
+    assert_eq!(refused(r), Field::AiEndpointName);
 }
 
 #[tokio::test]
 async fn key_is_stored_never_shown() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
     let empty = h.page().await;
     assert!(empty.contains("type=\"password\"") && empty.contains("autocomplete=\"new-password\""), "{empty}");
-    let mut seen = vec![h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await];
-    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY));
+    let mut seen = vec![h.add(&fake.url, KEY, "Home").await];
+    let id = h.id_of(&fake.url);
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some(KEY));
     seen.push(h.page().await);
-    assert!(seen[1].contains("Stored"), "{}", seen[1]);
+    assert!(seen[1].contains("Key stored"), "{}", seen[1]);
     let rows: Vec<String> =
         sqlx::query_scalar!(r#"SELECT value AS "v!" FROM setting"#).fetch_all(h.st.store.pool()).await.unwrap();
     assert!(rows.iter().all(|r| !r.contains(KEY)), "{rows:?}");
-    seen.push(h.save("https://ai.example.org/v1", "c", "").await);
+    seen.push(h.choose(&[("chat", &opt(&id, "c"))]).await);
     for html in &seen {
         assert!(!html.contains(KEY) && !html.contains("secret-1"), "{html}");
     }
+    assert_eq!(fake.calls()[0].auth.as_deref(), Some("Bearer sk-secret-1"));
 }
 
 #[tokio::test]
 async fn key_replace_and_remove() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    h.save("https://ai.example.org/v1", "c", "").await;
-    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
-    h.fragment("/integrations/ai/key", &form(&[("key", "sk-other-2")])).await;
-    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some("sk-other-2"));
-    let html = h.fragment("/integrations/ai/key", &form(&[("key", "")])).await;
-    assert!(!html.contains("Stored"), "{html}");
-    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None);
+    h.add(&fake.url, KEY, "").await;
+    let id = h.id_of(&fake.url);
+    h.choose(&[("chat", &opt(&id, "c"))]).await;
+    let uri = format!("/integrations/ai/endpoints/{id}/key");
+    h.fragment(&uri, &form(&[("key", "sk-other-2")])).await;
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some("sk-other-2"));
+    assert_eq!(fake.calls().last().unwrap().auth.as_deref(), Some("Bearer sk-other-2"), "the list is asked again");
+    let html = h.fragment(&uri, &form(&[("key", "")])).await;
+    assert!(html.contains("No key"), "{html}");
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap(), None);
     let (up, model) = upstream(&h.st, Feature::Chat).await.unwrap().expect("keyless endpoints are allowed");
     assert_eq!(model, "c");
-    assert_eq!(up.base.as_str(), "https://ai.example.org/v1/");
+    assert_eq!(up.base.as_str(), format!("{}/", fake.url));
+    assert_eq!(h.post("/integrations/ai/endpoints/nope/key", "key=k").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(h.st.store.secret(&ai_key_id("nope")).await.unwrap(), None);
 }
 
 #[tokio::test]
@@ -304,21 +388,18 @@ async fn prompt_name_and_template_required() {
     let html = h.fragment("/integrations/ai/prompts/sum/remove", "").await;
     assert!(html.contains("Removed &#39;sum&#39;") && html.contains("Undo"), "{html}");
     assert!(h.ai().prompts.is_empty());
-    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
-    let restore = &restore[..restore.find('"').unwrap()];
-    h.fragment(restore, "").await;
+    h.fragment(&restore_uri(&html), "").await;
     assert_eq!(h.ai().prompts, prompts, "Undo brings the prompt back unchanged");
 
     // Undo after a prompt of the same name was saved again keeps the new one.
     let html = h.fragment("/integrations/ai/prompts/sum/remove", "").await;
-    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
-    let restore = &restore[..restore.find('"').unwrap()];
+    let restore = restore_uri(&html);
     h.fragment(
         "/integrations/ai/prompts",
         &form(&[("name", "sum"), ("title", "New"), ("scene", ""), ("template", "New {text}")]),
     )
     .await;
-    let html = h.fragment(restore, "").await;
+    let html = h.fragment(&restore, "").await;
     assert!(html.contains("Already there."), "{html}");
     assert_eq!(h.ai().prompts.len(), 1);
     assert_eq!(h.ai().prompts[0].template, "New {text}");
@@ -327,14 +408,18 @@ async fn prompt_name_and_template_required() {
 }
 
 #[tokio::test]
-async fn userinfo_query_and_fragment_are_dropped_on_save() {
+async fn userinfo_query_and_fragment_are_dropped_on_add() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    let html = h.save("https://ann:pw-Secret-9@ai.example.org/v1?key=q-Secret-8#f", "c", "").await;
-    assert!(html.contains("Saved"), "{html}");
-    assert_eq!(h.ai().endpoint.unwrap().as_str(), "https://ai.example.org/v1");
+    let with = fake.url.replace("http://", "http://ann:pw-Secret-9@");
+    let html = h.add(&format!("{with}?key=q-Secret-8#f"), "", "").await;
+    assert!(html.contains("Added"), "{html}");
+    assert_eq!(h.ai().endpoints[0].url.as_str(), fake.url);
+    assert_eq!(fake.calls()[0].path, "/v1/models", "no query either");
     // A refused address is shown again without its user info either.
-    let html = h.save("http://ann:pw-Secret-9@ai.example.org/v1", "c", "").await;
+    let html = h.add("http://ann:pw-Secret-9@ai.example.org/v1", "", "").await;
     assert!(html.contains("Use https"), "{html}");
     for html in [&html, &h.page().await] {
         assert!(!html.contains("pw-Secret-9") && !html.contains("q-Secret-8") && !html.contains("ann"), "{html}");
@@ -343,26 +428,42 @@ async fn userinfo_query_and_fragment_are_dropped_on_save() {
 
 #[tokio::test]
 async fn bad_keys_are_refused_inline() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
     let long = "k".repeat(4097);
+    // On Add: refused before anything is saved.
+    let html = h.add(&fake.url, "sk-a\nb", "").await;
+    assert!(html.contains("at most 4096 characters"), "{html}");
+    assert!(h.ai().endpoints.is_empty());
+    h.add(&fake.url, KEY, "").await;
+    let id = h.id_of(&fake.url);
+    let uri = format!("/integrations/ai/endpoints/{id}/key");
     for bad in ["sk-a\nb", "sk-\u{7f}x", long.as_str()] {
-        let html = h.fragment("/integrations/ai/key", &form(&[("key", bad)])).await;
+        let html = h.fragment(&uri, &form(&[("key", bad)])).await;
         assert!(html.contains("at most 4096 characters"), "{html}");
         assert!(!html.contains(bad), "{html}");
-        assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the stored key stays");
+        assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some(KEY), "the stored key stays");
     }
-    h.fragment("/integrations/ai/key", &form(&[("key", &"k".repeat(4096))])).await;
-    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().map(|k| k.len()), Some(4096));
+    h.fragment(&uri, &form(&[("key", &"k".repeat(4096))])).await;
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().map(|k| k.len()), Some(4096));
 }
 
 #[tokio::test]
 async fn one_default_tablet_model() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["llama3:8b", "qwen"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", "llama3:8b")])).await;
-    h.fragment("/integrations/ai/models", &form(&[("name", "Smart"), ("upstream", "qwen")])).await;
+    let html = h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", "")])).await;
+    assert!(html.contains("Enter a name and choose a model."), "{html}");
+    assert!(h.ai().tablet_models.is_empty());
+    h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", &opt(&id, "llama3:8b"))])).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Smart"), ("upstream", &opt(&id, "qwen"))])).await;
+    assert_eq!(h.ai().tablet_models[0].upstream, ModelRef::new(&id, "llama3:8b"));
     let models = h.ai().tablet_models;
     assert_eq!(models.len(), 2);
     assert!(models.iter().all(|m| m.id.len() == 8 && m.id.bytes().all(|b| b.is_ascii_hexdigit())), "{models:?}");
@@ -372,6 +473,12 @@ async fn one_default_tablet_model() {
     assert!(d(&a) && !d(&b));
     h.fragment(&format!("/integrations/ai/models/{b}/default"), "").await;
     assert!(!d(&a) && d(&b));
+
+    // A model on an endpoint that does not exist is refused at the form.
+    let html =
+        h.fragment("/integrations/ai/models", &form(&[("name", "Ghost"), ("upstream", &opt("nope", "x"))])).await;
+    assert!(html.contains("Choose a model from the list."), "{html}");
+    assert_eq!(h.ai().tablet_models.len(), 2);
 
     // Two defaults are refused by validation.
     let r =
@@ -384,73 +491,338 @@ async fn one_default_tablet_model() {
     let html = h.fragment(&format!("/integrations/ai/models/{a}/remove"), "").await;
     assert!(html.contains("Removed &#39;Fast&#39;") && html.contains("Undo"), "{html}");
     assert_eq!(h.ai().tablet_models.len(), 1);
-    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
-    let restore = &restore[..restore.find('"').unwrap()];
-    h.fragment(restore, "").await;
+    let restore = restore_uri(&html);
+    h.fragment(&restore, "").await;
     assert_eq!(h.ai().tablet_models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Fast", "Smart"]);
     // A second Undo is too late.
-    assert!(h.fragment(restore, "").await.contains("Undo is no longer possible"));
+    assert!(h.fragment(&restore, "").await.contains("Undo is no longer possible"));
 
     // Undo after the same model came back in the window changes nothing and says so.
     let html = h.fragment(&format!("/integrations/ai/models/{a}/remove"), "").await;
-    let restore = html.split("hx-post=\"").find(|s| s.starts_with("/integrations/ai/restore/")).unwrap();
-    let restore = &restore[..restore.find('"').unwrap()];
+    let restore = restore_uri(&html);
     let back = h.ai().tablet_models.clone();
     h.st.settings
         .update(&h.st.store, |i| {
             i.ai.tablet_models.push(TabletModel {
                 id: a.clone(),
                 name: "Fast".into(),
-                upstream: "x".into(),
+                upstream: ModelRef::new(&id, "x"),
                 default: false,
             })
         })
         .await
         .unwrap();
-    let html = h.fragment(restore, "").await;
+    let html = h.fragment(&restore, "").await;
     assert!(html.contains("Already there."), "{html}");
     assert_eq!(h.ai().tablet_models.len(), back.len() + 1);
     assert_eq!(h.post("/integrations/ai/models/nope/default", "").await.status(), StatusCode::NOT_FOUND);
 }
 
+/// Undo of a tablet model whose endpoint was removed meanwhile is a notice on the page.
 #[tokio::test]
-async fn test_connection_reports_models() {
+async fn restore_model_without_its_endpoint() {
     let fake = FakeAi::start();
-    fake.script(Script::Models(vec!["c", "v"]));
+    fake.serve_models(Script::Models(vec!["big"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    h.save(&fake.url, "c", "x").await;
-    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
-    let html = h.fragment("/integrations/ai/test", "").await;
-    assert!(html.contains("Working"), "{html}");
-    assert!(html.contains("Not offered by the endpoint: x."), "x is missing, c is offered: {html}");
-    assert!(!html.contains("<form") && !html.contains("ai-settings"), "only the state is swapped: {html}");
-    assert_eq!(h.st.ai.health(), Some(Health::Working { at: NOW }));
-    let calls = fake.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].path, "/v1/models");
-    assert_eq!(calls[0].auth.as_deref(), Some("Bearer sk-secret-1"));
-    // The state survives a reload.
-    assert!(h.page().await.contains("Working"));
+    h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    h.fragment("/integrations/ai/models", &form(&[("name", "Big"), ("upstream", &opt(&id, "big"))])).await;
+    let t = h.ai().tablet_models[0].id.clone();
+    let html = h.fragment(&format!("/integrations/ai/models/{t}/remove"), "").await;
+    let restore = restore_uri(&html);
+    let html = h.fragment(&format!("/integrations/ai/endpoints/{id}/remove"), "").await;
+    assert!(html.contains("Removed"), "{html}");
+    let html = h.fragment(&restore, "").await;
+    assert!(html.contains("Its endpoint was removed. Add the model again."), "{html}");
+    assert!(h.ai().tablet_models.is_empty());
 }
 
 #[tokio::test]
-async fn test_connection_failure_shows_reason_without_key() {
-    let fake = FakeAi::start();
-    fake.script(Script::Status(401));
+async fn add_endpoint_enumerates_models() {
+    let one = FakeAi::start();
+    one.serve_models(Script::Models(vec!["c", "v"]));
+    let two = FakeAi::start();
+    two.serve_models(Script::Models(vec!["big"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    h.save(&fake.url, "c", "").await;
-    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
+    let html = h.add(&one.url, "sk-one", "One").await;
+    assert!(html.contains("2 models"), "{html}");
+    let html = h.add(&two.url, "sk-two", "").await;
+    assert!(html.contains("1 model"), "{html}");
+    assert_eq!(one.calls()[0].path, "/v1/models");
+    assert_eq!(one.calls()[0].auth.as_deref(), Some("Bearer sk-one"));
+    assert_eq!(two.calls()[0].auth.as_deref(), Some("Bearer sk-two"));
+    let ai = h.ai();
+    assert_eq!(ai.endpoints.len(), 2);
+    assert_eq!(ai.endpoints[0].name, "One");
+    assert!(ai.endpoints.iter().all(|e| e.id.len() == 8), "{:?}", ai.endpoints);
+    assert_ne!(ai.endpoints[0].id, ai.endpoints[1].id);
+    let page = h.page().await;
+    // An endpoint without a name is shown by its host.
+    let host = two.url.trim_start_matches("http://").split('/').next().unwrap().replace(':', "&#58;");
+    assert!(page.contains("<optgroup label=\"One\">"), "{page}");
+    assert!(page.contains(&format!("<optgroup label=\"{host}\">")), "{page}");
+    // With two endpoints each option names its endpoint too.
+    for m in ["c · One", "v · One", &format!("big · {host}")] {
+        assert!(page.contains(&format!(">{m}</option>")), "{m}: {page}");
+    }
+}
+
+/// The desktop menu shows no group headings: with more than one endpoint every model, offered or
+/// not, in the selects and in the tablet model table, carries its endpoint's label; with one it
+/// does not.
+#[tokio::test]
+async fn option_text_names_endpoint_only_with_two() {
+    let home = FakeAi::start();
+    home.serve_models(Script::Models(vec!["gpt-4o"]));
+    let work = FakeAi::start();
+    work.serve_models(Script::Models(vec!["gpt-4o"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&home.url, "", "Home").await;
+    let id = h.id_of(&home.url);
+    h.choose(&[("chat", &opt(&id, "old"))]).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", &opt(&id, "gpt-4o"))])).await;
+    let page = h.page().await;
+    assert!(page.contains(">gpt-4o</option>") && page.contains(" selected>old (not offered now)</option>"), "{page}");
+    assert!(page.contains("<span class=\"oc-mono\">gpt-4o</span>"), "{page}");
+    assert!(!page.contains("· Home"), "{page}");
+
+    h.add(&work.url, "", "Work").await;
+    let page = h.page().await;
+    for t in ["gpt-4o · Home", "gpt-4o · Work"] {
+        assert!(page.contains(&format!(">{t}</option>")), "{t}: {page}");
+    }
+    assert!(page.contains(" selected>old (not offered now) · Home</option>"), "{page}");
+    assert!(page.contains("<span class=\"oc-mono\">gpt-4o · Home</span>"), "the tablet model list: {page}");
+}
+
+/// Decodes the character references the page writes in attribute values.
+fn unescape(s: &str) -> String {
+    s.replace("&#10;", "\n")
+        .replace("&#58;", ":")
+        .replace("&#39;", "'")
+        .replace("&#34;", "\"")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// An option `value` taken from the rendered page, posted back as the browser would, is saved.
+#[tokio::test]
+async fn rendered_option_value_round_trips() {
+    let home = FakeAi::start();
+    home.serve_models(Script::Models(vec!["c"]));
+    let work = FakeAi::start();
+    work.serve_models(Script::Models(vec!["llama3:8b"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&home.url, "", "Home").await;
+    h.add(&work.url, "", "Work").await;
+    let page = h.page().await;
+    let chat = page.split("name=\"chat\"").nth(1).unwrap();
+    let chat = &chat[..chat.find("</select>").unwrap()];
+    let option = chat
+        .split("<option value=\"")
+        .find(|o| o.contains(">llama3&#58;8b · Work</option>") || o.contains(">llama3:8b · Work</option>"));
+    let option = option.unwrap_or_else(|| panic!("{chat}"));
+    let value = unescape(&option[..option.find('"').unwrap()]);
+    // Browsers send the line break as CRLF.
+    let html = h.choose(&[("chat", &value.replace('\n', "\r\n"))]).await;
+    assert!(html.contains("Saved"), "{html}");
+    assert_eq!(h.ai().models.chat, Some(ModelRef::new(h.id_of(&work.url), "llama3:8b")));
+}
+
+#[tokio::test]
+async fn feature_model_select_roundtrip() {
+    let one = FakeAi::start();
+    one.serve_models(Script::Models(vec!["c", "v"]));
+    let two = FakeAi::start();
+    two.serve_models(Script::Models(vec!["w"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&one.url, "", "One").await;
+    h.add(&two.url, "", "Two").await;
+    let (a, b) = (h.id_of(&one.url), h.id_of(&two.url));
+    // Browsers send a line break in a form value as CRLF.
+    let html =
+        h.choose(&[("chat", &opt(&a, "c")), ("vision", &format!("{a}\r\nv")), ("transcription", &opt(&b, "w"))]).await;
+    assert!(html.contains("Saved"), "{html}");
+    let m = h.ai().models;
+    assert_eq!(m.chat, Some(ModelRef::new(&a, "c")));
+    assert_eq!(m.vision, Some(ModelRef::new(&a, "v")));
+    assert_eq!(m.transcription, Some(ModelRef::new(&b, "w")));
+    assert_eq!((m.translation, m.summary, m.minutes), (None, None, None));
+    assert_eq!(upstream(&h.st, Feature::Translation).await.unwrap().unwrap().1, "c", "falls back to Chat");
+    let page = h.page().await;
+    for (sel, model) in [("chat", "c · One"), ("vision", "v · One"), ("transcription", "w · Two")] {
+        let s = page.split(&format!("name=\"{sel}\"")).nth(1).unwrap();
+        let s = &s[..s.find("</select>").unwrap()];
+        assert!(s.contains(&format!(" selected>{model}</option>")), "{sel}: {s}");
+    }
+    assert!(page.contains(">Same as Chat</option>") && page.contains(">Same as Images</option>"), "{page}");
+    // Choosing nothing turns a feature off.
+    h.choose(&[("chat", &opt(&a, "c"))]).await;
+    assert_eq!(h.ai().models.vision, None);
+    // A value without a line break, or naming no endpoint, is refused and changes nothing.
+    let html = h.choose(&[("chat", "c")]).await;
+    assert!(html.contains("Choose a model from the list."), "{html}");
+    let html = h.choose(&[("chat", &opt("nope", "c"))]).await;
+    assert!(html.contains("Choose a model from the list."), "{html}");
+    assert_eq!(h.ai().models.chat, Some(ModelRef::new(&a, "c")));
+}
+
+#[tokio::test]
+async fn unreported_model_stays_selected() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    h.choose(&[("chat", &opt(&id, "gone"))]).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Old"), ("upstream", &opt(&id, "old"))])).await;
+    let page = h.page().await;
+    assert!(page.contains(" selected>gone (not offered now)</option>"), "{page}");
+    assert!(page.contains(">c</option>"), "{page}");
+    assert!(page.contains("old (not offered now)"), "the tablet model's row says so too: {page}");
+}
+
+#[tokio::test]
+async fn models_error_shown_but_saved() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Status(401));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
     let logs = support::logs::capture();
-    let html = h.fragment("/integrations/ai/test", "").await;
-    assert!(html.contains("Failing"), "{html}");
+    let html = h.add(&fake.url, KEY, "Home").await;
+    assert!(html.contains("Added"), "{html}");
     assert!(html.contains("The AI endpoint refused the API key."), "{html}");
     assert!(!html.contains(KEY), "{html}");
     assert!(!logs.text().contains(KEY), "{}", logs.text());
-    assert!(matches!(h.st.ai.health(), Some(Health::Failing { .. })));
+    let id = h.id_of(&fake.url);
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some(KEY));
+    assert!(matches!(h.st.ai.catalog.health(&id), Some(Health::Failing { .. })));
     let page = h.page().await;
     assert!(page.contains("Failing") && page.contains("refused the API key") && !page.contains(KEY), "{page}");
+
+    // Refresh asks again; the endpoint now answers.
+    fake.serve_models(Script::Models(vec!["c"]));
+    let html = h.fragment(&format!("/integrations/ai/endpoints/{id}/refresh"), "").await;
+    assert!(html.contains("Working") && html.contains("1 model"), "{html}");
+    assert_eq!(h.st.ai.catalog.health(&id), Some(Health::Working { at: NOW }));
+    assert_eq!(h.post("/integrations/ai/endpoints/nope/refresh", "").await.status(), StatusCode::NOT_FOUND);
+}
+
+/// The list is asked for when the page opens and it is older than 5 minutes, and on Refresh.
+#[tokio::test]
+async fn model_list_cached_five_minutes() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&fake.url, "", "").await;
+    assert_eq!(fake.model_calls(), 1);
+    h.page().await;
+    h.now.store(NOW + 299, Ordering::SeqCst);
+    h.page().await;
+    assert_eq!(fake.model_calls(), 1);
+    h.now.store(NOW + 300, Ordering::SeqCst);
+    h.page().await;
+    assert_eq!(fake.model_calls(), 2);
+    let id = h.id_of(&fake.url);
+    h.fragment(&format!("/integrations/ai/endpoints/{id}/refresh"), "").await;
+    assert_eq!(fake.model_calls(), 3);
+}
+
+#[tokio::test]
+async fn remove_endpoint_in_use_refused() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&fake.url, KEY, "").await;
+    let id = h.id_of(&fake.url);
+    h.choose(&[("chat", &opt(&id, "c"))]).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Big"), ("upstream", &opt(&id, "c"))])).await;
+    let html = h.fragment(&format!("/integrations/ai/endpoints/{id}/remove"), "").await;
+    assert!(
+        html.contains("This endpoint is used by: Chat, tablet model &#39;Big&#39;. Choose other models first."),
+        "{html}"
+    );
+    assert!(!html.contains("Undo"), "{html}");
+    assert_eq!(h.ai().endpoints.len(), 1);
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some(KEY));
+    assert_eq!(h.post("/integrations/ai/endpoints/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn remove_endpoint_undo() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let first = FakeAi::start();
+    first.serve_models(Script::Models(vec!["x"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&first.url, "", "First").await;
+    h.add(&fake.url, KEY, "Home").await;
+    let before = h.ai().endpoints;
+    let id = h.id_of(&fake.url);
+    let html = h.fragment(&format!("/integrations/ai/endpoints/{id}/remove"), "").await;
+    assert!(html.contains("Removed &#39;Home&#39;") && html.contains("Undo"), "{html}");
+    assert_eq!(h.ai().endpoints.len(), 1);
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap(), None, "the key goes with it");
+    let restore = restore_uri(&html);
+    let html = h.fragment(&restore, "").await;
+    assert!(!html.contains("Undo is no longer possible"), "{html}");
+    assert_eq!(h.ai().endpoints, before, "back where it was, same id");
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some(KEY), "and its key");
+    assert!(h.fragment(&restore, "").await.contains("Undo is no longer possible"));
+}
+
+#[tokio::test]
+async fn chat_uses_selected_endpoint() {
+    let one = FakeAi::start();
+    one.serve_models(Script::Models(vec!["c"]));
+    let two = FakeAi::start();
+    two.serve_models(Script::Models(vec!["big"]));
+    two.script(Script::Json(serde_json::json!({
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+    })));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&one.url, "sk-one", "One").await;
+    h.add(&two.url, "sk-two", "Two").await;
+    h.choose(&[("chat", &opt(&h.id_of(&two.url), "big")), ("vision", &opt(&h.id_of(&one.url), "c"))]).await;
+    let (up, model) = upstream(&h.st, Feature::Chat).await.unwrap().unwrap();
+    assert_eq!(model, "big");
+    let req = ChatRequest {
+        model,
+        messages: vec![Message { role: Role::User, content: Content::Text("q".into()) }],
+        max_tokens: None,
+    };
+    h.st.ai.client.chat(&up, &req).await.unwrap();
+    let chat: Vec<_> = two.calls().into_iter().filter(|c| c.path == "/v1/chat/completions").collect();
+    assert_eq!(chat.len(), 1);
+    assert_eq!(chat[0].auth.as_deref(), Some("Bearer sk-two"));
+    assert_eq!(chat[0].body["model"], "big");
+    assert!(one.calls().iter().all(|c| c.path.ends_with("/models")), "{:?}", one.calls());
+}
+
+#[tokio::test]
+async fn page_has_no_free_text_model_field() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&fake.url, "", "").await;
+    let page = h.page().await;
+    for n in ["chat", "vision", "translation", "summary", "minutes", "transcription", "upstream"] {
+        assert!(!inputs(&page).iter().any(|t| t.contains(&format!("name=\"{n}\""))), "{n} is an input: {page}");
+        assert!(page.contains(&format!("<select class=\"oc-input\" id=\"sel-{n}\" name=\"{n}\"")), "{n}: {page}");
+    }
 }
 
 #[tokio::test]
@@ -459,21 +831,22 @@ async fn nothing_calls_out_unconfigured() {
     fake.script(Script::Models(vec!["c"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    h.fragment("/integrations/ai/key", &form(&[("key", KEY)])).await;
-    let html = h.fragment("/integrations/ai/test", "").await;
-    assert!(html.contains("Not set up"), "{html}");
     h.page().await;
+    assert_eq!(h.post("/integrations/ai/endpoints/x/refresh", "").await.status(), StatusCode::NOT_FOUND);
     assert!(fake.calls().is_empty());
-    assert!(h.st.ai.health().is_none());
 }
 
 #[tokio::test]
 async fn edit_applies_without_restart() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c", "c2"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
-    h.save("https://ai.example.org/v1", "c", "").await;
+    h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    h.choose(&[("chat", &opt(&id, "c"))]).await;
     assert_eq!(upstream(&h.st, Feature::Chat).await.unwrap().unwrap().1, "c");
-    h.save("https://ai.example.org/v1", "c2", "").await;
+    h.choose(&[("chat", &opt(&id, "c2"))]).await;
     assert_eq!(upstream(&h.st, Feature::Chat).await.unwrap().unwrap().1, "c2");
     assert_eq!(upstream(&h.st, Feature::Translation).await.unwrap().unwrap().1, "c2");
     assert!(upstream(&h.st, Feature::Vision).await.unwrap().is_none());
@@ -481,10 +854,14 @@ async fn edit_applies_without_restart() {
 
 #[tokio::test]
 async fn ai_page_passes_oc_check() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c", "llama3:8b"]));
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(dir.path(), true).await;
-    h.save("https://ai.example.org/v1", "c", "").await;
-    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", "llama3:8b")])).await;
+    h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    h.choose(&[("chat", &opt(&id, "c"))]).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", &opt(&id, "llama3:8b"))])).await;
     h.fragment(
         "/integrations/ai/prompts",
         &form(&[("name", "sum"), ("title", "Summary"), ("scene", "conversation"), ("template", "{book}: {text}")]),
@@ -497,7 +874,7 @@ async fn ai_page_passes_oc_check() {
         assert_eq!(html.matches(s).count(), 1, "{s} listed once: {html}");
     }
     // Owner-entered addresses are data, not links.
-    assert!(html.contains("ai.example.org") && !html.contains("https://ai.example.org"), "{html}");
+    assert!(html.contains("127.0.0.1") && !html.contains("http://127.0.0.1"), "{html}");
     let integ = text(h.send(h.req(Method::GET, "/integrations").body(Body::empty()).unwrap()).await).await;
     assert!(integ.contains("href=\"/integrations/ai\""), "linked from Integrations");
 
@@ -507,10 +884,13 @@ async fn ai_page_passes_oc_check() {
         .await;
     assert!(res.status().is_redirection(), "{}", res.status());
     assert!(res.headers()[header::LOCATION].to_str().unwrap().starts_with("/auth/sign-in"));
+    let before = h.ai();
     for uri in [
         "/integrations/ai",
-        "/integrations/ai/key",
-        "/integrations/ai/test",
+        "/integrations/ai/endpoints",
+        format!("/integrations/ai/endpoints/{id}/key").as_str(),
+        format!("/integrations/ai/endpoints/{id}/refresh").as_str(),
+        format!("/integrations/ai/endpoints/{id}/remove").as_str(),
         "/integrations/ai/models",
         "/integrations/ai/models/x/remove",
         "/integrations/ai/models/x/default",
@@ -518,8 +898,262 @@ async fn ai_page_passes_oc_check() {
         "/integrations/ai/prompts/x/remove",
         "/integrations/ai/restore/x",
     ] {
-        let res = h.post(uri, "endpoint=https%3A%2F%2Fevil.example%2Fv1&key=k&name=n&upstream=u&template=t").await;
+        let res = h.post(uri, "url=https%3A%2F%2Fevil.example%2Fv1&key=k&name=n&upstream=u&template=t").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
-    assert!(h.st.store.secret(AI_KEY).await.unwrap().is_none());
+    assert_eq!(h.ai(), before);
+    assert!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().is_none());
+}
+
+/// Makes the database look as 2026.12.6 left it: `AppState::open` has loaded the settings already,
+/// which records that the old key was looked for.
+async fn as_2026_12_6(st: &AppState) {
+    sqlx::query("DELETE FROM setting WHERE key = 'ai_legacy_key_checked'").execute(st.store.pool()).await.unwrap();
+}
+
+/// 2026.12.6 stored one `endpoint`, model names as strings and the key as `ai:api-key`.
+#[tokio::test]
+async fn ai_v1_settings_migrate() {
+    let fake = FakeAi::start();
+    fake.script(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
+    let old = serde_json::json!({
+        "endpoint": fake.url,
+        "models": {"chat": "c", "vision": "v", "translation": "", "summary": "s", "minutes": "", "transcription": ""},
+        "tablet_models": [{"id": "0a1b2c3d", "name": "Big", "upstream": "big-model", "default": true}],
+        "prompts": [{"name": "sum", "title": "Summary", "scene": "conversation", "template": "{text}"}],
+        "capture_until": null,
+    })
+    .to_string();
+    sqlx::query("INSERT INTO setting (key, value, updated_at) VALUES ('ai', ?, 1)")
+        .bind(&old)
+        .execute(h.st.store.pool())
+        .await
+        .unwrap();
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+
+    let mut st = h.st.clone();
+    st.settings = libreboox::settings::Settings::load(&st.store).await.unwrap();
+    assert!(st.settings.unreadable().is_empty());
+    let ai = st.settings.current().ai.clone();
+    assert_eq!(ai.endpoints.len(), 1);
+    assert_eq!((ai.endpoints[0].id.as_str(), ai.endpoints[0].name.as_str()), (DEFAULT_ENDPOINT, ""));
+    assert_eq!(ai.endpoints[0].url.as_str(), fake.url.as_str());
+    assert_eq!(ai.models.chat, mref("c"));
+    assert_eq!(ai.models.vision, mref("v"));
+    assert_eq!(ai.models.summary, mref("s"));
+    assert_eq!((ai.models.translation.clone(), ai.models.minutes.clone()), (None, None), "empty is not set");
+    assert_eq!(ai.tablet_models[0].upstream, ModelRef::new(DEFAULT_ENDPOINT, "big-model"));
+    assert_eq!(ai.prompts.len(), 1);
+    assert_eq!(st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+    assert_eq!(st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the old row stays");
+
+    // The same endpoint, key and model as before.
+    let (up, model) = upstream(&st, Feature::Chat).await.unwrap().unwrap();
+    assert_eq!(model, "c");
+    assert_eq!(up.base.as_str(), format!("{}/", fake.url.trim_end_matches('/')));
+    st.ai.client.models(&up).await.unwrap();
+    assert_eq!(fake.calls()[0].auth.as_deref(), Some("Bearer sk-secret-1"));
+    assert_eq!(upstream(&st, Feature::Translation).await.unwrap().unwrap().1, "c");
+    assert_eq!(upstream(&st, Feature::Minutes).await.unwrap().unwrap().1, "v");
+
+    // V2 is written back once; a key replaced later is not copied over again.
+    let row: String =
+        sqlx::query_scalar("SELECT value FROM setting WHERE key = 'ai'").fetch_one(st.store.pool()).await.unwrap();
+    assert!(row.contains("\"endpoints\""), "{row}");
+    st.store.set_secret(&key_id(), "sk-new").await.unwrap();
+    let again = libreboox::settings::Settings::load(&st.store).await.unwrap();
+    assert_eq!(again.current().ai, ai);
+    assert_eq!(st.store.secret(&key_id()).await.unwrap().as_deref(), Some("sk-new"));
+}
+
+/// A 2026.12.6 row without an endpoint: its model names served nothing and are dropped.
+#[tokio::test]
+async fn ai_v1_without_endpoint_migrates_to_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
+    let old = r#"{"endpoint":null,"models":{"chat":"c"},"tablet_models":[],"prompts":[],"capture_until":5}"#;
+    sqlx::query("INSERT INTO setting (key, value, updated_at) VALUES ('ai', ?, 1)")
+        .bind(old)
+        .execute(h.st.store.pool())
+        .await
+        .unwrap();
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    let s = libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    let ai = s.current().ai.clone();
+    assert!(ai.endpoints.is_empty() && ai.models == FeatureModels::default());
+    assert_eq!(ai.capture_until, Some(5));
+    // 2026.12.6 kept the key without an address too: it is copied, for the endpoint saved later.
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+}
+
+/// A key saved in 2026.12.6 before any AI setting was saved: no `ai` row, the key is still copied
+/// (once; an existing copy is never overwritten).
+#[tokio::test]
+async fn legacy_key_without_ai_row_is_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM setting WHERE key = 'ai'").fetch_one(h.st.store.pool()).await.unwrap();
+    assert_eq!(rows, 0);
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+    h.st.store.set_secret(&key_id(), "sk-new").await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some("sk-new"));
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the old row stays");
+}
+
+/// The copy runs once per install: a key the owner removed later does not come back.
+#[tokio::test]
+async fn removed_key_stays_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+    h.st.store.delete_secret(&key_id()).await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap(), None);
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the old row stays");
+}
+
+#[tokio::test]
+async fn ai_endpoint_in_use_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let other = AiEndpoint { id: "e2".into(), name: "Other".into(), url: "https://two.example/v1".parse().unwrap() };
+    h.st.settings
+        .update(&h.st.store, |i| {
+            i.ai.endpoints = vec![endpoint("https://ai.example.org/v1"), other.clone()];
+            i.ai.models.chat = mref("c");
+            i.ai.models.minutes = Some(ModelRef::new("e2", "m"));
+            i.ai.tablet_models.push(TabletModel {
+                id: "0a1b2c3d".into(),
+                name: "Big".into(),
+                upstream: ModelRef::new("e2", "big"),
+                default: true,
+            });
+        })
+        .await
+        .unwrap();
+    // Removing a used endpoint is refused and names every use.
+    let r = h.st.settings.update(&h.st.store, |i| i.ai.endpoints.retain(|e| e.id != "e2")).await;
+    match r {
+        Err(Error::Invalid { field: Field::AiEndpointInUse, msg }) => {
+            assert_eq!(
+                msg,
+                "This endpoint is used by: Meeting minutes, tablet model 'Big'. Choose other models first."
+            );
+        }
+        other => panic!("expected AiEndpointInUse, got {other:?}"),
+    }
+    assert_eq!(h.ai().endpoints.len(), 2, "nothing changed");
+    // Once nothing uses it, it goes.
+    h.st.settings
+        .update(&h.st.store, |i| {
+            i.ai.models.minutes = None;
+            i.ai.tablet_models[0].upstream = ModelRef::new(DEFAULT_ENDPOINT, "big");
+            i.ai.endpoints.retain(|e| e.id != "e2");
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.ai().uses(DEFAULT_ENDPOINT), ["Chat", "tablet model 'Big'"]);
+
+    // Ids are unique and plain; addresses follow the http rule.
+    let add = |e: AiEndpoint| {
+        let st = h.st.clone();
+        async move { st.settings.update(&st.store, |i| i.ai.endpoints.push(e)).await }
+    };
+    let mk = |id: &str, url: &str| AiEndpoint { id: id.into(), name: String::new(), url: url.parse().unwrap() };
+    assert_eq!(refused(add(mk(DEFAULT_ENDPOINT, "https://x.example/v1")).await), Field::AiEndpointId);
+    assert_eq!(refused(add(mk("", "https://x.example/v1")).await), Field::AiEndpointId);
+    assert_eq!(refused(add(mk("a\nb", "https://x.example/v1")).await), Field::AiEndpointId);
+    assert_eq!(refused(add(mk("e3", "http://x.example/v1")).await), Field::AiEndpointHttp);
+    add(mk("e3", "http://192.168.1.2:8080/v1")).await.unwrap();
+    // A model naming an endpoint that never existed is a bad model, not an endpoint in use.
+    let r = h.st.settings.update(&h.st.store, |i| i.ai.models.vision = Some(ModelRef::new("nope", "v"))).await;
+    assert_eq!(refused(r), Field::AiModel);
+}
+
+/// The 2026.12.6 key row goes when the `default` endpoint's key is replaced or removed, or the
+/// endpoint itself is removed: an old release never finds a key the owner took away.
+#[tokio::test]
+async fn legacy_key_deleted_with_default_key() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.st.settings.update(&h.st.store, |i| i.ai.endpoints.push(endpoint(&fake.url))).await.unwrap();
+    let uri = format!("/integrations/ai/endpoints/{DEFAULT_ENDPOINT}/key");
+    for (body, kept) in [("sk-other-2", Some("sk-other-2")), ("", None)] {
+        h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+        h.st.store.set_secret(&key_id(), KEY).await.unwrap();
+        h.fragment(&uri, &form(&[("key", body)])).await;
+        assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), kept);
+        assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None, "key {body:?}");
+    }
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    h.st.store.set_secret(&key_id(), KEY).await.unwrap();
+    let html = h.fragment(&format!("/integrations/ai/endpoints/{DEFAULT_ENDPOINT}/remove"), "").await;
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None, "removed with the endpoint");
+    // Undo brings back the endpoint and its key, not the old row.
+    h.fragment(&restore_uri(&html), "").await;
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None);
+
+    // Another endpoint's key leaves the old row alone.
+    let second = FakeAi::start();
+    second.serve_models(Script::Models(vec!["x"]));
+    h.add(&second.url, KEY, "Other").await;
+    let other = h.ai().endpoints.iter().find(|e| e.id != DEFAULT_ENDPOINT).unwrap().id.clone();
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    h.fragment(&format!("/integrations/ai/endpoints/{other}/key"), &form(&[("key", "")])).await;
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY));
+}
+
+/// Before any endpoint exists the model sections say what to do first, instead of offering
+/// dropdowns with nothing to choose.
+#[tokio::test]
+async fn models_wait_for_an_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let html = h.page().await;
+    assert_eq!(html.matches("Add an endpoint first.").count(), 2, "{html}");
+    for n in ["chat", "vision", "upstream"] {
+        assert!(!html.contains(&format!("id=\"sel-{n}\"")), "{n}: {html}");
+    }
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let html = h.add(&fake.url, "", "").await;
+    assert!(!html.contains("Add an endpoint first."), "{html}");
+    assert!(html.contains("id=\"sel-chat\"") && html.contains("id=\"sel-upstream\""), "{html}");
+}
+
+/// The same address cannot be added twice, and no two endpoints share a name, so every model in a
+/// dropdown names one endpoint.
+#[tokio::test]
+async fn duplicate_endpoints_are_refused() {
+    let one = FakeAi::start();
+    one.serve_models(Script::Models(vec!["gpt-4o"]));
+    let two = FakeAi::start();
+    two.serve_models(Script::Models(vec!["gpt-4o"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&one.url, "", "Home").await;
+    let html = h.add(&format!("{}/", one.url.trim_end_matches('/')), "", "Other").await;
+    assert!(html.contains("This endpoint is added already."), "{html}");
+    let html = h.add(&two.url, "", "Home").await;
+    assert!(html.contains("Another endpoint is called &#39;Home&#39;. Enter another name."), "{html}");
+    // The form keeps what was typed.
+    assert!(html.contains("value=\"Home\""), "{html}");
+    assert_eq!(h.ai().endpoints.len(), 1);
+    h.add(&two.url, "", "Work").await;
+    assert_eq!(h.ai().endpoints.len(), 2);
 }

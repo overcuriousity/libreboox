@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM library_file WHERE sha256 = (SELECT sha256 FROM library_book WHERE book_id = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "3c27c3829b4584a6c1a165685204de727c8d6ec81c4aafd4c090e1309fc27950"
+}

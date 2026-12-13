@@ -49,9 +49,9 @@ impl StatusPage {
     }
 }
 
-/// Yes or no, as symbol and word.
+/// Yes or no, as symbol and word. "No." ends a sentence: what to do follows on its own line.
 fn state(ok: bool) -> Html {
-    let (class, icon, word) = if ok { ("success", Icon::Success, "Yes") } else { ("danger", Icon::Danger, "No") };
+    let (class, icon, word) = if ok { ("success", Icon::Success, "Yes") } else { ("danger", Icon::Danger, "No.") };
     Html::raw(format!(
         "<span class=\"oc-status oc-status--{class}\">{}<span>{word}</span></span>",
         icon.sized(IconSize::Row)

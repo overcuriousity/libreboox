@@ -1,79 +1,112 @@
 <div id="ai-settings" class="oc-columns oc-stack">
   <div class="oc-page-head"><h1 class="oc-text-page">AI</h1></div>
-  <section class="oc-stack" aria-labelledby="ai-endpoint">
-    <h2 class="oc-text-section" id="ai-endpoint">Endpoint</h2>
-    <div id="ai-state" aria-live="polite">{{ state }}</div>
+  <section class="oc-stack" aria-labelledby="ai-endpoints">
+    <h2 class="oc-text-section" id="ai-endpoints">Endpoints</h2>
+    {%- if let Some(e) = self.err("remove") %}{{ e }}{% endif %}
+    {%- if endpoints.is_empty() %}
+    <div class="oc-empty"><p>No endpoint yet. Add one below.</p></div>
+    {%- else %}
+    <ul class="oc-list lb-list" role="list">
+    {%- for e in endpoints %}
+      <li class="oc-list__item">
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title">{{ e.label }}</span>
+          <span class="oc-secondary oc-mono lb-break">{{ e.url }}</span>
+          <span class="lb-break">{{ e.state }}</span>
+          <details{% if self.has_key_err(e.id) %} open{% endif %}>
+            <summary>{% if e.key_stored %}Key stored{% else %}No key{% endif %}</summary>
+            <form class="oc-form" hx-post="/integrations/ai/endpoints/{{ e.id }}/key" hx-target="#ai-settings" hx-swap="outerHTML">
+              <div class="oc-field"><label for="ai-key-{{ e.id }}">New API key</label><input class="oc-input" id="ai-key-{{ e.id }}" name="key" type="password" autocomplete="new-password" aria-describedby="ai-key-hint-{{ e.id }}"><span class="oc-secondary" id="ai-key-hint-{{ e.id }}">Empty removes it.</span></div>
+              {%- if let Some(m) = self.key_err(e.id) %}{{ m }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Change key</button></div>
+            </form>
+          </details>
+        </div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-post="/integrations/ai/endpoints/{{ e.id }}/refresh" hx-target="#ai-settings" hx-swap="outerHTML">Refresh</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/endpoints/{{ e.id }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span>
+      </li>
+    {%- endfor %}
+    </ul>
+    {%- endif %}
+    <details{% if self.has_err("add") || endpoints.is_empty() %} open{% endif %}>
+      <summary>Add an endpoint</summary>
+      <form class="oc-form" hx-post="/integrations/ai/endpoints" hx-target="#ai-settings" hx-swap="outerHTML">
+        <div class="oc-field"><label for="ai-url">Address</label><input class="oc-input oc-mono" id="ai-url" name="url" type="url" inputmode="url" value="{{ add_url }}" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-url-hint"><span class="oc-secondary" id="ai-url-hint">OpenAI-compatible, ending in /v1</span></div>
+        <div class="oc-field"><label for="ai-key">API key</label><input class="oc-input" id="ai-key" name="key" type="password" autocomplete="new-password" aria-describedby="ai-key-hint"><span class="oc-secondary" id="ai-key-hint">Optional.</span></div>
+        <div class="oc-field"><label for="ai-name">Name</label><input class="oc-input" id="ai-name" name="name" value="{{ add.name }}" maxlength="200" autocomplete="off" aria-describedby="ai-name-hint"><span class="oc-secondary" id="ai-name-hint">Optional. The address's host otherwise.</span></div>
+        {%- if let Some(e) = self.err("add") %}{{ e }}{% endif %}
+        <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add endpoint</span></button></div>
+      </form>
+    </details>
+  </section>
+  <section class="oc-stack" aria-labelledby="ai-features">
+    <h2 class="oc-text-section" id="ai-features">Models per feature</h2>
+    {%- if endpoints.is_empty() %}
+    {%- if let Some(e) = self.err("models") %}{{ e }}{% endif %}
+    <div class="oc-empty"><p>Add an endpoint first.</p></div>
+    {%- else %}
     <form class="oc-form" hx-post="/integrations/ai" hx-target="#ai-settings" hx-swap="outerHTML">
-      <div class="oc-field"><label for="ai-url">Address</label><input class="oc-input oc-mono" id="ai-url" name="endpoint" type="url" inputmode="url" value="{{ endpoint }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-url-hint"><span class="oc-secondary" id="ai-url-hint">OpenAI-compatible, ending in /v1</span></div>
-      {%- if let Some(e) = self.err("endpoint") %}{{ e }}{% endif %}
-      {%- for f in main %}
-      <div class="oc-field"><label for="ai-{{ f.name }}">{{ f.label }} model</label><input class="oc-input oc-mono" id="ai-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.empty }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      {%- for s in main %}
+      {{ s }}
       {%- endfor %}
       <details{% if more_open %} open{% endif %}>
         <summary>Other features</summary>
-        {%- for f in more %}
-        <div class="oc-field"><label for="ai-{{ f.name }}">{{ f.label }} model</label><input class="oc-input oc-mono" id="ai-{{ f.name }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.empty }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+        {%- for s in more %}
+        {{ s }}
         {%- endfor %}
       </details>
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button><button type="button" class="oc-btn" hx-post="/integrations/ai/test" hx-target="#ai-state" hx-swap="innerHTML" aria-describedby="ai-test-hint">Test connection</button><span class="oc-secondary" id="ai-test-hint">Tests the saved settings.</span></div>
+      {%- if let Some(e) = self.err("models") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button></div>
     </form>
-    <form class="oc-form" hx-post="/integrations/ai/key" hx-target="#ai-settings" hx-swap="outerHTML">
-      <div class="oc-field"><label for="ai-key">API key</label><input class="oc-input" id="ai-key" name="key" type="password" autocomplete="new-password" aria-describedby="ai-key-state"><span class="oc-secondary" id="ai-key-state">{% if key_stored %}Stored. Empty removes it.{% else %}None.{% endif %}</span></div>
-      {%- if let Some(e) = self.err("key") %}{{ e }}{% endif %}
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">{% if key_stored %}Replace key{% else %}Save key{% endif %}</button></div>
-    </form>
+    {%- endif %}
   </section>
   <section class="oc-stack" aria-labelledby="ai-models">
     <h2 class="oc-text-section" id="ai-models">Models on the tablet</h2>
     {%- if models.is_empty() %}
     <div class="oc-empty"><p>None yet. The tablet shows one model, libreboox.</p></div>
     {%- else %}
-    <div class="oc-table-wrap">
-    <table class="oc-table">
-    <thead><tr><th scope="col">Name</th><th scope="col">Endpoint model</th><th scope="col">Default</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
-    <tbody>
+    <ul class="oc-list lb-list" role="list">
     {%- for m in models %}
-    <tr>
-    <td>{{ m.name }}</td>
-    <td class="oc-mono">{{ m.upstream }}</td>
-    <td>{% if m.default %}Default{% endif %}</td>
-    <td class="oc-col-actions"><span class="oc-row">{% if !m.default %}<button type="button" class="oc-btn" hx-post="/integrations/ai/models/{{ m.id }}/default" hx-target="#ai-settings" hx-swap="outerHTML">Make default</button>{% endif %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/models/{{ m.id }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span></td>
-    </tr>
+      <li class="oc-list__item">
+        <div class="oc-list__main">
+          <span class="oc-list__title">{{ m.name }}{% if m.default %} <span class="oc-secondary">Default</span>{% endif %}</span>
+          <span class="oc-secondary lb-break">Endpoint model: <span class="oc-mono">{{ m.upstream }}</span></span>
+        </div>
+        <span class="oc-row lb-actions">{% if !m.default %}<button type="button" class="oc-btn" hx-post="/integrations/ai/models/{{ m.id }}/default" hx-target="#ai-settings" hx-swap="outerHTML">Make default</button>{% endif %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/models/{{ m.id }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span>
+      </li>
     {%- endfor %}
-    </tbody>
-    </table>
-    </div>
+    </ul>
     {%- endif %}
+    {%- if endpoints.is_empty() %}
+    {%- if let Some(e) = self.err("model") %}{{ e }}{% endif %}
+    <div class="oc-empty"><p>Add an endpoint first.</p></div>
+    {%- else %}
     <details{% if self.has_err("model") %} open{% endif %}>
       <summary>Add a model</summary>
       <form class="oc-form" hx-post="/integrations/ai/models" hx-target="#ai-settings" hx-swap="outerHTML">
         <div class="oc-field"><label for="ai-model-name">Name on the tablet</label><input class="oc-input" id="ai-model-name" name="name" value="{{ model.name }}" maxlength="200" required autocomplete="off"></div>
-        <div class="oc-field"><label for="ai-model-upstream">Endpoint model</label><input class="oc-input oc-mono" id="ai-model-upstream" name="upstream" value="{{ model.upstream }}" maxlength="200" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+        {{ upstream }}
         {%- if let Some(e) = self.err("model") %}{{ e }}{% endif %}
         <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add model</span></button></div>
       </form>
     </details>
+    {%- endif %}
   </section>
   <section class="oc-stack" aria-labelledby="ai-prompts">
     <h2 class="oc-text-section" id="ai-prompts">Prompts</h2>
     {%- if prompts.is_empty() %}
     <div class="oc-empty"><p>None yet.</p></div>
     {%- else %}
-    <div class="oc-table-wrap">
-    <table class="oc-table">
-    <thead><tr><th scope="col">Name</th><th scope="col">Title</th><th scope="col">Scene</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
-    <tbody>
+    <ul class="oc-list lb-list" role="list">
     {%- for p in prompts %}
-    <tr>
-    <td class="oc-mono">{{ p.name }}</td>
-    <td>{{ p.title }}</td>
-    <td class="oc-mono">{{ p.scene }}</td>
-    <td class="oc-col-actions"><span class="oc-row"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/prompts/{{ p.name }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span></td>
-    </tr>
+      <li class="oc-list__item">
+        <div class="oc-list__main">
+          <span class="oc-list__title oc-mono">{{ p.name }}</span>
+          <span class="oc-secondary lb-break">{% if !p.title.is_empty() %}{{ p.title }} · {% endif %}Scene <span class="oc-mono">{{ p.scene }}</span></span>
+        </div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/prompts/{{ p.name }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span>
+      </li>
     {%- endfor %}
-    </tbody>
-    </table>
-    </div>
+    </ul>
     {%- endif %}
     <details{% if self.has_err("prompt") %} open{% endif %}>
       <summary>Add or replace a prompt</summary>

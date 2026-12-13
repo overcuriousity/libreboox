@@ -82,7 +82,7 @@ What the tablet uses (template source, the NTP host, the captive-portal address)
 
 **Template folder.** A "Folder on this server" must be readable by the service, which runs as a dynamic user with `ProtectHome=yes`: put it outside `/home`, `/root` and `/run/user`, and make it and its files world-readable, for example `/srv/libreboox-templates` with mode `0755` and the files `0644`. A folder under `/home`, or one only its owner can read, shows "The folder cannot be read". The Template Hub page and its files need no sign-in: every file in the chosen folder (on this server or on a WebDAV server) can be fetched by anyone who knows the host name, so keep only templates there.
 
-A WebDAV account over plain `http` is accepted only for an address on your own network (loopback, private or link-local addresses, `localhost`, single-label names and names under `.lan`, `.local`, `.home.arpa` or `.internal`), because the password goes along with every request. Use `https` for anything else. The first time the Template Hub opens with a WebDAV folder, libreboox downloads every template before it can list them; with a large folder the notes app may show its retry page. The download continues, and a retry a little later shows the list.
+**WebDAV accounts.** Integrations, **WebDAV** lists the accounts, each with **Test**, **Remove** and **Replace password**. **Add account** opens the one account form, **New WebDAV account** under **Library** (with no account yet that form is already open there) (Label, WebDAV address, User, app password); after adding, the folder picker opens at the account's root, and **Cancel** leaves it for an account used only for templates. The same address and user cannot be added twice ("This WebDAV account is added already."). A WebDAV account over plain `http` is accepted only for an address on your own network (loopback, private or link-local addresses, `localhost`, single-label names and names under `.lan`, `.local`, `.home.arpa` or `.internal`), because the password goes along with every request. Use `https` for anything else. The first time the Template Hub opens with a WebDAV folder, libreboox downloads every template before it can list them; with a large folder the notes app may show its retry page. The download continues, and a retry a little later shows the list.
 
 ## 2. Sync Gateway
 
@@ -158,7 +158,7 @@ The same steps without the installer, for another distribution or to see what it
 
 `sync-gateway.service` runs the package's binary with `--disable_persistent_config=true` (rosmar cannot keep a database defined over the REST API; the config file defines it) and with admin and metrics authentication off (rosmar cannot authenticate). The config reaches it as a systemd credential (`LoadCredential=`). Data is in `/var/lib/sync-gateway/rosmar`. It logs to the journal at warning level and writes no log files; the startup line "No log_file_path property specified" is expected.
 
-The Status page in libreboox shows "Gateway admin" and "Database configured" as "Yes". libreboox waits for Sync Gateway on its own; until then replication answers 503 and everything else works. (On a first install libreboox starts before Sync Gateway, so its journal has one "Sync Gateway check failed" line from that start; the Status page checks afresh each time.)
+The Status page in libreboox shows "Gateway admin" and "Database configured" as "Yes". A "No." has what to do on the line under it and points here. libreboox waits for Sync Gateway on its own; until then replication answers 503 and everything else works. (On a first install libreboox starts before Sync Gateway, so its journal has one "Sync Gateway check failed" line from that start; the Status page checks afresh each time.)
 
 **The admin API has no authentication.** Binding it to `127.0.0.1` is its only protection, plus the unit's IP filter (`IPAddressAllow=localhost`). Anyone with a shell on this server can read and change every note through it. That is accepted because the server has a single owner and no other users. Do not run this setup on a shared server.
 
@@ -392,19 +392,20 @@ To restore, stop both, replace both directories under `/var/lib/private/` from t
 
 The tablet's AI features run on your own OpenAI-compatible endpoint (any server that offers the OpenAI API). libreboox translates between the tablet and that endpoint. Until you set an endpoint, libreboox makes no outbound call. Then it calls only that endpoint's origin, and it follows no redirect and no proxy from the environment.
 
-**Set up:** **Integrations**, **AI endpoint**.
+**Set up:** **Integrations**, **AI endpoints**.
 
 | Field | What to enter |
 |---|---|
-| Address | The base URL, ending in `/v1`. libreboox adds `chat/completions`, `audio/transcriptions` and `models`. `http` works only for a host on your own network (private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`), because the key is sent as `Authorization: Bearer`. |
-| API key | Stored, never shown again. Leave it empty for an endpoint without a key. |
-| Chat model | Chat, the reading assistant, follow-up questions. Empty: chat and the reading assistant are off; translation and book summary, which otherwise fall back to it, work only with their own model. |
+| Endpoints | Add one or more: **Address**, the base URL ending in `/v1` (libreboox adds `chat/completions`, `audio/transcriptions` and `models`; `http` works only for a host on your own network: private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`, because the key is sent as `Authorization: Bearer`), **API key** (stored, never shown again; empty for an endpoint without a key) and an optional **Name** (the address's host otherwise). Each endpoint shows how many models it offers or why it failed, with **Refresh**, **Change key** and **Remove**. An endpoint a feature or tablet model still uses cannot be removed. The same address cannot be added twice, and no two endpoints may be shown under one name (an endpoint without a name is shown as its host, so a second one on that host needs a name). Until an endpoint exists, the model sections say "Add an endpoint first." |
+| Chat model | Chat, the reading assistant, follow-up questions. Off: chat and the reading assistant are off; translation and book summary, which otherwise fall back to it, work only with their own model. |
 | Images model | A vision model: reading questions with a picture of the page. |
-| Other features | Translation and Book summary (empty: same as chat), Meeting minutes (empty: same as images), Transcription (empty: off; needs `audio/transcriptions` with `verbose_json`). |
-| Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). |
+| Other features | Translation and Book summary (default: same as Chat), Meeting minutes (default: same as Images), Transcription (default: off; needs `audio/transcriptions` with `verbose_json`). |
+| Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint's model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). |
 | Prompts | Own prompts by name. The chat uses the prompt whose name the tablet sends, the reading assistant the one named after the scene; otherwise a built-in prompt. Scene (default `conversation`) decides where the prompt list shows it. Placeholders: `{author}`, `{book}`, `{text}`, `{lang}`, `{words}`. |
 
-**Test connection** checks the saved settings: it lists the endpoint's models and names any model set here that the endpoint does not offer.
+Every model is chosen from a list, grouped by endpoint: libreboox asks each endpoint for its models (`GET <address>/models`) when it is added or its key changes, when the page opens and the last list is older than 5 minutes, and on **Refresh**. A saved model the endpoint no longer lists stays chosen and is marked "(not offered now)". An endpoint that does not list its models offers nothing to choose.
+
+**Coming from 2026.12.6.** The one endpoint, its key and the model names you had carry over unchanged when the settings load: libreboox keeps them as one endpoint (id `default`, shown by its address's host) and copies the key. The old text fields became dropdowns showing those models. The AI settings are saved again in the new form, so if you go back to 2026.12.6 it shows its AI settings as defaults (enter them again there). Only the old key stays as it was, until you change or remove that endpoint's key or remove the endpoint; then it is deleted too.
 
 **What each feature needs**
 
@@ -440,25 +441,47 @@ The tablet's AI features run on your own OpenAI-compatible endpoint (any server 
 
 EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on the tablet. A tap downloads and opens them.
 
-**Set up:** add a WebDAV account first (**Integrations**), then **Integrations**, **Library**.
-- **Folder**: pick the account and enter the folder; **Add folder**. Any number of folders.
+**Set up:** **Integrations**, **Library**, **Folders** (a WebDAV account is added there too, under **New WebDAV account**).
+- **Folders**: under **Add folders** pick the account, **Choose folders**, open folders and tick the ones you want (each with its own Include subfolders and mode: Read only, or Annotations go into the file); **Add folders**. **This folder** is the folder the picker is in. **Cancel** closes the picker. Any number of folders. A listed folder's Include subfolders and mode change in place. Each folder shows its last check ("Not checked yet" until the first) and what went wrong; **Remove** asks whether its books stay (see Changes).
 - **Include subfolders**: off by default. Off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 folders and 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
 - **Check every (minutes)**: 5 to 1440, default 30. **Check now** runs a pass at once. One pass runs at a time. Removing a folder stops a running check for it.
 
 **What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped ("too large"), and so is one that is not a valid EPUB or PDF.
 
-**One way.** libreboox only lists and downloads from WebDAV. It never writes, moves or deletes there. Deleting a book on the tablet leaves the WebDAV file alone.
+**Two modes per folder.**
+- **Read only** (the default): libreboox only lists and downloads from WebDAV (PROPFIND and GET). It never writes, moves or deletes there. Deleting a book on the tablet leaves the WebDAV file alone.
+- **Annotations go into the file**: your handwriting on a PDF in that folder is written into the PDF on WebDAV, as annotations. Everyone with access to that folder sees the annotations when they open the file, in any PDF viewer that shows them. Choose it per folder; a folder can be switched back to Read only at any time, which stops writing and leaves the files as last written.
+
+**How write-back works** (PDF only; an EPUB is never written).
+- After you write on a book's pages, libreboox waits until the handwriting has been quiet for 3 minutes, then writes the book. It looks every minute, so the file changes about 3 to 4 minutes after your last stroke. The tablet must have synced the strokes first.
+- libreboox draws onto its own stored copy of the book, never onto the WebDAV file, so erasing on the tablet removes the strokes at the next write, and erasing everything uploads the clean original.
+- **A write replaces the file on the server.** Nextcloud usually keeps the older version (Versions); a generic WebDAV server may not, so the previous bytes may be gone. libreboox sends only `PUT` to that one file, with the ETag it last saw (`If-Match`); it sends no create, delete, move or copy.
+- Copies of the same book in several write-back folders are all written. A copy in a Read only folder is never touched.
+- If the file was changed on the server since libreboox last saw it (someone edited it), libreboox does not overwrite it: that copy shows "Changed on the WebDAV server, not written back.", and the changed file appears as a new book at the next check. The old version's handwriting is never written over the edited file. Handwriting on the new book is written back to that file as usual. A server that gives no ETag, or only weak ones (`W/"…"`), is never written ("This server gives no usable ETag; libreboox cannot write safely.").
+
+**What is and isn't drawn.**
+- Drawn: pen and marker strokes written on the page itself (marker strokes darken what is under them). Each stroke becomes one ink annotation; the page's own content is not changed. The annotations are appended to the original file as an update: the original's bytes, including the range a signature covers, stay unchanged at the start of the written file, and the file grows by little more than the annotations. A signature over the original stays valid; a PDF certified to forbid changes or annotations will show its certification as broken. A rare file with bytes before its `%PDF-` header is rewritten whole instead, and a signature in it does not survive. A PDF whose cross-reference form libreboox cannot update safely shows "Could not write: could not draw on this PDF."
+- Not drawn: strokes on side notes, typed text, shapes and erasers, and strokes on a page this PDF does not have. The status counts them ("Not drawn: 2 on side notes, 1 typed text or shape, 3 not on a page.").
+- A PDF that is password-protected or encrypted cannot be drawn on: its copy shows "Could not write: could not draw on this PDF." and is tried again only after the handwriting changes. A PDF libreboox cannot read shows the same.
 
 **Changes**
 - Identical content is added once, whatever its name or folder.
 - A file with changed content is a new book; the old one stays.
-- A file removed from WebDAV, or a folder removed from the list, leaves its books in the library.
-- libreboox keeps its own copy of every book and never deletes it, not even after the book is deleted on the tablet or its folder is removed. The server needs disk space for the whole library.
+- A file removed from WebDAV leaves its book in the library.
+- **Remove** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library. **Remove folder and its books…** asks for the folder's name (the last part of its path, or the account's label for the account's root) and cannot be undone. It takes the books out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations. A book that a folder still listed also holds stays. A book whose Library record on the tablet was not published by libreboox is left on the tablet, and libreboox keeps its copy. Nothing is deleted on the WebDAV server; in a write-back folder the files keep the annotations already written into them. Adding the folder again brings the books back as new books, without the tablet's old handwriting (annotations already written into a file are part of that file).
+- Otherwise libreboox keeps its own copy of every book, even after the book is deleted on the tablet. The server needs disk space for the whole library.
 - A file still being uploaded is skipped and tried again at the next check.
 - libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
 - libreboox cannot see books already stored on the tablet. The same book copied there by hand may appear twice.
 
-The status under the form lists each folder with its last check, the 20 newest books and the skipped files by reason.
+The status under the form lists each book in a write-back folder with its state, the 20 newest books and the skipped files by reason. A write-back book reads one of:
+- "Written back <time>" (UTC).
+- "Writing…" while the file is being sent.
+- "Changed on the WebDAV server, not written back." (see above).
+- "Written; the next library check confirms it.": the file was sent but its new state was not read back; the next check settles it, and nothing more is sent to it until then.
+- "Could not write: <reason>", for example "This server gives no usable ETag; libreboox cannot write safely." or "The stored book could not be read.". When the server refuses the write ("The WebDAV server refused (no write permission).") it is tried again only after the handwriting changes. Any other failed upload is tried again after 1, 5 and 15 minutes, then every hour, and at once (after the quiet time) when the handwriting changes; the line then ends with "Next try <time>." (UTC). After **Replace password** on the account, or **Check now**, both kinds are tried again within a minute.
+
+While **Removing books…** shows, the removal is running. If it cannot finish, the status says "Waiting to remove books: <reason>." and libreboox tries again every minute. The reason is "Sync Gateway is not answering", or "a step on this server failed, see the log" for any other failing step.
 
 ## Logs and privacy
 

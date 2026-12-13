@@ -7,7 +7,7 @@ mod support;
 use std::sync::atomic::Ordering;
 
 use axum::http::{Method, StatusCode};
-use libreboox::settings::{Prompt, TabletModel};
+use libreboox::settings::{ModelRef, Prompt, TabletModel};
 use serde_json::{Value, json};
 use support::fake_ai::FakeAi;
 use support::harness::{AiHarness, KEY};
@@ -25,7 +25,7 @@ async fn send(h: &AiHarness, method: Method, uri: &str) -> (StatusCode, Value) {
 }
 
 fn model(id: &str, name: &str, upstream: &str, default: bool) -> TabletModel {
-    TabletModel { id: id.into(), name: name.into(), upstream: upstream.into(), default }
+    TabletModel { id: id.into(), name: name.into(), upstream: ModelRef::new("default", upstream), default }
 }
 
 fn prompt(name: &str, title: &str, scene: &str) -> Prompt {

@@ -12,6 +12,7 @@ use sqlx::SqlitePool;
 use crate::error::Error;
 
 pub mod library;
+mod note_records;
 
 /// A fresh secret: 32 random bytes as base64url without padding (43 characters).
 pub fn token() -> String {
@@ -128,7 +129,8 @@ impl Store {
     }
 
     /// Stores (or replaces) a secret. The value is never logged. Ids: `nextcloud:<account id>`,
-    /// `ai:api-key` (the AI endpoint's key), `ai:files-key` (the book-upload key).
+    /// `ai:key:<endpoint id>` (an AI endpoint's key), `ai:api-key` (2026.12.6's single AI key, read
+    /// by the settings migration only), `ai:files-key` (the book-upload key).
     pub async fn set_secret(&self, id: &str, value: &str) -> Result<(), Error> {
         sqlx::query!(
             "INSERT INTO secret (id, value) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value",

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_write SET attempts = 0, retry_at = NULL,\n               written_sig = CASE WHEN error = ? THEN NULL ELSE written_sig END\n             WHERE state = 'error' AND (retry_at IS NOT NULL OR error = ?) AND (? IS NULL OR account = ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "11cef964e917fd3f1e2616ecd05c679a03a1b1c8efd0e30d77f0a2d4648109c2"
+}

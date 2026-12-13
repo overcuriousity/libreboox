@@ -1,0 +1,13 @@
+<div class="oc-field">
+  <label for="sel-{{ name }}">{{ label }}</label>
+  <select class="oc-input" id="sel-{{ name }}" name="{{ name }}" data-oc-menu{% if required %} required{% endif %}>
+    <option value=""{% if none %} selected{% endif %}>{{ empty }}</option>
+  {%- for g in groups %}
+    <optgroup label="{{ g.label }}">
+    {%- for o in g.options %}
+      <option value="{{ o.value }}"{% if o.selected %} selected{% endif %}>{{ o.text }}</option>
+    {%- endfor %}
+    </optgroup>
+  {%- endfor %}
+  </select>
+</div>

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT map_json, updated_at FROM reader_note_record WHERE book_id = ?\n         ORDER BY updated_at DESC, doc_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "map_json",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "reader_note_record",
+            "name": "map_json"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "reader_note_record",
+            "name": "updated_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "a69ef56dd3a665f8cfab2e505ca4684637db97c2faddfa600d454034c085fc40"
+}

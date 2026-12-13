@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT since FROM gateway_checkpoint WHERE feed = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "since",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gateway_checkpoint",
+            "name": "since"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "efc5d2bc84fd70a4bdc162161262735a33fbd4b7cf0125997832dcdd5327f44d"
+}

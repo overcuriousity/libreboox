@@ -171,7 +171,11 @@ async fn invalid_values_are_refused_and_change_nothing() {
         assert!(st.settings.update(&st.store, f).await.is_err(), "case {n} was accepted");
     }
     assert_eq!(*st.settings.current(), libreboox::settings::Integrations::default());
-    let rows = sqlx::query_scalar!("SELECT COUNT(*) FROM setting").fetch_one(st.store.pool()).await.unwrap();
+    // Only the load's record that the 2026.12.6 AI key was looked for.
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setting WHERE key <> 'ai_legacy_key_checked'")
+        .fetch_one(st.store.pool())
+        .await
+        .unwrap();
     assert_eq!(rows, 0);
     // A valid Nextcloud source with its account is accepted.
     st.settings
@@ -318,7 +322,13 @@ fn account(id: &str) -> libreboox::settings::NextcloudAccount {
 }
 
 fn dir(id: &str, account: &str, path: &str) -> libreboox::settings::LibraryDir {
-    libreboox::settings::LibraryDir { id: id.into(), account: account.into(), path: path.into(), subfolders: false }
+    libreboox::settings::LibraryDir {
+        id: id.into(),
+        account: account.into(),
+        path: path.into(),
+        subfolders: false,
+        mode: libreboox::settings::LibraryMode::ReadOnly,
+    }
 }
 
 #[tokio::test]
@@ -404,4 +414,123 @@ fn library_paths_are_normalised() {
     assert_eq!(normalize_dir_path("a//b///c/"), "a/b/c");
     assert_eq!(normalize_dir_path("/"), "");
     assert_eq!(normalize_dir_path(""), "");
+}
+
+#[test]
+fn library_mode_default_and_old_json() {
+    use libreboox::settings::{LibraryDir, LibraryMode, LibrarySettings};
+    // 2026.12.6 stored folders without `mode`: read only.
+    let old: LibrarySettings =
+        serde_json::from_str(r#"{"dirs":[{"id":"a","account":"x","path":"b","subfolders":true}],"poll_minutes":30}"#)
+            .unwrap();
+    assert_eq!(old.dirs[0].mode, LibraryMode::ReadOnly);
+    assert_eq!(LibraryMode::default(), LibraryMode::ReadOnly);
+    let wb = LibraryDir { mode: LibraryMode::WriteBack, ..old.dirs[0].clone() };
+    let json = serde_json::to_value(&wb).unwrap();
+    assert_eq!(json["mode"], "write_back");
+    assert_eq!(serde_json::to_value(LibraryMode::ReadOnly).unwrap(), "read_only");
+    assert_eq!(serde_json::from_value::<LibraryDir>(json).unwrap(), wb);
+}
+
+#[test]
+fn dir_of_deepest_wins() {
+    use libreboox::settings::{LibraryMode, LibrarySettings, dir_of};
+    let d = |id: &str, account: &str, path: &str, subfolders: bool, mode: LibraryMode| {
+        libreboox::settings::LibraryDir { subfolders, mode, ..dir(id, account, path) }
+    };
+    let lib = LibrarySettings {
+        dirs: vec![
+            d("root", "a", "", true, LibraryMode::ReadOnly),
+            d("books", "a", "Books", true, LibraryMode::WriteBack),
+            d("deep", "a", "Books/Shared/Club", false, LibraryMode::ReadOnly),
+            d("flat", "b", "Flat", false, LibraryMode::WriteBack),
+        ],
+        poll_minutes: 30,
+    };
+    let id = |account: &str, path: &str| dir_of(&lib, account, path).map(|d| d.id.as_str());
+    assert_eq!(id("a", "x.pdf"), Some("root"));
+    assert_eq!(id("a", "Other/x.pdf"), Some("root"), "the root folder includes subfolders");
+    assert_eq!(id("a", "Books/x.pdf"), Some("books"));
+    assert_eq!(id("a", "/Books//Shared/x.pdf"), Some("books"), "paths are normalised");
+    assert_eq!(id("a", "Books/Shared/Club/x.pdf"), Some("deep"), "the deepest wins");
+    assert_eq!(dir_of(&lib, "a", "Books/Shared/Club/x.pdf").unwrap().mode, LibraryMode::ReadOnly);
+    assert_eq!(id("a", "Books/Shared/Club/Old/x.pdf"), Some("books"), "deep has no subfolders");
+    assert_eq!(id("a", "Bookshelf/x.pdf"), Some("root"), "a prefix is not a parent");
+    assert_eq!(id("b", "Flat/x.pdf"), Some("flat"));
+    assert_eq!(id("b", "Flat/Sub/x.pdf"), None, "not a direct child");
+    assert_eq!(id("b", "x.pdf"), None);
+    assert_eq!(id("c", "x.pdf"), None, "another account");
+}
+
+/// The same WebDAV account (address and user) or AI endpoint (address) cannot be added twice, and
+/// no two endpoints are shown under one name. Duplicates an older release stored do not block other
+/// saves.
+#[tokio::test]
+async fn duplicates_are_refused_but_stored_ones_do_not_block() {
+    use libreboox::error::Error;
+    use libreboox::settings::{AiEndpoint, Field, NextcloudAccount};
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let field = |r: Result<(), Error>| match r {
+        Err(Error::Invalid { field, .. }) => field,
+        other => panic!("expected a refusal, got {other:?}"),
+    };
+    let nc = |id: &str, url: &str, user: &str| NextcloudAccount {
+        id: id.into(),
+        label: id.into(),
+        url: url.parse().unwrap(),
+        user: user.into(),
+    };
+    let ep =
+        |id: &str, name: &str, url: &str| AiEndpoint { id: id.into(), name: name.into(), url: url.parse().unwrap() };
+    let a = nc("a", "https://dav.example/remote.php/dav/files/ann/", "ann");
+    st.settings.update(&st.store, move |i| i.nextcloud.push(a)).await.unwrap();
+    // Same address (with or without the closing slash) and user: refused. Another user: fine.
+    for url in ["https://dav.example/remote.php/dav/files/ann/", "https://DAV.example/remote.php/dav/files/ann"] {
+        let b = nc("b", url, "ann");
+        assert_eq!(field(st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await), Field::NextcloudDuplicate);
+    }
+    let b = nc("b", "https://dav.example/remote.php/dav/files/ann/", "ann");
+    match st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await {
+        Err(Error::Invalid { msg, .. }) => assert_eq!(msg, "This WebDAV account is added already."),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let b = nc("b", "https://dav.example/remote.php/dav/files/ann/", "bob");
+    st.settings.update(&st.store, move |i| i.nextcloud.push(b)).await.unwrap();
+
+    let e1 = ep("e1", "Home", "https://ai.example/v1");
+    st.settings.update(&st.store, move |i| i.ai.endpoints.push(e1)).await.unwrap();
+    let dup = ep("e2", "Other", "https://ai.example/v1/");
+    assert_eq!(
+        field(st.settings.update(&st.store, move |i| i.ai.endpoints.push(dup)).await),
+        Field::AiEndpointDuplicate
+    );
+    let same_name = ep("e2", "Home", "https://two.example/v1");
+    assert_eq!(
+        field(st.settings.update(&st.store, move |i| i.ai.endpoints.push(same_name)).await),
+        Field::AiEndpointNameTaken
+    );
+    // Without a name an endpoint is shown as its host: the same host needs a name.
+    let e3 = ep("e3", "", "https://three.example/v1");
+    st.settings.update(&st.store, move |i| i.ai.endpoints.push(e3)).await.unwrap();
+    let same_host = ep("e4", "", "https://three.example/other/v1");
+    assert_eq!(
+        field(st.settings.update(&st.store, move |i| i.ai.endpoints.push(same_host)).await),
+        Field::AiEndpointNameTaken
+    );
+    let named = ep("e4", "Three, other", "https://three.example/other/v1");
+    st.settings.update(&st.store, move |i| i.ai.endpoints.push(named)).await.unwrap();
+
+    // Duplicates stored before this check existed stay, and other settings still save.
+    let twin =
+        serde_json::to_string(&vec![nc("x", "https://dav.example/", "ann"), nc("y", "https://dav.example/", "ann")])
+            .unwrap();
+    sqlx::query("UPDATE setting SET value = ? WHERE key = 'nextcloud'")
+        .bind(twin)
+        .execute(st.store.pool())
+        .await
+        .unwrap();
+    let again = Settings::load(&st.store).await.unwrap();
+    assert_eq!(again.current().nextcloud.len(), 2);
+    again.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
 }

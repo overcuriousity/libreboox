@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT ink_sig AS sig, ink_seen_sig AS seen_sig, ink_seen_at AS seen_at FROM library_book WHERE book_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "sig",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "ink_sig"
+          }
+        }
+      },
+      {
+        "name": "seen_sig",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "ink_seen_sig"
+          }
+        }
+      },
+      {
+        "name": "seen_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "ink_seen_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "f76ec1fdb76ebc011aaf449a7cda0b1de0cad680567408f772e98f31427b6f3b"
+}

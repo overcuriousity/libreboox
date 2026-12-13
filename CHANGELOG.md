@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- **Integrations, Library** has a folder picker (**Choose folders**): browse the WebDAV account's folders and tick the ones to add, each with Include subfolders and a mode, **Read only** (the default) or **Annotations go into the file**. A WebDAV account can be added there too. The picker only browses; it creates no folders.
+- Write-back: in a library folder set to write back, handwriting from the tablet is written into the PDF on WebDAV, in place, after 3 quiet minutes (checked every minute). Each pen or marker stroke becomes an ink annotation drawn onto libreboox's stored original, appended as an update: the original's bytes, including a signature's signed range, stay unchanged at the start of the file (a PDF certified to forbid changes or annotations shows its certification as broken; a rare file with bytes before its `%PDF-` header is rewritten whole, and a signature in it does not survive). libreboox sends `PUT` only to that PDF's path, always with `If-Match`; a file changed on the server is never overwritten with the old version ("Changed on the WebDAV server, not written back.") and is added as a new book, whose handwriting is then written into it; a server that gives no ETag, or only weak ones, is never written. A write the server refuses (403) is tried again only when the handwriting changes; other failed uploads after 1, 5 and 15 minutes, then every hour. EPUBs and read-only folders are never written. A write replaces the file on the server (Nextcloud usually keeps versions). The Library status shows each folder's mode and, per book, "Written back <time>", "Changed on the WebDAV server, not written back." or "Could not write: <reason>", with the counts of strokes not drawn (side notes, typed text or shapes, strokes on no page). Encrypted PDFs cannot be drawn on. Guide section 14, `docs/qualification/phase3c-library-checklist.md`.
+- Removing a library folder offers **Remove folder and its books**: its books leave the tablet's Library (their annotations are deleted too) unless a folder still listed holds them, at the next minute's check; a book whose tablet record libreboox did not publish stays, and so does libreboox's copy of it. Nothing is deleted on the WebDAV server; files in a write-back folder keep the annotations already written into them. **Remove folder, keep books** works as before. While books are being removed the status says so, and, when a step fails and the removal waits for the next minute, says why (Sync Gateway not answering, or another step failing).
+
+### Changed
+
+- **Integrations, AI endpoints** takes several endpoints (address, key, optional name). Each lists its models, and every model, per feature and on the tablet, is chosen from a dropdown grouped by endpoint. **Refresh** replaces Test connection. The 2026.12.6 endpoint, key and models carry over unchanged; the AI settings are saved in the new form, so going back to 2026.12.6 shows its AI settings as defaults. The old key row stays until that endpoint's key is changed or removed, or the endpoint is removed.
+
 ## [2026.12.6] - 2026-12-13
 
 ### Added

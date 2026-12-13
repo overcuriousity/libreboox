@@ -29,7 +29,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncWriteExt;
 
 use crate::app::AppState;
-use crate::settings::{AI_FILES_KEY, AI_KEY, Settings};
+use crate::settings::{AI_FILES_KEY, AI_KEY, Settings, ai_key_id};
 
 /// Capture turns itself off this long after it was turned on (seconds).
 pub const DURATION: i64 = 86_400;
@@ -420,11 +420,17 @@ pub async fn record(st: &AppState, e: Entry) {
     if !capture.active(now) {
         return;
     }
-    let secrets = match (st.store.secret(AI_KEY).await, st.store.secret(AI_FILES_KEY).await) {
-        (Ok(a), Ok(b)) => [a, b].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>(),
-        // Without the keys they cannot be removed from the line, so nothing is written.
-        _ => return,
-    };
+    // Every endpoint's key, the 2026.12.6 key row and the files key.
+    let mut ids: Vec<String> = st.settings.current().ai.endpoints.iter().map(|e| ai_key_id(&e.id)).collect();
+    ids.extend([AI_KEY.to_owned(), AI_FILES_KEY.to_owned()]);
+    let mut secrets = Vec::new();
+    for id in &ids {
+        match st.store.secret(id).await {
+            Ok(s) => secrets.extend(s.filter(|s| !s.is_empty())),
+            // Without the keys they cannot be removed from the line, so nothing is written.
+            Err(_) => return,
+        }
+    }
     if let Err(kind) = capture.write(now, &secrets, e).await {
         // Only the first failure since capture was turned on is logged.
         if capture.inner.as_ref().is_some_and(|i| !i.failed.swap(true, Ordering::SeqCst)) {

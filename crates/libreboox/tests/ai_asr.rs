@@ -300,7 +300,7 @@ async fn asr_not_set_up() {
     let h = AiHarness::new(dir.path(), Some(&fake)).await;
     let url = h.put_blob("rec.mp3", "audio/mpeg", &audio(100)).await;
     // The endpoint is set, but transcription has no model.
-    h.st.settings.update(&h.st.store, |i| i.ai.models.transcription = String::new()).await.unwrap();
+    h.st.settings.update(&h.st.store, |i| i.ai.models.transcription = None).await.unwrap();
     let v = create(&h, json!({"FileUrl": url, "Format": "mp3"})).await;
     assert_eq!(
         v,

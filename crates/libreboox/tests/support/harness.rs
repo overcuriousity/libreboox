@@ -26,7 +26,7 @@ use http_body_util::BodyExt;
 use libreboox::ai::AiState;
 use libreboox::ai::client::Timings;
 use libreboox::app::{AppState, build};
-use libreboox::settings::AI_KEY;
+use libreboox::settings::{AiEndpoint, DEFAULT_ENDPOINT, ModelRef, ai_key_id};
 use serde_json::{Value, json};
 use sha1::Sha1;
 use tower::ServiceExt;
@@ -79,14 +79,14 @@ impl AiHarness {
             let url = f.url.parse().unwrap();
             st.settings
                 .update(&st.store, |i| {
-                    i.ai.endpoint = Some(url);
-                    i.ai.models.chat = "c".into();
-                    i.ai.models.vision = "v".into();
-                    i.ai.models.transcription = "w".into();
+                    i.ai.endpoints = vec![AiEndpoint { id: DEFAULT_ENDPOINT.into(), name: String::new(), url }];
+                    i.ai.models.chat = Some(ModelRef::new(DEFAULT_ENDPOINT, "c"));
+                    i.ai.models.vision = Some(ModelRef::new(DEFAULT_ENDPOINT, "v"));
+                    i.ai.models.transcription = Some(ModelRef::new(DEFAULT_ENDPOINT, "w"));
                 })
                 .await
                 .unwrap();
-            st.store.set_secret(AI_KEY, KEY).await.unwrap();
+            st.store.set_secret(&ai_key_id(DEFAULT_ENDPOINT), KEY).await.unwrap();
         }
         let app = build(st.clone()).await.unwrap();
         let mut h = AiHarness { app, st, now, data, bearer: String::new() };

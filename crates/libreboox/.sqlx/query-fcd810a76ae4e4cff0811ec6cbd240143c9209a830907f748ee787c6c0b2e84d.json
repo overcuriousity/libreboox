@@ -1,0 +1,146 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT account AS \"account!\", path AS \"path!\", book_id, state, error, written_sig, written_at,\n                      pending_sha256, written_sha256, attempts, retry_at\n               FROM library_write WHERE account = ? AND path = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "account!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "book_id",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "book_id"
+          }
+        }
+      },
+      {
+        "name": "state",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "name": "error",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "error"
+          }
+        }
+      },
+      {
+        "name": "written_sig",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "written_sig"
+          }
+        }
+      },
+      {
+        "name": "written_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "written_at"
+          }
+        }
+      },
+      {
+        "name": "pending_sha256",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "pending_sha256"
+          }
+        }
+      },
+      {
+        "name": "written_sha256",
+        "ordinal": 8,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "written_sha256"
+          }
+        }
+      },
+      {
+        "name": "attempts",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "attempts"
+          }
+        }
+      },
+      {
+        "name": "retry_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "retry_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "fcd810a76ae4e4cff0811ec6cbd240143c9209a830907f748ee787c6c0b2e84d"
+}

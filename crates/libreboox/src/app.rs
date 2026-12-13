@@ -138,7 +138,8 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
         .with_state(st.clone())
         .layer(sessions);
     let unknown = Router::new().fallback(unknown).with_state(st.clone());
-    let ui = owner.merge(asset_router()).merge(assets().1.clone()).merge(unknown);
+    let icon = Router::new().route("/favicon.ico", get(favicon));
+    let ui = owner.merge(icon).merge(asset_router()).merge(assets().1.clone()).merge(unknown);
     // Every route keeps the kit's limits (1 MiB bodies).
     let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, Limits::default());
     // Every owner route is merged above: a route merged after this layer would bypass the dispatch.
@@ -150,6 +151,16 @@ async fn unknown(State(st): State<AppState>, method: Method, uri: Uri) -> Status
     sinks::record(&st.store, &method, uri.path(), Category::Unknown).await;
     StatusCode::NOT_FOUND
 }
+
+/// Browsers ask every site for `/favicon.ico` on their own (the kit's pages link no icon): the logo,
+/// drawn from `assets/logo.svg` at 16, 32 and 48 px. Without it each page load logged a 404 and an
+/// unknown request.
+async fn favicon() -> impl IntoResponse {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+    ([(CONTENT_TYPE, "image/x-icon"), (CACHE_CONTROL, "public, max-age=86400")], FAVICON)
+}
+
+const FAVICON: &[u8] = include_bytes!("../assets/favicon.ico");
 
 async fn health(State(st): State<AppState>) -> Result<&'static str, Error> {
     sqlx::query("SELECT 1").execute(st.store.pool()).await.map_err(oc_kit::OcError::from)?;

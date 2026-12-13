@@ -38,6 +38,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// The status page's limit per check, so it never hangs on a stuck Gateway.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_MAX: usize = 1 << 20;
+/// One page of the changes feed, documents included.
+const CHANGES_MAX: usize = 16 << 20;
 
 /// Every document names its owner (`user`, the installation uid) and a scope (`dbId`) inside the
 /// owner's namespace; only a user granted the owner's channel may write it. From `manage.go`.
@@ -324,6 +326,51 @@ impl Client {
         Ok(())
     }
 
+    /// The documents of `channel` changed after `since` (`""`: from the start), at most `limit`,
+    /// with their bodies, and the sequence to continue from. Deleted and removed documents come
+    /// back too (`_deleted`, `_removed`); entries without a body are left out. A reply over 16 MiB
+    /// is [`Changes::TooLarge`]: ask for fewer.
+    pub async fn changes(&self, channel: &str, since: &str, limit: u32) -> Result<Changes, Error> {
+        let Some(reply) = self.changes_reply(channel, since, limit, true).await? else {
+            return Ok(Changes::TooLarge);
+        };
+        let invalid = || Error::Gateway("Sync Gateway answered an unreadable changes feed.".into());
+        let results = reply["results"].as_array().ok_or_else(invalid)?;
+        let docs = results.iter().filter_map(|r| r.get("doc").filter(|d| d.is_object()).cloned()).collect();
+        Ok(Changes::Page(docs, last_seq(&reply)?))
+    }
+
+    /// The sequence after the next change of `channel` after `since`, without its body: for
+    /// stepping over one document too large to read.
+    pub async fn changes_skip(&self, channel: &str, since: &str) -> Result<String, Error> {
+        let reply = self
+            .changes_reply(channel, since, 1, false)
+            .await?
+            .ok_or_else(|| Error::Gateway("Sync Gateway's reply to reading the changes feed is too large.".into()))?;
+        last_seq(&reply)
+    }
+
+    async fn changes_reply(&self, channel: &str, since: &str, limit: u32, docs: bool) -> Result<Option<Value>, Error> {
+        const WHAT: &str = "reading the changes feed";
+        let limit = limit.to_string();
+        let include = if docs { "true" } else { "false" };
+        let mut query = vec![("filter", "sync_gateway/bychannel"), ("channels", channel), ("include_docs", include)];
+        if !since.is_empty() {
+            query.push(("since", since));
+        }
+        query.push(("limit", limit.as_str()));
+        let (status, body) = self.call_with(Method::GET, &["_changes"], &query, None, CHANGES_MAX, WHAT).await?;
+        let Some(body) = body else {
+            return Ok(None);
+        };
+        if !status.is_success() {
+            return Err(unexpected(WHAT, status));
+        }
+        serde_json::from_slice(&body)
+            .map(Some)
+            .map_err(|_| Error::Gateway("Sync Gateway answered an unreadable changes feed.".into()))
+    }
+
     /// One admin call below `/{db}/`. Errors name `what`, never the path (it may hold a session id).
     async fn call(
         &self,
@@ -332,12 +379,30 @@ impl Client {
         body: Option<&Value>,
         what: &str,
     ) -> Result<(StatusCode, Vec<u8>), Error> {
+        let (status, body) = self.call_with(method, segments, &[], body, REPLY_MAX, what).await?;
+        let body = body.ok_or_else(|| Error::Gateway(format!("Sync Gateway's reply to {what} is too large.")))?;
+        Ok((status, body))
+    }
+
+    /// [`Self::call`] with a query string and a reply limit; `None` for a reply over `reply_max`.
+    async fn call_with(
+        &self,
+        method: Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        reply_max: usize,
+        what: &str,
+    ) -> Result<(StatusCode, Option<Vec<u8>>), Error> {
         let mut url = self.admin.clone();
         url.path_segments_mut()
             .map_err(|()| Error::Gateway("The Sync Gateway admin URL cannot take a path.".into()))?
             .clear()
             .push(&self.db)
             .extend(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
         let mut req = self.http.request(method, url);
         if let Some((user, pass)) = &self.auth {
             req = req.basic_auth(user, Some(pass));
@@ -351,12 +416,29 @@ impl Client {
         let status = res.status();
         let mut out = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(unreachable)? {
-            if out.len() + chunk.len() > REPLY_MAX {
-                return Err(Error::Gateway(format!("Sync Gateway's reply to {what} is too large.")));
+            if out.len() + chunk.len() > reply_max {
+                return Ok((status, None));
             }
             out.extend_from_slice(&chunk);
         }
-        Ok((status, out))
+        Ok((status, Some(out)))
+    }
+}
+
+/// One page of [`Client::changes`].
+#[derive(Debug)]
+pub enum Changes {
+    /// The documents and the sequence to continue from.
+    Page(Vec<Value>, String),
+    /// The reply was over the limit.
+    TooLarge,
+}
+
+fn last_seq(reply: &Value) -> Result<String, Error> {
+    match &reply["last_seq"] {
+        Value::String(s) => Ok(s.clone()),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => Err(Error::Gateway("Sync Gateway answered an unreadable changes feed.".into())),
     }
 }
 

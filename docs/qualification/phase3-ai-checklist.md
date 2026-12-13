@@ -4,6 +4,8 @@ The AI shapes come from static research. Each row below is checked on the tablet
 
 **Before:** the tablet is set up (guide section 9); AI is configured with every model, including images and transcription (guide section 13); **Capture** is on. Afterwards turn capture off and delete its files.
 
+**Endpoints:** repeat the Chat, Translation and Book summary rows below with a second endpoint as well: add it under **AI endpoints**, **Refresh** it, choose one of its models in the dropdown for that feature (and as a tablet model), and confirm the answer comes from that endpoint (its own log, or the capture). Remove an endpoint that is still in use: libreboox refuses, naming the feature. A 2026.12.6 setup shows its old models in the dropdowns after the update.
+
 **How:** do the action on the tablet, then look in `<data_dir>/ai-capture/<day>.jsonl` for lines with the route shown (`"route":"…"`; `from_tablet` is the request, `to_tablet` the answer). Result: `confirmed`, or `differs:` and a note.
 
 Marks: **inferred** follows from the code's shapes but was never seen; **guess** is libreboox's choice.

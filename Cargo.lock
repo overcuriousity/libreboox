@@ -2268,6 +2268,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
+ "lopdf",
  "md-5 0.11.0",
  "oc-check",
  "oc-kit",

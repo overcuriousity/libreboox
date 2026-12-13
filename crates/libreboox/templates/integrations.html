@@ -4,76 +4,38 @@
     <h2 class="oc-text-section" id="webdav">WebDAV</h2>
     {%- if let Some(e) = self.err("remove") %}{{ e }}{% endif %}
     {%- if accounts.is_empty() %}
-    <div class="oc-empty"><p>No accounts yet. Add one below.</p></div>
+    <div class="oc-empty"><p>No WebDAV account yet. Add one under Library.</p></div>
     {%- else %}
-    <div class="oc-table-wrap">
-    <table class="oc-table">
-    <thead><tr><th scope="col">Label</th><th scope="col">Address</th><th scope="col">User</th><th scope="col">Status</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
-    <tbody>
+    <ul class="oc-list lb-list" role="list">
     {%- for a in accounts %}
-    <tr>
-    <td>{{ a.label }}</td>
-    <td><span class="oc-truncate oc-mono">{{ a.url }}</span></td>
-    <td class="oc-mono">{{ a.user }}</td>
-    <td>{{ a.status }}{% if let Some(d) = a.detail %} <span class="oc-secondary">{{ d }}</span>{% endif %}</td>
-    <td class="oc-col-actions"><span class="oc-row"><button type="button" class="oc-btn" hx-post="/integrations/webdav/{{ a.id }}/test" hx-target="#integrations" hx-swap="outerHTML">Test</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/webdav/{{ a.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></span></td>
-    </tr>
+      <li class="oc-list__item">
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title">{{ a.label }}</span>
+          <span class="oc-secondary"><span class="oc-mono lb-break">{{ a.url }}</span> · <span class="oc-mono">{{ a.user }}</span></span>
+          <span>{{ a.status }}{% if let Some(d) = a.detail %} <span class="oc-secondary">{{ d }}</span>{% endif %}</span>
+          <details{% if a.password_error.is_some() %} open{% endif %}>
+            <summary>Replace password</summary>
+            <form class="oc-form" hx-post="/integrations/webdav/password" hx-target="#integrations" hx-swap="outerHTML">
+              <input type="hidden" name="id" value="{{ a.id }}">
+              <div class="oc-field"><label for="dav-pw-{{ a.id }}">New password</label><input class="oc-input" id="dav-pw-{{ a.id }}" name="password" type="password" required autocomplete="new-password"></div>
+              {%- if let Some(e) = a.password_error %}{{ e }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Replace password</button></div>
+            </form>
+          </details>
+        </div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-post="/integrations/webdav/{{ a.id }}/test" hx-target="#integrations" hx-swap="outerHTML">Test</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/webdav/{{ a.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></span>
+      </li>
     {%- endfor %}
-    </tbody>
-    </table>
-    </div>
-    {%- endif %}
-    <form class="oc-form" hx-post="/integrations/webdav" hx-target="#integrations" hx-swap="outerHTML">
-      <div class="oc-field"><label for="dav-label">Label</label><input class="oc-input" id="dav-label" name="label" value="{{ add.label }}" maxlength="80" required autocomplete="off"></div>
-      {%- if let Some(e) = self.err("label") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="dav-url">WebDAV address</label><input class="oc-input oc-mono" id="dav-url" name="url" type="url" inputmode="url" value="{{ add_url }}" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="dav-url-hint"><span class="oc-secondary" id="dav-url-hint">Any WebDAV server. For example Nextcloud: https&#58;//host/remote.php/dav/files/USER/</span></div>
-      {%- if let Some(e) = self.err("url") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="dav-user">User</label><input class="oc-input" id="dav-user" name="user" value="{{ add.user }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      {%- if let Some(e) = self.err("user") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="dav-password">Password</label><input class="oc-input" id="dav-password" name="password" type="password" required autocomplete="new-password" aria-describedby="dav-password-hint"><span class="oc-secondary" id="dav-password-hint">Use an app password if your server offers one.</span></div>
-      {%- if let Some(e) = self.err("password") %}{{ e }}{% endif %}
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
-    </form>
-    {%- if let Some(s) = password_account %}
-    <form class="oc-form" hx-post="/integrations/webdav/password" hx-target="#integrations" hx-swap="outerHTML">
-      {{ s }}
-      <div class="oc-field"><label for="dav-new-password">New password</label><input class="oc-input" id="dav-new-password" name="password" type="password" required autocomplete="new-password"></div>
-      {%- if let Some(e) = self.err("new-password") %}{{ e }}{% endif %}
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">Replace password</button></div>
-    </form>
+    </ul>
+    <div class="oc-form__actions lb-add-account"><button type="button" class="oc-btn" hx-get="/integrations/library/picker?new=1" hx-target="#library-picker" hx-swap="outerHTML">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
     {%- endif %}
   </section>
   <section class="oc-stack" aria-labelledby="library">
     <h2 class="oc-text-section" id="library">Library</h2>
-    {%- if lib.dirs.is_empty() %}
-    <div class="oc-empty"><p>No folders yet. Add one below.</p></div>
-    {%- else %}
-    <div class="oc-table-wrap">
-    <table class="oc-table">
-    <thead><tr><th scope="col">Folder</th><th scope="col">Include subfolders</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
-    <tbody>
-    {%- for d in lib.dirs %}
-    <tr>
-    <td>{{ d.label }} · <span class="oc-mono">{{ d.path }}</span></td>
-    <td><input type="checkbox" id="lib-sub-{{ d.id }}" name="subfolders" aria-label="Include subfolders" aria-describedby="lib-sub-hint-{{ d.id }}"{% if d.subfolders %} checked{% endif %} hx-post="/integrations/library/dirs/{{ d.id }}/subfolders" hx-trigger="change" hx-target="#integrations" hx-swap="outerHTML"> <span class="oc-secondary" id="lib-sub-hint-{{ d.id }}">Also read every folder inside it.</span></td>
-    <td class="oc-col-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/library/dirs/{{ d.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></td>
-    </tr>
-    {%- endfor %}
-    </tbody>
-    </table>
-    </div>
-    {%- endif %}
-    {%- if let Some(s) = lib.add_account %}
-    <form class="oc-form" hx-post="/integrations/library/dirs" hx-target="#integrations" hx-swap="outerHTML">
-      {{ s }}
-      <div class="oc-field"><label for="lib-path">Folder</label><input class="oc-input oc-mono" id="lib-path" name="path" value="{{ lib.add_path }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="lib-path-hint"><span class="oc-secondary" id="lib-path-hint">Books in this folder appear in the tablet's Library.</span></div>
-      <div class="oc-field"><label><input type="checkbox" name="subfolders"{% if lib.add_subfolders %} checked{% endif %}> Include subfolders</label><span class="oc-secondary">Also read every folder inside it.</span></div>
-      {%- if let Some(e) = self.err("library-dir") %}{{ e }}{% endif %}
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add folder</span></button></div>
-    </form>
-    {%- else %}
-    <p class="oc-secondary">Add a WebDAV account first.</p>
-    {%- endif %}
+    <h3 class="oc-label" id="library-folders">Folders</h3>
+    {{ lib.dirs }}
+    {{ lib.picker }}
+    <h3 class="oc-label" id="library-checks">Checks</h3>
     <form class="oc-form" hx-post="/integrations/library/interval" hx-target="#integrations" hx-swap="outerHTML">
       <div class="oc-field"><label for="lib-minutes">Check every (minutes)</label><input class="oc-input" id="lib-minutes" name="minutes" type="number" inputmode="numeric" min="5" max="1440" value="{{ lib.minutes }}" required></div>
       {%- if let Some(e) = self.err("library-interval") %}{{ e }}{% endif %}
@@ -98,7 +60,7 @@
   </section>
   <section class="oc-stack" aria-labelledby="ai">
     <h2 class="oc-text-section" id="ai">AI</h2>
-    <p><a href="/integrations/ai">AI endpoint</a> <span class="oc-secondary">{{ ai }}</span></p>
+    <p><a href="/integrations/ai">AI endpoints</a> <span class="oc-secondary">{{ ai }}</span></p>
   </section>
   <section class="oc-stack" aria-labelledby="tablet">
     <h2 class="oc-text-section" id="tablet">Tablet</h2>

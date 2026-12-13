@@ -1,5 +1,7 @@
 //! The library mirror (phase 3c): copies the EPUB and PDF files of the owner's WebDAV directories
-//! into the tablet's cloud library. One way only: libreboox sends PROPFIND and GET, nothing else.
+//! into the tablet's cloud library. The pass sends PROPFIND and GET, nothing else; only write-back
+//! ([`super::writeback`], run by [`run`] every minute under the same lock) sends PUT. The same
+//! minute tick first runs pending folder removals ([`super::removal`]).
 //!
 //! A pass first resumes books whose publishing stopped half-way, then reads each directory: a new
 //! or changed file is downloaded into `blobs/tmp/` while its SHA-256 is computed; new bytes become a
@@ -16,6 +18,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -26,11 +29,13 @@ use tokio::sync::{Mutex, Notify};
 use super::book::{
     MARKER, commit_doc, ext_of, fingerprint, looks_valid, message_doc, metadata_doc, native_key, new_book_id,
 };
+use super::removal::{self, RemovalReport};
+use super::writeback::{self, CHANGED, CONFLICT, TickReport, WRITEBACK_TICK_SECS, WRITTEN};
 use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
 use crate::settings::{Integrations, LibraryDir};
-use crate::store::library::{BookRow, FileRow};
+use crate::store::library::{BookRow, FileRow, WriteRow};
 use crate::webdav::{RemoteFile, Webdav, WebdavError, secret_id};
 
 /// A larger file is skipped (`too_large`).
@@ -69,11 +74,36 @@ struct Inner {
     /// The interval changed: [`run`] recomputes its deadline, without a pass.
     reschedule: Notify,
     pass: Mutex<()>,
+    /// A library pass (not a write-back tick) holds `pass`.
+    in_pass: AtomicBool,
+    /// Why the last minute tick could not finish a folder removal.
+    removal_wait: std::sync::Mutex<Option<String>>,
+    /// "Check now" was asked for and its pass has not started.
+    requested: AtomicBool,
+    /// The last minute tick could not read the tablet's changes from Sync Gateway.
+    gateway_down: AtomicBool,
+}
+
+/// Marks a pass as running, for as long as it lives.
+struct PassFlag<'a>(&'a AtomicBool);
+
+impl<'a> PassFlag<'a> {
+    fn set(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::SeqCst);
+        Self(flag)
+    }
+}
+
+impl Drop for PassFlag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Mirror {
     /// Ends the current wait of [`run`]: a pass starts now, or right after the running one.
     pub fn check_now(&self) {
+        self.0.requested.store(true, Ordering::SeqCst);
         self.0.wake.notify_one();
     }
 
@@ -82,9 +112,50 @@ impl Mirror {
         self.0.reschedule.notify_one();
     }
 
-    /// Whether a pass is running.
+    /// Whether a pass (or a write-back tick) is running.
     pub fn running(&self) -> bool {
         self.0.pass.try_lock().is_err()
+    }
+
+    /// Whether a library pass is running. Unlike [`Mirror::running`], a write-back or removal tick
+    /// does not count.
+    pub fn pass_running(&self) -> bool {
+        self.0.in_pass.load(Ordering::SeqCst)
+    }
+
+    /// Whether the status shows "Checking": a pass runs, or "Check now" asked for one that has not
+    /// started yet (it waits for a minute tick to finish).
+    pub fn checking(&self) -> bool {
+        self.0.requested.load(Ordering::SeqCst) || self.pass_running()
+    }
+
+    /// A pass started: the "Check now" it answers is no longer pending.
+    fn pass_started(&self) {
+        self.0.requested.store(false, Ordering::SeqCst);
+    }
+
+    /// Records whether the minute tick could read the tablet's changes from Sync Gateway; true when
+    /// it just failed after working (or at the first failure), so an outage is logged once.
+    pub(crate) fn gateway_failed(&self, failed: bool) -> bool {
+        let was = self.0.gateway_down.swap(failed, Ordering::SeqCst);
+        failed && !was
+    }
+
+    /// Why the last minute tick left a folder removal unfinished, if it did.
+    pub fn removal_wait(&self) -> Option<String> {
+        self.0.removal_wait.lock().ok().and_then(|w| w.clone())
+    }
+
+    /// Set by the minute tick after it ran the pending removals.
+    pub fn set_removal_wait(&self, why: Option<String>) {
+        if let Ok(mut w) = self.0.removal_wait.lock() {
+            *w = why;
+        }
+    }
+
+    /// The one lock passes and write-back ticks run under.
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.pass.lock().await
     }
 }
 
@@ -100,7 +171,10 @@ pub struct PassReport {
 }
 
 /// Runs a pass, then waits `poll_minutes` (read again each round) or until [`Mirror::check_now`].
+/// While it waits, the write-back tick runs every [`WRITEBACK_TICK_SECS`].
 pub async fn run(st: AppState) {
+    let mut ticks = tokio::time::interval(Duration::from_secs(WRITEBACK_TICK_SECS));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let r = pass(&st).await;
         if r != PassReport::default() {
@@ -113,7 +187,43 @@ pub async fn run(st: AppState) {
         }
         let ended = tokio::time::Instant::now();
         let interval = || Duration::from_secs(u64::from(st.settings.current().library.poll_minutes) * 60);
-        wait(&st.library, ended, interval).await;
+        loop {
+            tokio::select! {
+                () = wait(&st.library, ended, interval) => break,
+                _ = ticks.tick() => on_tick(&st).await,
+            }
+        }
+    }
+}
+
+/// The work of one [`WRITEBACK_TICK_SECS`] tick, under the mirror's lock: pending folder
+/// removals first ([`removal::run_removals`]), then write-back.
+async fn on_tick(st: &AppState) {
+    let _one = st.library.lock().await;
+    let removals = removal::run_removals(st).await;
+    st.library.set_removal_wait(match &removals {
+        Ok(r) => r.waiting.map(str::to_owned),
+        Err(_) => Some(removal::WAIT_LOCAL.to_owned()),
+    });
+    match removals {
+        Ok(r) if r != RemovalReport::default() => tracing::info!(
+            "Library removal: {} book(s) removed, {} kept, {} kept: not published by libreboox, {} problem(s)",
+            r.books_removed,
+            r.books_kept,
+            r.books_foreign,
+            r.errors
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Library: the pending folder removals could not be read: {e}"),
+    }
+    let r = writeback::tick_locked(st).await;
+    if r != TickReport::default() {
+        tracing::info!(
+            "Write-back: {} file(s) written, {} changed on the server, {} problem(s)",
+            r.written,
+            r.conflicts,
+            r.errors
+        );
     }
 }
 
@@ -133,6 +243,8 @@ async fn wait(m: &Mirror, ended: tokio::time::Instant, interval: impl Fn() -> Du
 /// One pass over every directory. Waits while another pass runs.
 pub async fn pass(st: &AppState) -> PassReport {
     let _one = st.library.0.pass.lock().await;
+    let _flag = PassFlag::set(&st.library.0.in_pass);
+    st.library.pass_started();
     let mut r = PassReport::default();
     let mut publisher = Publisher::new(st);
     match st.store.unpublished_books().await {
@@ -190,7 +302,7 @@ enum Outcome {
     Unchanged,
 }
 
-async fn client(st: &AppState, settings: &Integrations, account: &str) -> Result<Webdav, String> {
+pub(super) async fn client(st: &AppState, settings: &Integrations, account: &str) -> Result<Webdav, String> {
     let acc = settings
         .nextcloud
         .iter()
@@ -392,13 +504,26 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     };
     let size = i64::try_from(f.size).map_err(|_| Fail::Other("The file is too large.".into()))?;
     let modified = f.modified.and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok());
-    if let Some(old) = st.store.library_file(account, &f.path).await? {
+    // A write-back copy that changed: libreboox's own bytes (a write whose result was not stored,
+    // or one whose PUT answer and listing disagree) or someone else's, decided after the download.
+    let mut ours = None;
+    let old = st.store.library_file(account, &f.path).await?;
+    if let Some(old) = &old {
         let same = match &f.etag {
             Some(e) => old.etag.as_deref() == Some(e.as_str()),
             None => old.modified == modified,
         };
         if old.size == size && same {
             return Ok(Outcome::Unchanged);
+        }
+        if let Some(w) = st.store.library_write(account, &f.path).await?
+            && w.state != CONFLICT
+        {
+            if w.pending_sha256.is_some() || w.written_sha256.is_some() {
+                ours = Some(w);
+            } else if w.written_at.is_some() {
+                conflict(st, w, &f.name).await?;
+            }
         }
     }
     let row = |sha256: Option<String>, note: Option<&str>| FileRow {
@@ -427,6 +552,40 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         }
     };
     let book_size = i64::try_from(len).map_err(|_| Fail::Other("The file is too large.".into()))?;
+    if let (Some(w), Some(old)) = (ours, &old) {
+        let pending = w.pending_sha256.as_deref() == Some(sha.as_str());
+        if pending || w.written_sha256.as_deref() == Some(sha.as_str()) {
+            // libreboox's own write: the row takes the new state and keeps the original's hash.
+            st.store.upsert_library_file(&row(old.sha256.clone(), old.note.as_deref())).await?;
+            let w = if pending {
+                let at = w.written_at.unwrap_or_else(|| now_ms(st));
+                Some(WriteRow { written_at: Some(at), written_sha256: Some(sha.clone()), ..w })
+            } else if w.pending_sha256.is_some() {
+                // The last write that landed; the attempt after it did not.
+                Some(WriteRow { written_sig: None, ..w })
+            } else if w.state == WRITTEN {
+                Some(w)
+            } else {
+                // The last write that landed, but a later drawing or upload failed (its signature
+                // was never written): the copy keeps that failure.
+                None
+            };
+            if let Some(w) = w {
+                let w = WriteRow {
+                    state: WRITTEN.into(),
+                    error: None,
+                    pending_sha256: None,
+                    attempts: 0,
+                    retry_at: None,
+                    ..w
+                };
+                st.store.upsert_library_write(&w).await?;
+            }
+            tracing::info!("Write-back: {:?} holds libreboox's last write", f.name);
+            return Ok(Outcome::Unchanged);
+        }
+        conflict(st, w, &f.name).await?;
+    }
     if st.store.book_by_sha(&sha).await?.is_some() {
         st.store.upsert_library_file(&row(Some(sha), None)).await?;
         return Ok(Outcome::Skipped);
@@ -472,6 +631,14 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     st.store.upsert_library_file(&row(Some(sha), None)).await?;
     tracing::info!("Library: added {:?}", f.name);
     Ok(Outcome::New(Box::new(book)))
+}
+
+/// A file libreboox wrote back (or was writing) was changed by someone else: never written again.
+async fn conflict(st: &AppState, w: WriteRow, name: &str) -> Result<(), Error> {
+    let w = WriteRow { state: CONFLICT.into(), error: Some(CHANGED.into()), pending_sha256: None, ..w };
+    st.store.upsert_library_write(&w).await?;
+    tracing::warn!("Write-back: {name:?} changed on the WebDAV server; it is not written again");
+    Ok(())
 }
 
 /// What [`download`] got.
@@ -630,6 +797,37 @@ mod tests {
         enqueue(&mut w, &mut queue, subs, 1);
         assert_eq!(queue.len(), MAX_FOLDERS);
         assert!(w.limited);
+    }
+
+    #[tokio::test]
+    async fn tick_is_not_a_pass() {
+        let m = Mirror::default();
+        let tick = m.lock().await;
+        assert!(m.running() && !m.pass_running());
+        drop(tick);
+        {
+            let _flag = PassFlag::set(&m.0.in_pass);
+            assert!(m.pass_running());
+        }
+        assert!(!m.pass_running());
+    }
+
+    /// "Check now" shows as checking from the click until its pass has run, also while the request
+    /// waits for a minute tick to finish.
+    #[tokio::test]
+    async fn check_now_checking_until_pass_runs() {
+        let m = Mirror::default();
+        assert!(!m.checking());
+        let tick = m.lock().await;
+        m.check_now();
+        assert!(m.checking(), "asked for, not started yet");
+        drop(tick);
+        {
+            let _flag = PassFlag::set(&m.0.in_pass);
+            m.pass_started();
+            assert!(m.checking());
+        }
+        assert!(!m.checking());
     }
 
     #[tokio::test]

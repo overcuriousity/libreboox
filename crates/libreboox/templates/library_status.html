@@ -1,12 +1,20 @@
-<div id="library-status" class="oc-stack"{% if checking %} hx-get="/integrations/library/status" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+<div id="library-status" class="oc-stack"{% if oob %} hx-swap-oob="true"{% endif %}{% if checking || removing %} hx-get="/integrations/library/status" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
   <div class="oc-form__actions"><button type="button" class="oc-btn" hx-post="/integrations/library/check" hx-target="#library-status" hx-swap="outerHTML">Check now</button>{% if checking %} <span class="oc-secondary" role="status">Checking</span>{% endif %}</div>
-  {%- for l in lines %}
-  <p>{{ l.folder }} · <span class="oc-mono">{{ l.path }}</span> <span class="oc-secondary">{{ l.checked }}</span>
-  {%- if let Some(e) = l.error %} <span class="oc-status oc-status--danger"><span>{{ e }}</span></span>{% endif %}
-  {%- if let Some(n) = l.note %} <span class="oc-secondary">{{ n }}</span>{% endif %}</p>
+  {%- if let Some(why) = waiting %}
+  <p class="oc-secondary" role="status">Waiting to remove books: {{ why }}. libreboox tries again every minute.</p>
+  {%- else if removing %}
+  <p class="oc-secondary" role="status">Removing books…</p>
+  {%- endif %}
+  <h3 class="oc-label" id="library-books">Books</h3>
+  {%- if !writes.is_empty() %}
+  <ul class="oc-list lb-list" role="list" aria-label="Annotated books">
+  {%- for w in writes %}
+    <li class="oc-list__item"><div class="oc-list__main"><span class="oc-list__title lb-break">{{ w.name }}</span><span class="lb-break">{% if w.danger %}<span class="oc-status oc-status--danger"><span>{{ w.text }}</span></span>{% else %}{{ w.text }}{% endif %}{% if let Some(n) = w.note %} <span class="oc-secondary">{{ n }}</span>{% endif %}</span></div></li>
   {%- endfor %}
+  </ul>
+  {%- endif %}
   {%- if books.is_empty() %}
-  <div class="oc-empty"><p>No books yet.</p></div>
+  <p class="oc-secondary">No books yet.</p>
   {%- else %}
   <div class="oc-table-wrap">
   <table class="oc-table">
