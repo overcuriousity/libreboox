@@ -376,7 +376,13 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     let written = if report.strokes == 0 {
         std::fs::copy(original, out).map(|_| ())
     } else {
-        save(bytes, doc, update, xrefstm, out)
+        // Objects lopdf read from the copy could hold a renamed byte (a `trailer` inside a
+        // string): output with more renamed keys than the original had is refused.
+        let had = bytes.windows(HIDDEN_KEY.len()).filter(|w| w == HIDDEN_KEY).count();
+        save(bytes, doc, update, xrefstm, out).and_then(|()| match count_in_file(out, HIDDEN_KEY)? {
+            n if n > had => Err(std::io::Error::other("renamed key in output")),
+            _ => Ok(()),
+        })
     };
     if written.is_err() {
         let _ = std::fs::remove_file(out);
@@ -407,6 +413,10 @@ fn load_hidden(bytes: &[u8], mut doc: Document) -> Result<(Document, Option<i64>
     // Every section, newest first: its offset, whether it is a table, and its `/XRefStm`.
     let mut sections = Vec::new();
     let mut seen = HashSet::new();
+    // The chain lopdf read, from where lopdf starts it.
+    if xref_start(buf) != Some(doc.xref_start) {
+        return Err(REFUSED);
+    }
     let mut at = Some(i64::try_from(doc.xref_start).map_err(|_| REFUSED)?);
     while let Some(offset) = at {
         // A chain that loops (or is absurdly long) is broken: refused.
@@ -524,27 +534,58 @@ fn section_dict(buf: &[u8], at: usize) -> Option<(bool, DictInts)> {
     Some((table, dict.into_iter().map(|(k, (v, pos))| (k, (v, start + pos))).collect()))
 }
 
-/// A copy of `bytes` for lopdf to load, every table trailer's `/XRefStm` in the `/Prev` chain renamed
-/// `/XRefSt_` (same length, so no offset moves): lopdf then never decodes a hidden stream itself
-/// (strictly, unbounded); [`load_hidden`] reads them all from the original bytes. A chain it cannot
-/// follow is left as it is, for `load_hidden` to refuse.
+/// A copy of `bytes` for lopdf to load, the `/XRefStm` of every `trailer` dictionary in the file
+/// renamed `/XRefSt_` (same length, so no offset moves): lopdf then never decodes a hidden stream
+/// itself (strictly, unbounded); [`load_hidden`] reads them from the original bytes. Every
+/// `trailer` keyword counts, whatever chain is followed; [`save`] refuses output that would carry
+/// a renamed byte.
 fn hide_xrefstm(bytes: &[u8]) -> Vec<u8> {
     let mut copy = bytes.to_vec();
-    let head = bytes.windows(5).position(|w| w == b"%PDF-").unwrap_or(0);
-    let buf = &bytes[head..];
-    let Some(sx) = buf.windows(9).rposition(|w| w == b"startxref") else { return copy };
-    let digits = skip_space(buf, sx + 9);
-    let end = digits + buf[digits..].iter().take_while(|c| c.is_ascii_digit()).count();
-    let mut at = std::str::from_utf8(&buf[digits..end]).ok().and_then(|n| n.parse::<usize>().ok());
-    let mut seen = HashSet::new();
-    while let Some(offset) = at.filter(|o| seen.insert(*o) && seen.len() <= 10_000) {
-        let Some((table, dict)) = section_dict(buf, offset) else { break };
-        if let (true, Some((_, pos))) = (table, dict.get(b"XRefStm".as_slice())) {
-            copy[head + pos..head + pos + 8].copy_from_slice(HIDDEN_KEY);
+    let mut from = 0;
+    while let Some(found) = bytes[from..].windows(7).position(|w| w == b"trailer") {
+        let at = from + found + 7;
+        if let Some((_, dict)) = parse_dict(bytes, at, 0)
+            && let Some((_, pos)) = dict.get(b"XRefStm".as_slice())
+        {
+            copy[*pos..*pos + 8].copy_from_slice(HIDDEN_KEY);
         }
-        at = dict.get(b"Prev".as_slice()).and_then(|(v, _)| usize::try_from(*v).ok());
+        from = at;
     }
     copy
+}
+
+/// Where the newest cross-reference section starts, found as lopdf finds it: the last `%%EOF` in
+/// the final 512 bytes (past byte 25), the last `startxref` in the 25 bytes before it, and the
+/// number after it. `buf` starts at `%PDF-`.
+fn xref_start(buf: &[u8]) -> Option<usize> {
+    let seek = buf.len() - buf.len().min(512);
+    let eof = seek + buf[seek..].windows(5).rposition(|w| w == b"%%EOF")?;
+    if eof <= 25 {
+        return None;
+    }
+    let sx = eof - 25 + buf[eof - 25..eof].windows(9).rposition(|w| w == b"startxref")?;
+    let digits = skip_space(buf, sx + 9);
+    let end = digits + buf[digits..].iter().take_while(|c| c.is_ascii_digit()).count();
+    std::str::from_utf8(&buf[digits..end]).ok()?.parse().ok()
+}
+
+/// How often `pat` occurs in the file at `path`, read in pieces.
+fn count_in_file(path: &Path, pat: &[u8]) -> std::io::Result<usize> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 1 << 20];
+    let (mut kept, mut count) = (0, 0);
+    loop {
+        let n = file.read(&mut buf[kept..])?;
+        if n == 0 {
+            return Ok(count);
+        }
+        let filled = kept + n;
+        count += buf[..filled].windows(pat.len()).filter(|w| *w == pat).count();
+        // Keep the last `pat.len() - 1` bytes: a match across pieces, never counted twice.
+        kept = (pat.len() - 1).min(filled);
+        buf.copy_within(filled - kept..filled, 0);
+    }
 }
 
 /// What [`hide_xrefstm`] renames `/XRefStm` to, for lopdf only.
@@ -1796,6 +1837,96 @@ mod tests {
         for out in [&b, &c, &std::fs::read(path("u.pdf")).unwrap()] {
             assert!(!out.windows(7).any(|w| w == b"XRefSt_"), "renamed key written");
         }
+    }
+
+    /// A zlib stream of `mib` MiB of zeros, built from one repeated sync-flushed block (cheap to
+    /// build however large); its checksum is wrong, which lopdf ignores.
+    fn zero_bomb(mib: usize) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut d = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+        d.write_all(&vec![0u8; 1 << 20]).unwrap();
+        d.flush().unwrap();
+        let first = d.get_ref().len();
+        d.write_all(&vec![0u8; 1 << 20]).unwrap();
+        d.flush().unwrap();
+        let block = d.get_ref()[first..].to_vec();
+        let mut z = vec![0x78, 0xDA];
+        z.extend_from_slice(&d.get_ref()[..first]);
+        for _ in 1..mib {
+            z.extend_from_slice(&block);
+        }
+        z.extend_from_slice(&[0x01, 0x00, 0x00, 0xFF, 0xFF, 0, 0, 0, 0]);
+        z
+    }
+
+    /// `base` with a third party's update appended (`/Prev` and `/XRefStm`; the hidden stream is
+    /// `stream`, else the base's own), then bytes after `%%EOF` that hold a bogus `startxref`.
+    fn update_with_tail(base: &[u8], stream: Option<Vec<u8>>) -> Vec<u8> {
+        let num = |key: &[u8]| -> usize {
+            let at = base.windows(key.len()).rposition(|w| w == key).unwrap() + key.len();
+            let digits: Vec<u8> =
+                base[at..].iter().copied().skip_while(u8::is_ascii_whitespace).take_while(u8::is_ascii_digit).collect();
+            std::str::from_utf8(&digits).unwrap().parse().unwrap()
+        };
+        let (prev, mut xrefstm) = (num(b"startxref"), num(b"/XRefStm"));
+        let mut out = base.to_vec();
+        let mut size = 7;
+        if let Some(content) = stream {
+            xrefstm = out.len();
+            size = 9;
+            out.extend_from_slice(
+                format!(
+                    "8 0 obj\n<</Type/XRef/Size 9/W[1 4 2]/Index[8 1]/Filter/FlateDecode/Length {}>>stream\n",
+                    content.len()
+                )
+                .as_bytes(),
+            );
+            out.extend_from_slice(&content);
+            out.extend_from_slice(b"\nendstream\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!(
+                "xref\n0 1\n0000000000 65535 f\r\ntrailer\n<</Size {size}/Root 1 0 R/Prev {prev}/XRefStm {xrefstm}>>\nstartxref\n{xref}\n%%EOF\njunk startxref\n1\n"
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    /// The chain starts where lopdf's does (the `startxref` just before the last `%%EOF`), and
+    /// every trailer's `/XRefStm` is hidden from lopdf: junk holding a `startxref` after `%%EOF`
+    /// changes neither. A bomb behind it is refused fast; a padded predicted stream is read.
+    #[test]
+    fn tail_junk_after_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        std::fs::write(&input, update_with_tail(&hybrid(), Some(zero_bomb(512)))).unwrap();
+        let s = [stroke("j", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        let started = std::time::Instant::now();
+        assert!(annotate_pdf(&input, &s, &out).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "took {:?}", started.elapsed());
+        assert!(!out.exists());
+
+        let benign = update_with_tail(&hybrid_with(Xs::Predicted(12, 1, true)), None);
+        std::fs::write(&input, &benign).unwrap();
+        assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0);
+        assert!(std::fs::read(&out).unwrap().starts_with(&benign));
+    }
+
+    /// A page holding a string that looks like a trailer with `/XRefStm` would carry the renamed
+    /// key into the output: refused instead.
+    #[test]
+    fn renamed_key_never_written() {
+        let b = book();
+        let mut doc = Document::load(b.path()).unwrap();
+        let page = doc.get_dictionary_mut(b.pages[0]).unwrap();
+        page.set("LbxNote", Object::string_literal("trailer<</XRefStm 5>>"));
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+        doc.save(b.path()).unwrap();
+        let s = [stroke("k", &b.key(1), 2, &[(1.0, 1.0, 1.0)])];
+        assert!(annotate_pdf(&b.path(), &s, &b.out()).is_err());
+        assert!(!b.out().exists());
     }
 
     /// Trailing bytes after a hidden stream's entries are ignored, plain or compressed.
