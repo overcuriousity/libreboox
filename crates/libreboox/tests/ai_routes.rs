@@ -127,7 +127,12 @@ async fn ai_routes_need_the_device_bearer() {
     let opened: Vec<&str> = OWNED.iter().filter(|(m, p, _, _)| owned_route(m, p).2).map(|(_, p, _, _)| *p).collect();
     assert_eq!(
         opened,
-        ["/api/v2/service/ai/modelConfig", "/compatible-mode/v1/files", "/api/1/service/asr/result/5e3a91c0aa"]
+        [
+            "/api/v2/service/ai/modelConfig",
+            "/api/1/ai/prompt/list",
+            "/compatible-mode/v1/files",
+            "/api/1/service/asr/result/5e3a91c0aa"
+        ]
     );
     for (m, path, _, _) in OWNED {
         let method = Method::from_bytes(m.as_bytes()).unwrap();

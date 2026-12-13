@@ -9,8 +9,8 @@
 //! `service/asr` or `bookparse` stays refused.
 //!
 //! [`handle`] is the only registration point. Before a feature runs it:
-//! 1. checks the device bearer ([`device`]), except for the three [`open_route`]s (`modelConfig`,
-//!    the files upload with its own key, the transcription result URL): a missing or wrong bearer
+//! 1. checks the device bearer ([`device`]), except for the four [`open_route`]s (`modelConfig`,
+//!    `ai/prompt/list`, the files upload with its own key, the transcription result URL): a missing or wrong bearer
 //!    is a `401` envelope and nothing is read;
 //! 2. refuses a body whose declared length is over the feature's [`LIMITS`] entry with a `413`
 //!    envelope (a body without a declared length is capped by [`read_json`] / [`read_form`]).
@@ -177,10 +177,13 @@ pub fn owns(method: &Method, key: &str) -> Option<Handler> {
     route(method, key).map(|(_, f)| f)
 }
 
-/// The routes that take no device bearer: the model list (R§3), the files upload (it checks the
-/// raw files key, R§6.2) and the transcription result (an unguessable 128-bit id, R§9b).
+/// The routes that take no device bearer: the model and prompt lists (R§3; ksync's
+/// `getModelList(page, pageSize)` and `getPromptList(page, pageSize, scene)` send no token, and a
+/// refused prompt list leaves the tablet without a permission, so every question is turned down
+/// as "Insufficient remaining quota"), the files upload (it checks the raw files key, R§6.2) and
+/// the transcription result (an unguessable 128-bit id, R§9b).
 pub fn open_route(pattern: &str) -> bool {
-    matches!(pattern, "/service/ai/modelConfig" | FILES | "/service/asr/result/{id}")
+    matches!(pattern, "/service/ai/modelConfig" | "/ai/prompt/list" | FILES | "/service/asr/result/{id}")
 }
 
 /// Segment `n` of `key` (0 is the first after the leading `/`), percent-decoded; `None` if absent
@@ -757,6 +760,7 @@ mod tests {
         assert_eq!(owns(&m("POST"), FILES), Some(Handler::BookParse));
         assert_eq!(owns(&m("POST"), "/service/ai/meetings/push"), None);
         assert!(open_route("/service/asr/result/{id}") && open_route(FILES) && open_route("/service/ai/modelConfig"));
+        assert!(open_route("/ai/prompt/list"));
         assert!(!open_route("/service/ai/conversation"));
         for (_, p, f) in ROUTES {
             assert!(LIMITS.iter().any(|(n, _)| n == &f.as_str()), "{p}");

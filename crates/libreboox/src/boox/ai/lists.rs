@@ -1,4 +1,5 @@
-//! The model and prompt lists: `GET service/ai/modelConfig` (no bearer, R§3) and `GET ai/prompt/list`.
+//! The model and prompt lists: `GET service/ai/modelConfig` and `GET ai/prompt/list` (both without a
+//! bearer, R§3: ksync sends none).
 //!
 //! Both answer from the owner's settings (`AiSettings.tablet_models`, `prompts`) and never call the
 //! endpoint. With AI not set up (no endpoint or no chat model) they keep today's answer.
