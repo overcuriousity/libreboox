@@ -1,14 +1,352 @@
 //! The chat stream `POST service/sendMessageWithStream` (R§1).
 //!
-//! Not implemented yet: answers what `docs/endpoints.md` lists as "Today".
+//! The tablet's `AssistantRequestInfo` (PascalCase) becomes one streamed chat completion:
+//! - system: the owner's prompt named `PromptType`, else the built-in one for `ClusterType`
+//!   (`ai::prompt`), rendered with author, book, text, language and word count; then `CustomPrompt`
+//!   and the language/length hint, each as its own paragraph;
+//! - then `HistoryMessages` (roles `user` and `assistant` only, the last [`HISTORY_MAX`]);
+//! - then the user's text from `TextList`: `reading` the 3rd item (page text), `asking` the 4th,
+//!   `docProcessing` the 3rd; otherwise the last non-empty item, and with none `CustomPrompt` (then
+//!   not repeated in the system text). An empty text sends no user message.
+//!
+//! Model: the owner's tablet model whose id is `Model` gives its upstream model, else the chat model.
+//!
+//! The conversation is created if needed (named after the first 40 characters of the text), a
+//! user record and an AI record are added, and their ids go out in every line. Lines carry the
+//! answer so far (cumulative, one `resList` item), at most one per [`THROTTLE`]; the last line is
+//! `final:true` with the whole text. With no line for `Timings::keepalive` the last line is sent
+//! again (`resList:[]` before any text). An upstream failure before any text is one final `100008`
+//! line; after some text the text so far ends the answer as usual. An interrupt (or the tablet
+//! hanging up) stops the upstream call and marks the AI record interrupted; the AI record always
+//! gets the text the tablet saw.
+
+use std::future::Future;
+use std::pin::pin;
+use std::time::Duration;
 
 use axum::extract::Request;
+use axum::http::StatusCode;
 use axum::response::Response;
+use futures_util::StreamExt;
+use serde::{Deserialize, Deserializer};
+use serde_json::{Value, json};
+use tokio::time::{Instant, sleep_until};
+use tokio_util::sync::CancellationToken;
 
+use super::store::{STATUS_DONE, STATUS_INTERRUPTED};
+use super::{Ndjson, NdjsonTx, stream_line, upstream_failure};
+use crate::ai::client::{AiError, ChatRequest, Content, Message, Role, Upstream};
+use crate::ai::jobs::new_id;
+use crate::ai::prompt::{self, Vars};
 use crate::app::AppState;
+use crate::settings::{AiSettings, Feature};
 
-/// Every route of this feature (see `super::ROUTES`); `key` is the API-relative path.
+const ROUTE: &str = "/service/sendMessageWithStream";
+/// At most one text line per this long.
+const THROTTLE: Duration = Duration::from_millis(250);
+/// History messages forwarded.
+const HISTORY_MAX: usize = 40;
+/// A new conversation's name: the text's first characters.
+const NAME_CHARS: usize = 40;
+
+/// `AssistantRequestInfo` (R§1). Fields the tablet adds are ignored; a missing, `null` or numeric
+/// text field reads as text.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct ChatIn {
+    #[serde(deserialize_with = "text")]
+    cluster_type: String,
+    #[serde(deserialize_with = "text")]
+    conversation_id: String,
+    #[serde(deserialize_with = "text")]
+    custom_prompt: String,
+    #[serde(deserialize_with = "text")]
+    engine: String,
+    #[serde(deserialize_with = "text")]
+    model: String,
+    options: Value,
+    #[serde(deserialize_with = "text")]
+    prompt_type: String,
+    text_list: Value,
+    history_messages: Value,
+}
+
+fn text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(as_text(&Value::deserialize(d)?))
+}
+
+fn as_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// What the request asks for, mapped.
+struct Plan {
+    request: ChatRequest,
+    /// The user's text (also the user record's content).
+    question: String,
+}
+
+/// Item `n` of `TextList`, as text.
+fn item(list: &Value, n: usize) -> String {
+    list.get(n).map(as_text).unwrap_or_default()
+}
+
+fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String) -> Plan {
+    let list = &r.text_list;
+    let author = item(list, 0);
+    let book = item(list, 1);
+    let mut question = match r.cluster_type.as_str() {
+        "reading" | "docProcessing" => item(list, 2),
+        "asking" => item(list, 3),
+        _ => String::new(),
+    };
+    if question.trim().is_empty() {
+        question =
+            list.as_array().and_then(|a| a.iter().map(as_text).rfind(|s| !s.trim().is_empty())).unwrap_or_default();
+    }
+    let custom = r.custom_prompt.trim();
+    let custom_is_question = question.trim().is_empty() && !custom.is_empty();
+    if custom_is_question {
+        question = custom.to_owned();
+    }
+    let lang = r.options.get("Lang").map(as_text).unwrap_or_default();
+    let words = match r.options.get("WordCount") {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
+        _ => 0,
+    };
+    let words = u32::try_from(words).unwrap_or(u32::MAX);
+    let template = ai
+        .prompts
+        .iter()
+        .find(|p| !r.prompt_type.is_empty() && p.name == r.prompt_type)
+        .map_or_else(|| prompt::builtin(&r.cluster_type), |p| p.template.as_str());
+    let vars = Vars { author: &author, book: &book, text: &question, lang: &lang, words };
+    let mut system = vec![prompt::render(template, &vars)];
+    if !custom_is_question && !custom.is_empty() {
+        system.push(custom.to_owned());
+    }
+    let hint = prompt::lang_hint(&lang, words);
+    if !hint.is_empty() {
+        system.push(hint);
+    }
+    let system = system.into_iter().filter(|s| !s.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
+
+    let mut messages = Vec::new();
+    if !system.is_empty() {
+        messages.push(Message { role: Role::System, content: Content::Text(system) });
+    }
+    let history: Vec<Message> = r
+        .history_messages
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    let role = match m.get("role").and_then(Value::as_str) {
+                        Some("user") => Role::User,
+                        Some("assistant") => Role::Assistant,
+                        _ => return None,
+                    };
+                    Some(Message { role, content: Content::Text(m.get("content").map(as_text).unwrap_or_default()) })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let skip = history.len().saturating_sub(HISTORY_MAX);
+    messages.extend(history.into_iter().skip(skip));
+    if !question.trim().is_empty() {
+        messages.push(Message { role: Role::User, content: Content::Text(question.clone()) });
+    }
+    let model = ai
+        .tablet_models
+        .iter()
+        .find(|m| !r.model.is_empty() && m.id == r.model)
+        .map_or(chat_model, |m| m.upstream.clone());
+    Plan { request: ChatRequest { model, messages, max_tokens: None }, question }
+}
+
+/// Answers `POST service/sendMessageWithStream`.
 pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
     let _ = key;
-    super::today(st, req.method(), req.uri().path()).await
+    let (_, body) = match super::read_json::<ChatIn>(st, ROUTE, req, super::limit("chat")).await {
+        Ok(v) => v,
+        Err(res) => return res,
+    };
+    let (up, chat_model) = match crate::ai::upstream(st, Feature::Chat).await {
+        Ok(Some(u)) => u,
+        Ok(None) => return super::not_set_up(),
+        Err(e) => {
+            tracing::warn!(route = ROUTE, error = %e, "AI chat: the settings could not be read");
+            return super::http_fail(StatusCode::SERVICE_UNAVAILABLE, "The request could not be served.");
+        }
+    };
+    let plan = plan(&st.settings.current().ai, &body, chat_model);
+    let conversation = if body.conversation_id.is_empty() { new_id() } else { body.conversation_id.clone() };
+    let ids = match records(st, &conversation, &body, &plan.question).await {
+        Ok(ids) => ids,
+        Err(e) => {
+            tracing::warn!(route = ROUTE, error = %e, "AI chat: the records could not be stored");
+            return super::http_fail(StatusCode::SERVICE_UNAVAILABLE, "The request could not be served.");
+        }
+    };
+    let guard = st.ai.register(&conversation);
+    let (tx, res) = Ndjson::response(st, ROUTE);
+    let st = st.clone();
+    tokio::spawn(async move {
+        let mut s = Answer::new(tx, ids);
+        let end = s.run(&st, &up, &plan.request, guard.token()).await;
+        let status = s.finish(end);
+        if let Err(e) = st.store.ai_record_finish(&s.ids.ai, &s.text, status, &[]).await {
+            tracing::warn!(route = ROUTE, error = %e, "AI chat: the answer could not be stored");
+        }
+        drop(guard);
+    });
+    res
+}
+
+struct Ids {
+    user: String,
+    ai: String,
+}
+
+/// Creates the conversation if needed and adds the user and AI records.
+async fn records(st: &AppState, conversation: &str, r: &ChatIn, question: &str) -> Result<Ids, crate::error::Error> {
+    let name: String = question.trim().chars().take(NAME_CHARS).collect();
+    st.store.ai_conversation_ensure(conversation, &name).await?;
+    let fields = json!({
+        "action": "chat",
+        "scene": r.cluster_type,
+        "engine": r.engine,
+        "model": r.model,
+        "recordType": 0,
+    });
+    let user = st.store.ai_record_add(conversation, "user", question, &fields).await?;
+    let mut ai_fields = fields;
+    ai_fields["userRecord"] = json!(user);
+    let ai = st.store.ai_record_add(conversation, "ai", "", &ai_fields).await?;
+    Ok(Ids { user, ai })
+}
+
+/// How the upstream call ended.
+enum End {
+    Done,
+    Failed(AiError),
+    /// The tablet interrupted the conversation or hung up.
+    Interrupted,
+}
+
+/// The answer being streamed to the tablet.
+struct Answer {
+    tx: NdjsonTx,
+    ids: Ids,
+    /// The text so far.
+    text: String,
+    /// The last line sent (or, before any, the empty one): what a keepalive repeats.
+    last: Value,
+    /// Text not sent yet.
+    pending: bool,
+    /// When the last text line went out.
+    sent_at: Option<Instant>,
+}
+
+impl Answer {
+    fn new(tx: NdjsonTx, ids: Ids) -> Self {
+        let last = stream_line(0, "", false, false, Vec::new(), 0, &ids.user, &ids.ai);
+        Self { tx, ids, text: String::new(), last, pending: false, sent_at: None }
+    }
+
+    fn line(&self, code: i64, message: &str, final_: bool, list: Vec<String>) -> Value {
+        let words = self.text.chars().count();
+        stream_line(code, message, final_, false, list, words, &self.ids.user, &self.ids.ai)
+    }
+
+    fn keepalive(&mut self) {
+        self.tx.line(&self.last);
+    }
+
+    /// Sends the text so far.
+    fn emit(&mut self) {
+        self.last = self.line(0, "", false, vec![self.text.clone()]);
+        self.pending = false;
+        self.sent_at = Some(Instant::now());
+        self.tx.line(&self.last);
+    }
+
+    /// When the pending text is due, if any.
+    fn flush_at(&self) -> Option<Instant> {
+        self.pending.then(|| self.sent_at.map_or_else(Instant::now, |t| t + THROTTLE))
+    }
+
+    /// Waits for `fut`, sending keepalives meanwhile; `Err` when the tablet interrupts or hangs up.
+    async fn wait<F: Future>(&mut self, token: &CancellationToken, fut: F) -> Result<F::Output, End> {
+        let tx = self.tx.clone();
+        let mut fut = pin!(fut);
+        loop {
+            tokio::select! {
+                biased;
+                () = tx.closed() => return Err(End::Interrupted),
+                () = token.cancelled() => return Err(End::Interrupted),
+                out = &mut fut => return Ok(out),
+                () = sleep_until(self.tx.next_keepalive()) => self.keepalive(),
+            }
+        }
+    }
+
+    /// Calls the upstream and streams its text until it ends, fails, or the tablet stops it.
+    async fn run(&mut self, st: &AppState, up: &Upstream, req: &ChatRequest, token: &CancellationToken) -> End {
+        // Held until the upstream call ends.
+        let _permit = match self.wait(token, st.ai.upstream.clone().acquire_owned()).await {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => return End::Failed(AiError::Unreachable),
+            Err(end) => return end,
+        };
+        let stream = match self.wait(token, st.ai.client.chat_stream(up, req)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => return End::Failed(e),
+            Err(end) => return end,
+        };
+        let mut stream = pin!(stream);
+        let tx = self.tx.clone();
+        loop {
+            let flush_at = self.flush_at();
+            tokio::select! {
+                biased;
+                () = tx.closed() => return End::Interrupted,
+                () = token.cancelled() => return End::Interrupted,
+                item = stream.next() => match item {
+                    None => return End::Done,
+                    Some(Err(e)) => return End::Failed(e),
+                    Some(Ok(delta)) if delta.is_empty() => {}
+                    Some(Ok(delta)) => {
+                        self.text.push_str(&delta);
+                        self.pending = true;
+                        if self.flush_at().is_some_and(|t| t <= Instant::now()) {
+                            self.emit();
+                        }
+                    }
+                },
+                () = sleep_until(flush_at.unwrap_or_else(Instant::now)), if flush_at.is_some() => self.emit(),
+                () = sleep_until(self.tx.next_keepalive()) => self.keepalive(),
+            }
+        }
+    }
+
+    /// Sends the last line for `end`; the AI record's status.
+    fn finish(&mut self, end: End) -> i64 {
+        let (line, status) = match end {
+            End::Failed(e) if self.text.is_empty() => {
+                let (code, message) = upstream_failure(&e);
+                (self.line(code, message, true, Vec::new()), STATUS_DONE)
+            }
+            End::Done | End::Failed(_) => (self.line(0, "", true, vec![self.text.clone()]), STATUS_DONE),
+            End::Interrupted => (self.line(0, "", true, vec![self.text.clone()]), STATUS_INTERRUPTED),
+        };
+        self.tx.line(&line);
+        status
+    }
 }
