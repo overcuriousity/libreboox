@@ -311,12 +311,13 @@ fn page_with_annots(doc: &Document, page: ObjectId, names: &HashSet<Vec<u8>>) ->
 /// whose `/Annots` is not an array; when nothing is drawn, `out` is a byte copy of the original.
 /// Blocking; the server uses [`annotate`].
 pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<AnnotateReport, AnnotateError> {
-    let bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
-    // lopdf reads a copy without `/XRefStm`; `load_hidden` adds what those streams list, and the
-    // update is written after the original bytes.
-    let (copy, renamed) = hide_xrefstm(&bytes)?;
-    let doc = Document::load_mem(&copy).map_err(|_| AnnotateError("unreadable PDF"))?;
-    drop(copy);
+    let mut bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
+    // lopdf reads the bytes with every `/XRefStm` renamed, put back right after; `load_hidden` adds
+    // what those streams list, and the update is written after the original bytes.
+    let renamed = hide_xrefstm(&mut bytes)?;
+    let loaded = Document::load_mem(&bytes);
+    unhide(&mut bytes, &renamed);
+    let doc = loaded.map_err(|_| AnnotateError("unreadable PDF"))?;
     if doc.is_encrypted() || doc.was_encrypted() {
         return Err(AnnotateError("encrypted PDF"));
     }
@@ -379,7 +380,7 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
     let written = if report.strokes == 0 {
         std::fs::copy(original, out).map(|_| ())
     } else {
-        // Objects lopdf read from the copy could hold a renamed byte (a `trailer` inside a
+        // Objects lopdf read while renamed could hold a renamed byte (a `trailer` inside a
         // string): output with more renamed keys than the original had is refused.
         let had = bytes.windows(HIDDEN_KEY.len()).filter(|w| w == HIDDEN_KEY).count();
         save(bytes, doc, update, xrefstm, out).and_then(|()| match count_in_file(out, HIDDEN_KEY)? {
@@ -537,20 +538,32 @@ fn section_dict(buf: &[u8], at: usize) -> Option<(bool, DictInts)> {
     Some((table, dict.into_iter().map(|(k, (v, pos))| (k, (v, start + pos))).collect()))
 }
 
-/// A copy of `bytes` for lopdf to load, the `/XRefStm` of every `trailer` dictionary in the file
-/// renamed `/XRefSt_` (same length, so no offset moves): lopdf then never decodes a hidden stream
-/// itself (strictly, unbounded); [`load_hidden`] reads them from the original bytes. Every
+/// Renames, in `bytes` itself, the `/XRefStm` of every `trailer` dictionary in the file to
+/// `/XRefSt_` (same length, so no offset moves) for lopdf to load them: lopdf then never decodes a
+/// hidden stream itself (strictly, unbounded); [`load_hidden`] reads them once [`unhide`] has put
+/// the original bytes back. Returns the renamed positions, ascending; on an error nothing stays
+/// renamed. Every
 /// `trailer` keyword counts, whatever chain is followed; [`save`] refuses output that would carry
 /// a renamed byte.
-fn hide_xrefstm(bytes: &[u8]) -> Result<(Vec<u8>, Vec<usize>), AnnotateError> {
-    let mut copy = bytes.to_vec();
-    let mut renamed = Vec::new();
-    let mut rename = |copy: &mut Vec<u8>, pos: usize| {
-        if !renamed.contains(&pos) {
-            copy[pos..pos + HIDDEN_KEY.len()].copy_from_slice(HIDDEN_KEY);
-            renamed.push(pos);
-        }
-    };
+fn hide_xrefstm(bytes: &mut [u8]) -> Result<Vec<usize>, AnnotateError> {
+    let renamed = xrefstm_keys(bytes)?;
+    for pos in &renamed {
+        bytes[*pos..*pos + HIDDEN_KEY.len()].copy_from_slice(HIDDEN_KEY);
+    }
+    Ok(renamed)
+}
+
+/// Puts back the `/XRefStm` keys [`hide_xrefstm`] renamed at `renamed`.
+fn unhide(bytes: &mut [u8], renamed: &[usize]) {
+    for pos in renamed {
+        bytes[*pos..*pos + 8].copy_from_slice(b"/XRefStm");
+    }
+}
+
+/// Where the `/XRefStm` keys [`hide_xrefstm`] renames are, ascending (read-only: nothing to undo
+/// on an error).
+fn xrefstm_keys(bytes: &[u8]) -> Result<Vec<usize>, AnnotateError> {
+    let mut renamed = BTreeSet::new();
     // Every `trailer` dictionary, each read within DICT_WINDOW bytes; the scan goes on from the
     // furthest byte read, so no byte is read twice (a `trailer` inside an unclosed dictionary is
     // skipped with it; the chain below catches one lopdf would read).
@@ -561,7 +574,7 @@ fn hide_xrefstm(bytes: &[u8]) -> Result<(Vec<u8>, Vec<usize>), AnnotateError> {
         let mut reach = at;
         if let Some((end, dict)) = parse_dict_reach(window, at, 0, &mut reach) {
             if let Some((_, pos)) = dict.get(b"XRefStm".as_slice()) {
-                rename(&mut copy, *pos);
+                renamed.insert(*pos);
             }
             reach = reach.max(end);
         }
@@ -579,11 +592,11 @@ fn hide_xrefstm(bytes: &[u8]) -> Result<(Vec<u8>, Vec<usize>), AnnotateError> {
         }
         let (_, dict) = section_dict(buf, offset).ok_or(UNSUPPORTED_XREF)?;
         if let Some((_, pos)) = dict.get(b"XRefStm".as_slice()) {
-            rename(&mut copy, head + pos);
+            renamed.insert(head + pos);
         }
         at = dict.get(b"Prev".as_slice()).and_then(|(v, _)| usize::try_from(*v).ok());
     }
-    Ok((copy, renamed))
+    Ok(renamed.into_iter().collect())
 }
 
 /// How far after `trailer` (or a cross-reference stream's `obj`) its dictionary is looked for.
@@ -594,8 +607,8 @@ const UNSUPPORTED_XREF: AnnotateError = AnnotateError("unsupported cross-referen
 
 /// `doc` with every object whose bytes hold a position [`hide_xrefstm`] renamed (a `trailer`
 /// look-alike inside an object, e.g. in a string) read again from the original `bytes`, and with
-/// it every object stored in it when it is an object stream: nothing lopdf read from the renamed
-/// copy reaches the output. An object's bytes run from its offset to the next object's.
+/// it every object stored in it when it is an object stream: nothing lopdf read while renamed
+/// reaches the output. An object's bytes run from its offset to the next object's.
 fn restore_renamed(bytes: &[u8], doc: Document, renamed: &[usize]) -> Result<Document, AnnotateError> {
     use lopdf::xref::XrefEntry;
     if renamed.is_empty() {
@@ -1918,7 +1931,10 @@ mod tests {
         let (b, c) = (std::fs::read(path("b.pdf")).unwrap(), std::fs::read(path("c.pdf")).unwrap());
         assert!(b.starts_with(&original) && c.starts_with(&b));
         // Loaded as libreboox loads it, page 4 carries both strokes.
-        let doc = Document::load_mem(&hide_xrefstm(&c).unwrap().0).unwrap();
+        let mut c = c;
+        let hidden = hide_xrefstm(&mut c).unwrap();
+        let doc = Document::load_mem(&c).unwrap();
+        unhide(&mut c, &hidden);
         let (doc, _) = load_hidden(&c, doc).unwrap();
         let names: Vec<_> =
             annots(&doc, (4, 0)).iter().map(|a| a.get(b"NM").unwrap().as_str().unwrap().to_vec()).collect();
@@ -2046,6 +2062,38 @@ mod tests {
         assert_eq!(annots(&doc, b.pages[0]).len(), 1);
     }
 
+    /// `junk` inserted just before the last cross-reference table: only `startxref` moves.
+    fn junk_before_table(bytes: &mut Vec<u8>, junk: Vec<u8>) {
+        let at = bytes.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+        let shift = junk.len();
+        bytes.splice(at..at, junk);
+        let sx = bytes.windows(10).rposition(|w| w == b"startxref\n").unwrap() + 10;
+        let end = sx + bytes[sx..].iter().take_while(|c| c.is_ascii_digit()).count();
+        bytes.splice(sx..end, (at + shift).to_string().into_bytes());
+    }
+
+    /// 200 000 complete `trailer<</XRefStm 1>>` look-alikes (in a comment) are each renamed and
+    /// restored in linear time (about 0.6 s in a debug build; quadratic, it took 90 s).
+    #[test]
+    fn many_renamed_trailers_fast() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let mut bytes = hybrid_with(Xs::Predicted(12, 1, true));
+        let mut junk = b"%".to_vec();
+        junk.extend(b"trailer<</XRefStm 1>>".repeat(200_000));
+        junk.push(b'\n');
+        junk_before_table(&mut bytes, junk);
+        std::fs::write(&input, &bytes).unwrap();
+        let s = [stroke("m", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        let started = std::time::Instant::now();
+        let r = annotate_pdf(&input, &s, &out);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+        assert_eq!(r.unwrap().unplaced, 0);
+        let written = std::fs::read(&out).unwrap();
+        assert!(written.starts_with(&bytes));
+        assert!(!written[bytes.len()..].windows(7).any(|w| w == b"XRefSt_"));
+    }
+
     /// A comment holding `trailer<</A(` over and over (each dictionary unclosed) is scanned in
     /// linear time, the real trailer after it still hidden from lopdf.
     #[test]
@@ -2053,17 +2101,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
         let mut bytes = hybrid_with(Xs::Predicted(12, 1, true));
-        // Inserted just before the table: only `startxref` moves.
-        let at = bytes.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
         let mut junk = b"%".to_vec();
         junk.extend(b"trailer<</A(".repeat(250_000));
         junk.push(b'\n');
-        let shift = junk.len();
-        bytes.splice(at..at, junk);
-        let sx = bytes.windows(10).rposition(|w| w == b"startxref\n").unwrap() + 10;
-        let end = sx + bytes[sx..].iter().take_while(|c| c.is_ascii_digit()).count();
-        let moved = (at + shift).to_string();
-        bytes.splice(sx..end, moved.into_bytes());
+        junk_before_table(&mut bytes, junk);
         std::fs::write(&input, &bytes).unwrap();
         let s = [stroke("u", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
         let started = std::time::Instant::now();
