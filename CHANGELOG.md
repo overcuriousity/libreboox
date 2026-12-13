@@ -4,6 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+
+- The tablet's AI assistant turned every question down with "Insufficient remaining quota": the tablet asks for the prompt list without a sign-in token, libreboox refused it, and the tablet then had no permission to use the AI. The prompt list is now answered without a token, like the model list (it holds only the prompts' names and titles).
+- Anthropic as an AI endpoint (`https://api.anthropic.com/v1`): listing its models sends the `anthropic-version` header Anthropic requires, so **Refresh** no longer fails and the model dropdowns fill. A models list sent in pages (`has_more`, `last_id`) is read to the end, so models past the first page show up too.
+
 ## [2026.12.7] - 2026-12-13
 
 ### Added

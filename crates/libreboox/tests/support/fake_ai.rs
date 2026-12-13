@@ -55,6 +55,8 @@ pub struct Call {
     pub method: String,
     /// The URL path, e.g. `/v1/chat/completions`.
     pub path: String,
+    /// The URL query, e.g. `after_id=m2`, if any.
+    pub query: Option<String>,
     /// The `Authorization` header as sent, e.g. `Bearer k-123`.
     pub auth: Option<String>,
     /// A JSON body as sent; `Null` for an empty body; a string for a non-JSON body. A multipart
@@ -116,6 +118,7 @@ impl FakeAi {
 async fn handle(inner: Arc<Mutex<Inner>>, req: Request) -> Response {
     let method = req.method().as_str().to_owned();
     let path = req.uri().path().to_owned();
+    let query = req.uri().query().map(str::to_owned);
     let auth = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let multipart = req
         .headers()
@@ -126,7 +129,7 @@ async fn handle(inner: Arc<Mutex<Inner>>, req: Request) -> Response {
     let script = {
         let mut g = inner.lock().unwrap();
         let standing = (method == "GET" && path.ends_with("/models")).then(|| g.models.clone()).flatten();
-        g.calls.push(Call { method, path, auth, body });
+        g.calls.push(Call { method, path, query, auth, body });
         if standing.is_some() {
             standing
         } else if let Some(s) = g.scripts.pop_front() {

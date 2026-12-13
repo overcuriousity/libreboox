@@ -21,6 +21,10 @@ use url::Url;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 /// Cap on one server-sent-events line (1 MiB); longer is `TooLarge`.
 const MAX_LINE: usize = 1024 * 1024;
+/// The most pages of a paged models list that are read.
+const MAX_MODEL_PAGES: usize = 20;
+/// The `anthropic-version` sent to Anthropic's models list (its OpenAI-compatible chat needs none).
+const ANTHROPIC_VERSION: &str = "2026-10-21";
 
 /// The owner's endpoint: the base including `/v1`, and the API key if any.
 #[derive(Clone)]
@@ -46,6 +50,11 @@ impl Upstream {
 
     fn url(&self, rel: &str) -> Result<Url, AiError> {
         self.base.join(rel).map_err(|_| AiError::Unreachable)
+    }
+
+    /// Anthropic's own API, whose models list is not OpenAI-shaped in its headers and paging.
+    fn is_anthropic(&self) -> bool {
+        self.base.host_str().is_some_and(|h| h.eq_ignore_ascii_case("api.anthropic.com"))
     }
 }
 
@@ -458,21 +467,52 @@ impl AiClient {
         call.await.map_err(|e| logged("transcribe", e))
     }
 
-    /// The endpoint's model ids, within `Timings::check`; `None` when it answers `404` (it
-    /// lists none).
+    /// The endpoint's model ids, each page within `Timings::check`; `None` when it answers `404`
+    /// (it lists none). A page with `has_more: true` and a `last_id` (Anthropic's models list) is
+    /// followed by the next one (`after_id`), at most `MAX_MODEL_PAGES` pages.
     pub async fn models(&self, up: &Upstream) -> Result<Option<Vec<String>>, AiError> {
         let call = async {
-            let resp = self.request(up, Method::GET, "models")?.timeout(self.t.check).send().await?;
-            if resp.status().as_u16() == 404 {
-                return Ok(None);
+            let mut ids: Vec<String> = Vec::new();
+            let mut after: Option<String> = None;
+            for _ in 0..MAX_MODEL_PAGES {
+                let mut rb = self.models_request(up)?;
+                if let Some(a) = &after {
+                    rb = rb.query(&[("after_id", a.as_str())]);
+                }
+                let resp = rb.timeout(self.t.check).send().await?;
+                if resp.status().as_u16() == 404 {
+                    return Ok(if after.is_none() { None } else { Some(ids) });
+                }
+                let body = read_capped(checked(resp)?).await?;
+                let v: Value = serde_json::from_slice(&body).map_err(|_| AiError::Parse)?;
+                let data = v.get("data").and_then(Value::as_array).ok_or(AiError::Parse)?;
+                for id in data.iter().filter_map(|m| m.get("id").and_then(Value::as_str)) {
+                    if !ids.iter().any(|i| i == id) {
+                        ids.push(id.to_owned());
+                    }
+                }
+                let next = v.get("last_id").and_then(Value::as_str).filter(|l| !l.is_empty());
+                match next {
+                    Some(l) if v.get("has_more") == Some(&Value::Bool(true)) && after.as_deref() != Some(l) => {
+                        after = Some(l.to_owned());
+                    }
+                    _ => break,
+                }
             }
-            let body = read_capped(checked(resp)?).await?;
-            let v: Value = serde_json::from_slice(&body).map_err(|_| AiError::Parse)?;
-            let data = v.get("data").and_then(Value::as_array).ok_or(AiError::Parse)?;
-            let ids = data.iter().filter_map(|m| m.get("id").and_then(Value::as_str)).map(str::to_owned).collect();
             Ok(Some(ids))
         };
         call.await.map_err(|e| logged("models", e))
+    }
+
+    /// `GET models`; for Anthropic's API (`api.anthropic.com`) with the `anthropic-version`
+    /// header it requires and the largest page (`limit=1000`).
+    fn models_request(&self, up: &Upstream) -> Result<reqwest::RequestBuilder, AiError> {
+        let rb = self.request(up, Method::GET, "models")?;
+        Ok(if up.is_anthropic() {
+            rb.header("anthropic-version", ANTHROPIC_VERSION).query(&[("limit", "1000")])
+        } else {
+            rb
+        })
     }
 }
 
@@ -769,5 +809,19 @@ mod tests {
         assert!(!d.contains("sk-secret") && !d.contains("u:p") && !d.contains("x=1"), "{d}");
         assert_eq!(up.base.as_str(), "https://ai.example/v1/");
         assert_eq!(up.url("models").unwrap().as_str(), "https://ai.example/v1/models");
+    }
+
+    #[test]
+    fn anthropic_models_request_carries_version_and_limit() {
+        let client = AiClient::new(Timings::default());
+        let up = Upstream::new("https://api.anthropic.com/v1".parse().unwrap(), Some("k".into()));
+        let r = client.models_request(&up).unwrap().build().unwrap();
+        assert_eq!(r.headers().get("anthropic-version").unwrap(), ANTHROPIC_VERSION);
+        assert_eq!(r.headers().get("authorization").unwrap(), "Bearer k");
+        assert_eq!(r.url().as_str(), "https://api.anthropic.com/v1/models?limit=1000");
+        let other = Upstream::new("https://ai.example/v1".parse().unwrap(), Some("k".into()));
+        let r = client.models_request(&other).unwrap().build().unwrap();
+        assert!(r.headers().get("anthropic-version").is_none());
+        assert_eq!(r.url().as_str(), "https://ai.example/v1/models");
     }
 }

@@ -292,6 +292,21 @@ async fn conversation_body_over_256k_is_413() {
 }
 
 #[tokio::test]
+async fn prompt_list_without_bearer() {
+    // ksync's getPromptList sends no token; a 401 here left the tablet with no permission and
+    // every question refused as "Insufficient remaining quota".
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let (s, _, b) =
+        h.call(Method::GET, "/api/1/ai/prompt/list?page=1&pageSize=20&scene=conversation", false, None, "").await;
+    assert_eq!(s, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&b).unwrap();
+    assert_eq!(v["result_code"], 0);
+    assert!(!v["data"]["rows"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn lists_are_today_s_answer_when_not_set_up() {
     let dir = tempfile::tempdir().unwrap();
     let h = AiHarness::new(dir.path(), None).await;
