@@ -10,8 +10,10 @@
 //!   folder's rows go.
 //! - Any other book leaves the tablet's Library: its metadata record, if it carries our marker, gets
 //!   `status` 1 (removed) and a new `updatedAt`, followed by a fresh commit and MESSAGE (the
-//!   publication shapes, ids from `libreboox-library-remove:<book>:<now>`). A record without our
-//!   marker is never touched, and neither are the objects under its id. Then every object under
+//!   publication shapes, ids and times from `libreboox-library-remove:<book>:<requested_at>`, so
+//!   a retry writes the same documents). A record without our marker is never touched, and neither
+//!   are the objects under its id nor libreboox's copy of the book: it is reported as kept, not
+//!   published by libreboox, and only the removed folder's rows go. Then every object under
 //!   `<uid>/reader/<book>/` (the book, handwriting, thumbnails) and the book's journal rows are
 //!   deleted, so the same file added again later becomes a new book.
 //! - A failure (Sync Gateway unavailable) keeps the row for the next tick; every step can run again.
@@ -30,11 +32,14 @@ use crate::settings::{LibraryDir, LibraryMode, LibrarySettings, dir_of};
 use crate::store::library::{BookRow, RemovalRow};
 
 /// What one [`run_removals`] did: books removed, books kept because a folder still listed holds
-/// them, and failures (each keeps its removal for the next tick).
+/// them, books kept because their Library record is not libreboox's, and failures (each keeps its removal for the next tick).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RemovalReport {
     pub books_removed: usize,
     pub books_kept: usize,
+    /// Books whose Library record is not libreboox's: not taken out of the tablet's Library, and
+    /// libreboox's copy is kept.
+    pub books_foreign: usize,
     pub errors: usize,
     /// Why the removals wait for the next tick (owner-facing), when one failed.
     pub waiting: Option<&'static str>,
@@ -112,15 +117,23 @@ async fn remove_folder(st: &AppState, row: &RemovalRow, r: &mut RemovalReport) -
             r.books_kept += 1;
             continue;
         }
-        remove_book(st, &book, &lang).await?;
-        r.books_removed += 1;
+        if remove_book(st, &book, &lang, row.requested_at).await? {
+            r.books_removed += 1;
+        } else {
+            // Not libreboox's record: the book stays published as it is, and so does our copy;
+            // only the removed folder's rows go.
+            forget_rows(Some(sha)).await?;
+            r.books_foreign += 1;
+        }
     }
     Ok(())
 }
 
 /// Takes the book out of the tablet's Library (only a record of ours), deletes its objects and
-/// forgets it. Each step can run again.
-async fn remove_book(st: &AppState, b: &BookRow, lang: &Value) -> Result<(), Error> {
+/// forgets it; false, with nothing changed, when its record is not libreboox's. The commit and
+/// MESSAGE ids and times come from `requested_at`, so a retry writes the same documents. Each step
+/// can run again.
+async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, requested_at: i64) -> Result<bool, Error> {
     let (uid, book) = (st.store.uid(), b.book_id.as_str());
     let now = st.store.now().saturating_mul(1000);
     let id = format!("{uid}#{book}");
@@ -129,14 +142,15 @@ async fn remove_book(st: &AppState, b: &BookRow, lang: &Value) -> Result<(), Err
             doc["status"] = json!(1);
             doc["updatedAt"] = json!(now);
             st.gateway.put_doc(&id, &doc).await?;
-            let (cid, commit) = removal_commit_doc(uid, book, now);
+            let (cid, commit) = removal_commit_doc(uid, book, requested_at);
             st.gateway.put_doc(&cid, &commit).await?;
-            let (mid, msg) = removal_message_doc(uid, book, lang, now);
+            let (mid, msg) = removal_message_doc(uid, book, lang, requested_at);
             st.gateway.put_doc(&mid, &msg).await?;
             oss::delete_own_prefix(st, &format!("{uid}/reader/{book}/")).await?;
         }
         Some(_) => {
-            tracing::info!("Library: {:?} has a record that is not libreboox's; it stays on the tablet", b.name);
+            tracing::info!("Library: {:?} was kept: its Library record was not published by libreboox", b.name);
+            return Ok(false);
         }
         None => {
             oss::delete_own_prefix(st, &format!("{uid}/reader/{book}/")).await?;
@@ -144,5 +158,5 @@ async fn remove_book(st: &AppState, b: &BookRow, lang: &Value) -> Result<(), Err
     }
     st.store.forget_book(book).await?;
     tracing::info!("Library: removed {:?}", b.name);
-    Ok(())
+    Ok(true)
 }

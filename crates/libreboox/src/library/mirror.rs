@@ -207,9 +207,10 @@ async fn on_tick(st: &AppState) {
     });
     match removals {
         Ok(r) if r != RemovalReport::default() => tracing::info!(
-            "Library removal: {} book(s) removed, {} kept, {} problem(s)",
+            "Library removal: {} book(s) removed, {} kept, {} kept: not published by libreboox, {} problem(s)",
             r.books_removed,
             r.books_kept,
+            r.books_foreign,
             r.errors
         ),
         Ok(_) => {}

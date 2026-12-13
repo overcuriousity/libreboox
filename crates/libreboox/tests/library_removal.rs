@@ -266,6 +266,7 @@ async fn remove_books_unpublishes_and_deletes() {
     assert_eq!(t.blobs(&id).await.len(), 3);
 
     t.remove_with_books("da").await;
+    let requested = NOW * 1000;
     t.clock.fetch_add(100, Ordering::SeqCst);
     let at = (NOW + 100) * 1000;
     t.clear();
@@ -278,9 +279,10 @@ async fn remove_books_unpublishes_and_deletes() {
         assert_eq!(meta["status"], 1);
         assert_eq!(meta["updatedAt"], at);
         assert_eq!(meta["librebooxBook"], b.book_id.as_str());
-        let (cid, commit) = removal_commit_doc(&uid, &b.book_id, at);
+        // The commit and MESSAGE come from the request's time: a retry writes the same ones.
+        let (cid, commit) = removal_commit_doc(&uid, &b.book_id, requested);
         assert_eq!(t.doc(&cid), commit);
-        let (mid, msg) = removal_message_doc(&uid, &b.book_id, &t.lang(), at);
+        let (mid, msg) = removal_message_doc(&uid, &b.book_id, &t.lang(), requested);
         assert_eq!(t.doc(&mid), msg);
         assert!(t.blobs(&b.book_id).await.is_empty(), "no blob under reader/<book>/ remains");
         assert!(t.st.store.book_by_sha(&b.sha256).await.unwrap().is_none());
@@ -341,9 +343,10 @@ async fn foreign_metadata_untouched() {
     assert_eq!(r.errors, 0, "{r:?}");
     assert!(t.puts().is_empty(), "{:?}", t.puts());
     assert_eq!(t.gw.doc(&id).unwrap(), before);
-    // The record is not ours, so the objects under its id are not either.
+    // Not removed: reported apart, and our copy of the book stays (only the folder's row goes).
+    assert_eq!((r.books_removed, r.books_kept, r.books_foreign), (0, 0, 1), "{r:?}");
     assert_eq!(t.blobs(&one.book_id).await, [native_key(&uid, &one.book_id, "epub")]);
-    assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_none());
+    assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_some());
     assert!(t.st.store.library_file("nc1", "a/one.epub").await.unwrap().is_none());
     assert!(t.st.store.removals().await.unwrap().is_empty());
 }
@@ -401,4 +404,71 @@ async fn removal_migration_applies_after_later_one() {
     pool.close().await;
     let store = libreboox::store::Store::open(&t.dir.path().join("data")).await.unwrap();
     assert!(store.removals().await.unwrap().is_empty());
+}
+
+/// A deeper folder listed on its own inside the removed one keeps its books (and their rows).
+#[tokio::test]
+async fn listed_subfolder_of_removed_parent_kept() {
+    let files = [("a/one.epub", epub("one")), ("a/sub/deep.epub", epub("deep"))];
+    let t = setup(&files, vec![dir("da", "a", true), dir("ds", "a/sub", false)]).await;
+    pass(&t.st).await;
+    let (one, deep) = (t.book("one.epub").await.unwrap(), t.book("deep.epub").await.unwrap());
+    t.remove_with_books("da").await;
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.books_kept, r.errors), (1, 1, 0), "{r:?}");
+    assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_none());
+    assert!(t.st.store.book_by_sha(&deep.sha256).await.unwrap().is_some());
+    assert!(t.st.store.library_file("nc1", "a/sub/deep.epub").await.unwrap().is_some());
+    assert_eq!(t.doc(&format!("{}#{}", t.uid(), deep.book_id))["status"], 0);
+}
+
+/// Removing a child folder while its parent (with subfolders) stays listed keeps the books.
+#[tokio::test]
+async fn removed_child_of_listed_parent_kept() {
+    let files = [("a/one.epub", epub("one")), ("a/sub/deep.epub", epub("deep"))];
+    let t = setup(&files, vec![dir("da", "a", true), dir("ds", "a/sub", false)]).await;
+    pass(&t.st).await;
+    let deep = t.book("deep.epub").await.unwrap();
+    t.remove_with_books("ds").await;
+    t.clear();
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.books_kept, r.errors), (0, 1, 0), "{r:?}");
+    assert!(t.puts().is_empty());
+    assert!(t.st.store.book_by_sha(&deep.sha256).await.unwrap().is_some());
+    assert!(t.st.store.library_file("nc1", "a/sub/deep.epub").await.unwrap().is_some());
+}
+
+/// The folder added again before the removal ran: everything stays.
+#[tokio::test]
+async fn readded_before_removal_keeps_all() {
+    let files = [("a/one.epub", epub("one")), ("a/two.epub", epub("two"))];
+    let t = setup(&files, vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.remove_with_books("da").await;
+    t.st.settings.update(&t.st.store, |i| i.library.dirs.push(dir("da2", "a", false))).await.unwrap();
+    t.clear();
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.books_kept, r.errors), (0, 2, 0), "{r:?}");
+    assert!(t.puts().is_empty());
+    assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_some());
+    for p in ["a/one.epub", "a/two.epub"] {
+        assert!(t.st.store.library_file("nc1", p).await.unwrap().is_some(), "{p}");
+    }
+    assert!(t.st.store.removals().await.unwrap().is_empty());
+}
+
+/// `delete_own_prefix` deletes only below its own uid, and a folder prefix never matches a
+/// longer name.
+#[tokio::test]
+async fn delete_own_prefix_bounds() {
+    let t = setup(&[], vec![]).await;
+    let uid = t.uid();
+    t.store_blob(&format!("{uid}/reader/abc/x"), b"1").await;
+    t.store_blob(&format!("{uid}/reader/abcd/y"), b"2").await;
+    assert!(oss::delete_own_prefix(&t.st, "someone-else/reader/abc/").await.is_err());
+    assert!(oss::delete_own_prefix(&t.st, &format!("{uid}/reader/abc")).await.is_err(), "not a folder");
+    assert_eq!(oss::delete_own_prefix(&t.st, &format!("{uid}/reader/abc/")).await.unwrap(), 1);
+    assert!(t.blobs("abc").await.is_empty());
+    assert_eq!(t.blobs("abcd").await, [format!("{uid}/reader/abcd/y")]);
 }
