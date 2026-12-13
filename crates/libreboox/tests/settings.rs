@@ -297,3 +297,13 @@ async fn an_unreadable_nextcloud_row_keeps_the_app_passwords() {
     assert!(st.settings.unreadable().contains(&"nextcloud"));
     assert_eq!(st.store.secret(&libreboox::webdav::secret_id("a1")).await.unwrap().as_deref(), Some("pw"));
 }
+
+/// Installed servers (2026.12.5 and earlier) keep these stored names although the pages say WebDAV:
+/// the `nextcloud` setting key, the `Nextcloud` source variant and the `nextcloud:<id>` secret id.
+#[test]
+fn stored_names_keep_their_legacy_spelling() {
+    let src: TemplateSource = serde_json::from_str(r#"{"Nextcloud":{"account":"a","dir":"/t"}}"#).unwrap();
+    assert_eq!(src, TemplateSource::Nextcloud { account: "a".into(), dir: "/t".into() });
+    assert_eq!(libreboox::settings::K_NEXTCLOUD, "nextcloud");
+    assert_eq!(libreboox::webdav::secret_id("a1"), "nextcloud:a1");
+}

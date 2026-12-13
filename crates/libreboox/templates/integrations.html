@@ -1,7 +1,7 @@
 <div id="integrations" class="oc-columns oc-stack">
   <div class="oc-page-head"><h1 class="oc-text-page">Integrations</h1></div>
-  <section class="oc-stack" aria-labelledby="nextcloud">
-    <h2 class="oc-text-section" id="nextcloud">Nextcloud</h2>
+  <section class="oc-stack" aria-labelledby="webdav">
+    <h2 class="oc-text-section" id="webdav">WebDAV</h2>
     {%- if let Some(e) = self.err("remove") %}{{ e }}{% endif %}
     {%- if accounts.is_empty() %}
     <div class="oc-empty"><p>No accounts yet. Add one below.</p></div>
@@ -16,28 +16,28 @@
     <td><span class="oc-truncate oc-mono">{{ a.url }}</span></td>
     <td class="oc-mono">{{ a.user }}</td>
     <td>{{ a.status }}{% if let Some(d) = a.detail %} <span class="oc-secondary">{{ d }}</span>{% endif %}</td>
-    <td class="oc-col-actions"><span class="oc-row"><button type="button" class="oc-btn" hx-post="/integrations/nextcloud/{{ a.id }}/test" hx-target="#integrations" hx-swap="outerHTML">Test</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/nextcloud/{{ a.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></span></td>
+    <td class="oc-col-actions"><span class="oc-row"><button type="button" class="oc-btn" hx-post="/integrations/webdav/{{ a.id }}/test" hx-target="#integrations" hx-swap="outerHTML">Test</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/webdav/{{ a.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></span></td>
     </tr>
     {%- endfor %}
     </tbody>
     </table>
     </div>
     {%- endif %}
-    <form class="oc-form" hx-post="/integrations/nextcloud" hx-target="#integrations" hx-swap="outerHTML">
-      <div class="oc-field"><label for="nc-label">Label</label><input class="oc-input" id="nc-label" name="label" value="{{ add.label }}" maxlength="80" required autocomplete="off"></div>
+    <form class="oc-form" hx-post="/integrations/webdav" hx-target="#integrations" hx-swap="outerHTML">
+      <div class="oc-field"><label for="dav-label">Label</label><input class="oc-input" id="dav-label" name="label" value="{{ add.label }}" maxlength="80" required autocomplete="off"></div>
       {%- if let Some(e) = self.err("label") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="nc-url">WebDAV address</label><input class="oc-input oc-mono" id="nc-url" name="url" type="url" inputmode="url" value="{{ add_url }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="oc-field"><label for="dav-url">WebDAV address</label><input class="oc-input oc-mono" id="dav-url" name="url" type="url" inputmode="url" value="{{ add_url }}" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="dav-url-hint"><span class="oc-secondary" id="dav-url-hint">Any WebDAV server. For example Nextcloud: https&#58;//host/remote.php/dav/files/USER/</span></div>
       {%- if let Some(e) = self.err("url") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="nc-user">User</label><input class="oc-input" id="nc-user" name="user" value="{{ add.user }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="oc-field"><label for="dav-user">User</label><input class="oc-input" id="dav-user" name="user" value="{{ add.user }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
       {%- if let Some(e) = self.err("user") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="nc-password">App password</label><input class="oc-input" id="nc-password" name="password" type="password" required autocomplete="new-password"></div>
+      <div class="oc-field"><label for="dav-password">Password</label><input class="oc-input" id="dav-password" name="password" type="password" required autocomplete="new-password" aria-describedby="dav-password-hint"><span class="oc-secondary" id="dav-password-hint">Use an app password if your server offers one.</span></div>
       {%- if let Some(e) = self.err("password") %}{{ e }}{% endif %}
       <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
     </form>
     {%- if let Some(s) = password_account %}
-    <form class="oc-form" hx-post="/integrations/nextcloud/password" hx-target="#integrations" hx-swap="outerHTML">
+    <form class="oc-form" hx-post="/integrations/webdav/password" hx-target="#integrations" hx-swap="outerHTML">
       {{ s }}
-      <div class="oc-field"><label for="nc-new-password">New app password</label><input class="oc-input" id="nc-new-password" name="password" type="password" required autocomplete="new-password"></div>
+      <div class="oc-field"><label for="dav-new-password">New password</label><input class="oc-input" id="dav-new-password" name="password" type="password" required autocomplete="new-password"></div>
       {%- if let Some(e) = self.err("new-password") %}{{ e }}{% endif %}
       <div class="oc-form__actions"><button type="submit" class="oc-btn">Replace password</button></div>
     </form>
@@ -53,7 +53,7 @@
       {%- if let Some(e) = self.err("path") %}{{ e }}{% endif %}
       {%- if let Some(s) = template_account %}{{ s }}{% endif %}
       {%- if let Some(e) = self.err("account") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="tpl-dir">Nextcloud folder</label><input class="oc-input oc-mono" id="tpl-dir" name="dir" value="{{ dir }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="oc-field"><label for="tpl-dir">WebDAV folder</label><input class="oc-input oc-mono" id="tpl-dir" name="dir" value="{{ dir }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
       <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button><button type="button" class="oc-btn" hx-post="/integrations/templates/test" hx-include="#templates-form" hx-target="#templates-result" hx-swap="innerHTML">Test</button></div>
       <div id="templates-result"></div>
     </form>

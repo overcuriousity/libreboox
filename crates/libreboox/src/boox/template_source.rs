@@ -312,7 +312,7 @@ impl TemplateCache {
                 }
             }
             Err(why) => {
-                tracing::warn!("Templates from Nextcloud could not be refreshed: {why}");
+                tracing::warn!("Templates from the WebDAV server could not be refreshed: {why}");
                 st.accounts.record(&account, now, Err(why));
                 let mut idx =
                     prev.as_deref().cloned().unwrap_or(RemoteIndex { account, dir, files: Vec::new(), stale: true });
@@ -409,11 +409,11 @@ async fn fetch(
         .nextcloud
         .iter()
         .find(|a| a.id == account)
-        .ok_or_else(|| "The Nextcloud account no longer exists.".to_owned())?;
+        .ok_or_else(|| "The WebDAV account no longer exists.".to_owned())?;
     let pw = match st.store.secret(&secret_id(account)).await {
         Ok(Some(pw)) => pw,
         Ok(None) => return Err(crate::web::NO_PASSWORD.to_owned()),
-        Err(_) => return Err("The app password could not be read.".to_owned()),
+        Err(_) => return Err("The password could not be read.".to_owned()),
     };
     let dav = Webdav::new(acc, &pw).map_err(|e| e.to_string())?;
     let mut listed = dav.list(dir).await.map_err(|e| e.to_string())?;

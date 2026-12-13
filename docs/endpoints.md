@@ -112,7 +112,7 @@ Notes, reader data and calendar memos are sync documents in Couchbase replicatio
 | Endpoint | Method | libreboox answers | Phase |
 |---|---|---|---|
 | `certificates/findByNameWithKey` (cloud-data host, `name=cloudStorageV2` or `cloudStorage`) | GET | An empty provider list, encrypted as the app expects. The Library then uses its built-in providers, so WebDAV works. Other names: 404, refused. | done |
-| Books from Nextcloud folders in the BOOX cloud library | – | A background task that publishes books through Sync Gateway and the OSS store, no tablet endpoint. | planned, phase 3c |
+| Books from WebDAV folders in the BOOX cloud library | – | A background task that publishes books through Sync Gateway and the OSS store, no tablet endpoint. | planned, phase 3c |
 
 ### Note templates
 
@@ -228,7 +228,7 @@ Purchases, store accounts and the books' licences belong to the store operators;
 | ZhiShu | `ZhiShuShopContentService` | 25 | never reaches libreboox |
 | iGet (luojilab SDK) | `StandardWebArticleAPIService$API`, `AutoPointApiService`, `EmbedApiService` | 9, all with the URL set at call time | never reaches libreboox |
 
-Owner's options: accept (the apps stay disabled), or Return to stock to buy or download, then put the books in a Nextcloud folder libreboox publishes in the cloud library (phase 3c).
+Owner's options: accept (the apps stay disabled), or Return to stock to buy or download, then put the books in a WebDAV folder libreboox publishes in the cloud library (phase 3c).
 
 ### Services the owner signs into in an app
 
@@ -247,7 +247,7 @@ Third-party cloud storage and calendars. They are called directly, and only afte
 | Baidu Pan | `BaiduYunService` | 11 |
 | Aliyun Drive | `AliYunService` | 17 |
 
-Owner's options: don't sign in (the design's choice); books from Nextcloud directories reach the cloud library through libreboox instead (phase 3c). Or sign in and accept that the provider sees that traffic.
+Owner's options: don't sign in (the design's choice); books from WebDAV directories reach the cloud library through libreboox instead (phase 3c). Or sign in and accept that the provider sees that traffic.
 
 ## Totals
 

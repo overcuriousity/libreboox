@@ -666,7 +666,7 @@ async fn boox_routes_still_answer_after_the_owner_routes() {
 
 const APP_PASSWORD: &str = "Zq7:Wörter-9xPLv";
 
-/// A fake Nextcloud: every request needs `ann` / [`APP_PASSWORD`] (else 401); PROPFIND on
+/// A fake WebDAV server: every request needs `ann` / [`APP_PASSWORD`] (else 401); PROPFIND on
 /// `Templates/` lists two templates, a text file and a folder.
 async fn fake_nextcloud() -> String {
     use axum::extract::Request as Req;
@@ -712,11 +712,11 @@ fn form(pairs: &[(&str, &str)]) -> String {
 }
 
 impl Harness {
-    /// Adds a Nextcloud account through the page; its id.
+    /// Adds a WebDAV account through the page; its id.
     async fn add_account(&self, label: &str, url: &str, password: &str) -> String {
         let res = self
             .post(
-                "/integrations/nextcloud",
+                "/integrations/webdav",
                 &form(&[("label", label), ("url", url), ("user", "ann"), ("password", password)]),
             )
             .await;
@@ -746,11 +746,11 @@ async fn integrations_requires_sign_in() {
     assert!(res.status().is_redirection());
     assert!(res.headers()[header::LOCATION].to_str().unwrap().starts_with("/auth/sign-in"));
     for uri in [
-        "/integrations/nextcloud",
-        "/integrations/nextcloud/x/test",
-        "/integrations/nextcloud/password",
-        "/integrations/nextcloud/x/remove",
-        "/integrations/nextcloud/x/restore",
+        "/integrations/webdav",
+        "/integrations/webdav/x/test",
+        "/integrations/webdav/password",
+        "/integrations/webdav/x/remove",
+        "/integrations/webdav/x/restore",
         "/integrations/templates",
         "/integrations/templates/test",
         "/integrations/tablet",
@@ -772,7 +772,7 @@ async fn added_account_password_is_never_rendered() {
 
     let res = h
         .post(
-            "/integrations/nextcloud",
+            "/integrations/webdav",
             &form(&[("label", "Home"), ("url", &url), ("user", "ann"), ("password", APP_PASSWORD)]),
         )
         .await;
@@ -786,12 +786,12 @@ async fn added_account_password_is_never_rendered() {
     assert!(rows.iter().all(|r| !r.contains(APP_PASSWORD)), "{rows:?}");
 
     seen.push(h.page("/integrations").await);
-    seen.push(h.fragment(&format!("/integrations/nextcloud/{id}/test"), "").await);
-    seen.push(h.fragment("/integrations/nextcloud/password", &form(&[("id", &id), ("password", APP_PASSWORD)])).await);
+    seen.push(h.fragment(&format!("/integrations/webdav/{id}/test"), "").await);
+    seen.push(h.fragment("/integrations/webdav/password", &form(&[("id", &id), ("password", APP_PASSWORD)])).await);
     seen.push(
         h.fragment(
             "/integrations/templates/test",
-            &form(&[("source", "nextcloud"), ("account", &id), ("dir", "Templates")]),
+            &form(&[("source", "webdav"), ("account", &id), ("dir", "Templates")]),
         )
         .await,
     );
@@ -799,7 +799,7 @@ async fn added_account_password_is_never_rendered() {
     // A failed add (bad address) does not echo the password it was given either.
     seen.push(
         h.fragment(
-            "/integrations/nextcloud",
+            "/integrations/webdav",
             &form(&[("label", "B"), ("url", "ftp://x/"), ("user", "u"), ("password", "other-Secret-77")]),
         )
         .await,
@@ -823,9 +823,9 @@ async fn test_button_shows_failing_with_reason() {
     let id = h.add_account("Office", &url, wrong).await;
     assert!(h.page("/integrations").await.contains("Not tested"));
 
-    let html = h.fragment(&format!("/integrations/nextcloud/{id}/test"), "").await;
+    let html = h.fragment(&format!("/integrations/webdav/{id}/test"), "").await;
     assert!(html.contains("Failing"), "{html}");
-    assert!(html.contains("Nextcloud refused the user name or app password."), "{html}");
+    assert!(html.contains("The WebDAV server refused the user name or password."), "{html}");
     assert!(html.contains("2027-01-15 08:00"), "time of the failure: {html}");
     assert!(html.contains("oc-status--danger"), "{html}");
     assert!(!html.contains(wrong) && !html.contains("Pässword"), "{html}");
@@ -834,16 +834,16 @@ async fn test_button_shows_failing_with_reason() {
     assert!(page.contains("Failing") && page.contains("refused the user name"), "{page}");
 
     // Replacing the password resets the state; a new test then works.
-    let html = h.fragment("/integrations/nextcloud/password", &form(&[("id", &id), ("password", APP_PASSWORD)])).await;
+    let html = h.fragment("/integrations/webdav/password", &form(&[("id", &id), ("password", APP_PASSWORD)])).await;
     assert!(html.contains("Not tested"), "{html}");
-    let html = h.fragment(&format!("/integrations/nextcloud/{id}/test"), "").await;
+    let html = h.fragment(&format!("/integrations/webdav/{id}/test"), "").await;
     assert!(html.contains("Working") && !html.contains("Failing"), "{html}");
 
     // Unreachable: a clear reason too.
     let dead = h.add_account("Dead", &format!("{}/remote.php/dav/files/ann/", closed_port()), APP_PASSWORD).await;
-    let html = h.fragment(&format!("/integrations/nextcloud/{dead}/test"), "").await;
-    assert!(html.contains("Nextcloud could not be reached."), "{html}");
-    assert_eq!(h.post("/integrations/nextcloud/nope/test", "").await.status(), StatusCode::NOT_FOUND);
+    let html = h.fragment(&format!("/integrations/webdav/{dead}/test"), "").await;
+    assert!(html.contains("The WebDAV server could not be reached."), "{html}");
+    assert_eq!(h.post("/integrations/webdav/nope/test", "").await.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -856,22 +856,22 @@ async fn remove_then_undo_keeps_secret() {
     let id = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
     let secret = libreboox::webdav::secret_id(&id);
 
-    let html = h.fragment(&format!("/integrations/nextcloud/{id}/remove"), "").await;
+    let html = h.fragment(&format!("/integrations/webdav/{id}/remove"), "").await;
     assert!(html.contains("Removed &#39;Home&#39;") && html.contains("Undo"), "{html}");
-    assert!(html.contains(&format!("hx-post=\"/integrations/nextcloud/{id}/restore\"")), "{html}");
+    assert!(html.contains(&format!("hx-post=\"/integrations/webdav/{id}/restore\"")), "{html}");
     assert!(h.settings.current().nextcloud.is_empty(), "gone from Settings at once");
     assert!(h.store.secret(&secret).await.unwrap().is_some(), "secret kept during the window");
 
-    h.fragment(&format!("/integrations/nextcloud/{id}/restore"), "").await;
+    h.fragment(&format!("/integrations/webdav/{id}/restore"), "").await;
     assert_eq!(h.settings.current().nextcloud.len(), 1);
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(h.store.secret(&secret).await.unwrap().is_some(), "Undo keeps the secret");
 
     // Without Undo the secret goes when the window ends, and Undo is then too late.
-    h.fragment(&format!("/integrations/nextcloud/{id}/remove"), "").await;
+    h.fragment(&format!("/integrations/webdav/{id}/remove"), "").await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(h.store.secret(&secret).await.unwrap().is_none());
-    let html = h.fragment(&format!("/integrations/nextcloud/{id}/restore"), "").await;
+    let html = h.fragment(&format!("/integrations/webdav/{id}/restore"), "").await;
     assert!(html.contains("Undo is no longer possible"), "{html}");
     assert!(h.settings.current().nextcloud.is_empty());
 }
@@ -881,9 +881,8 @@ async fn removing_the_template_account_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let id = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
-    h.fragment("/integrations/templates", &form(&[("source", "nextcloud"), ("account", &id), ("dir", "Templates")]))
-        .await;
-    let html = h.fragment(&format!("/integrations/nextcloud/{id}/remove"), "").await;
+    h.fragment("/integrations/templates", &form(&[("source", "webdav"), ("account", &id), ("dir", "Templates")])).await;
+    let html = h.fragment(&format!("/integrations/webdav/{id}/remove"), "").await;
     assert!(html.contains("Used for templates. Change the template source first."), "{html}");
     assert_eq!(h.settings.current().nextcloud.len(), 1);
     // Other settings still save.
@@ -897,7 +896,7 @@ async fn a_restart_during_the_undo_window_leaves_no_orphan_secret() {
     let h = harness(dir.path(), &closed_port(), true).await;
     let keep = h.add_account("Keep", "https://a.example/", APP_PASSWORD).await;
     let gone = h.add_account("Gone", "https://b.example/", APP_PASSWORD).await;
-    h.fragment(&format!("/integrations/nextcloud/{gone}/remove"), "").await;
+    h.fragment(&format!("/integrations/webdav/{gone}/remove"), "").await;
     // "Restart": the window's task never ran; the next start cleans up.
     let cfg = libreboox::config::load(&dir.path().join("libreboox.toml")).unwrap();
     let st = AppState::open(cfg).await.unwrap();
@@ -945,7 +944,7 @@ async fn invalid_values_are_shown_at_their_field() {
     assert!(html.contains("Enter an absolute path"), "{html}");
     let html = h
         .fragment(
-            "/integrations/nextcloud",
+            "/integrations/webdav",
             &form(&[("label", "X"), ("url", "not a url"), ("user", "u"), ("password", "p")]),
         )
         .await;
@@ -981,7 +980,7 @@ async fn a_refused_add_does_not_echo_url_credentials() {
     ] {
         let html = h
             .fragment(
-                "/integrations/nextcloud",
+                "/integrations/webdav",
                 &form(&[("label", label), ("url", url), ("user", "u"), ("password", "p")]),
             )
             .await;
@@ -991,7 +990,7 @@ async fn a_refused_add_does_not_echo_url_credentials() {
     assert!(h.settings.current().nextcloud.is_empty());
     let html = h
         .fragment(
-            "/integrations/nextcloud",
+            "/integrations/webdav",
             &form(&[("label", "X"), ("url", "http://cloud.example/"), ("user", "u"), ("password", "p")]),
         )
         .await;

@@ -552,7 +552,7 @@ async fn nc_app(dir: &Path, url: &str) -> App {
     .await
 }
 
-const STALE: &str = "Nextcloud could not be read. This is the last list.";
+const STALE: &str = "The WebDAV server could not be read. This is the last list.";
 
 #[tokio::test]
 async fn nextcloud_source_serves_cached_bytes() {
@@ -630,7 +630,7 @@ async fn nextcloud_down_uses_last_index_and_says_so() {
     // The Integrations page sees the failure.
     assert!(matches!(a.st.accounts.health("nc1"), Some(libreboox::web::Health::Failing { .. })));
     let de = text(fetch(&a.router, "/templates/hub", Some("de")).await.2);
-    assert!(de.contains("Nextcloud konnte nicht gelesen werden. Dies ist die letzte Liste."), "{de}");
+    assert!(de.contains("Der WebDAV-Server konnte nicht gelesen werden. Dies ist die letzte Liste."), "{de}");
 
     // A restart while Nextcloud is down still has the last list (the index is on disk).
     let b = app_with(d.path(), async |_: &AppState| {}).await;

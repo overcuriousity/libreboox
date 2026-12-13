@@ -279,14 +279,14 @@ impl Integrations {
         if let Some(a) = self.nextcloud.iter().find(|a| !is_http(&a.url)) {
             return Err(invalid(
                 Field::NextcloudUrl,
-                format!("The Nextcloud address of {:?} must be http or https.", a.label),
+                format!("The WebDAV address of {:?} must be http or https.", a.label),
             ));
         }
         // The app password goes along as Basic auth: in clear only inside the owner's network.
         if let Some(a) = self.nextcloud.iter().find(|a| a.url.scheme() == "http" && !is_local_host(&a.url)) {
             return Err(invalid(
                 Field::NextcloudHttp,
-                format!("The Nextcloud address of {:?} must use https outside the local network.", a.label),
+                format!("The WebDAV address of {:?} must use https outside the local network.", a.label),
             ));
         }
         self.ai.validate()?;
@@ -303,7 +303,7 @@ impl Integrations {
                 if !self.nextcloud.iter().any(|a| a.id == *account) {
                     return Err(invalid(
                         Field::TemplateAccount,
-                        "The template source names a Nextcloud account that does not exist.".into(),
+                        "The template source names a WebDAV account that does not exist.".into(),
                     ));
                 }
             }

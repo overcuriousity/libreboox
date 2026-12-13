@@ -1,4 +1,4 @@
-//! Integrations: Nextcloud accounts, the template source, the values the tablet is given, and a
+//! Integrations: WebDAV accounts, the template source, the values the tablet is given, and a
 //! link to the AI settings (`web::ai`).
 //!
 //! App passwords are written to the secret table and never rendered, logged or echoed back.
@@ -30,11 +30,11 @@ use crate::webdav::{Webdav, secret_id};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/integrations", get(page))
-        .route("/integrations/nextcloud", post(add))
-        .route("/integrations/nextcloud/password", post(replace_password))
-        .route("/integrations/nextcloud/{id}/test", post(test))
-        .route("/integrations/nextcloud/{id}/remove", post(remove))
-        .route("/integrations/nextcloud/{id}/restore", post(restore))
+        .route("/integrations/webdav", post(add))
+        .route("/integrations/webdav/password", post(replace_password))
+        .route("/integrations/webdav/{id}/test", post(test))
+        .route("/integrations/webdav/{id}/remove", post(remove))
+        .route("/integrations/webdav/{id}/restore", post(restore))
         .route("/integrations/templates", post(save_templates))
         .route("/integrations/templates/test", post(test_templates))
         .route("/integrations/tablet", post(save_tablet))
@@ -106,7 +106,7 @@ impl Accounts {
     }
 }
 
-pub(crate) const NO_PASSWORD: &str = "No app password is stored. Replace it.";
+pub(crate) const NO_PASSWORD: &str = "No password is stored. Replace it.";
 const USED_FOR_TEMPLATES: &str = "Used for templates. Change the template source first.";
 const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 
@@ -118,7 +118,7 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         Field::NextcloudUrl => ("url", "Use an http or https address."),
         Field::NextcloudHttp => ("url", "Use https. Plain http is accepted only for an address on your own network."),
         Field::TemplatePath => ("path", "Enter an absolute path, like /srv/templates."),
-        Field::TemplateAccount => ("account", "Choose a Nextcloud account."),
+        Field::TemplateAccount => ("account", "Choose a WebDAV account."),
         // Refused on the AI page only (`web::ai`).
         Field::AiEndpoint | Field::AiEndpointHttp | Field::AiModel | Field::AiPrompt => {
             ("ai", "Check the AI settings.")
@@ -259,13 +259,13 @@ fn view(st: &AppState, d: Draft) -> View {
         captive: integ.captive_portal_url.as_ref().map(|u| u.to_string()).unwrap_or_default(),
         ntp: integ.ntp_override.clone().unwrap_or_default(),
     });
-    let sources = [("none", "None"), ("local", "Folder on this server"), ("nextcloud", "Nextcloud folder")]
+    let sources = [("none", "None"), ("local", "Folder on this server"), ("webdav", "WebDAV folder")]
         .map(|(v, t)| (v.to_owned(), t.to_owned()))
         .to_vec();
     View {
         password_account: (!options.is_empty()).then(|| select("id", "Account", options.clone(), "")),
         template_account: (!options.is_empty())
-            .then(|| select("account", "Nextcloud account", options, tpl.account.as_deref().unwrap_or(""))),
+            .then(|| select("account", "WebDAV account", options, tpl.account.as_deref().unwrap_or(""))),
         source: select("source", "Source", sources, &tpl.source),
         path: tpl.path.unwrap_or_default(),
         dir: tpl.dir.unwrap_or_default(),
@@ -360,7 +360,7 @@ async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> R
         d.errors.push(("user", "Enter the user name.".into()));
     }
     if f.password.is_empty() {
-        d.errors.push(("password", "Enter the app password.".into()));
+        d.errors.push(("password", "Enter the password.".into()));
     }
     let url = Url::parse(f.url.trim()).ok();
     if url.is_none() {
@@ -398,7 +398,7 @@ async fn replace_password(
 ) -> Result<Response, Error> {
     let a = account(&st, &f.id)?;
     if f.password.is_empty() {
-        return Ok(answer(&st, Draft::error("new-password", "Enter the app password."), vec![]));
+        return Ok(answer(&st, Draft::error("new-password", "Enter the password."), vec![]));
     }
     st.store.set_secret(&secret_id(&a.id), &f.password).await?;
     st.accounts.forget(&a.id);
@@ -448,9 +448,8 @@ async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -
             }
         }
     });
-    let undo = Button::default("Undo").attrs(
-        HxAttrs::post(format!("/integrations/nextcloud/{id}/restore")).target("#integrations").swap("outerHTML"),
-    );
+    let undo = Button::default("Undo")
+        .attrs(HxAttrs::post(format!("/integrations/webdav/{id}/restore")).target("#integrations").swap("outerHTML"));
     let notice = Notice::success(format!("Removed '{}'", a.label)).action(undo).autohide(oc_kit::trash::UNDO_MS);
     Ok(answer(&st, Draft::default(), vec![notice]))
 }
@@ -501,7 +500,7 @@ impl From<&TemplateSource> for TemplatesForm {
                 Self { source: "local".into(), path: Some(p.display().to_string()), ..Self::default() }
             }
             TemplateSource::Nextcloud { account, dir } => Self {
-                source: "nextcloud".into(),
+                source: "webdav".into(),
                 account: Some(account.clone()),
                 dir: Some(dir.clone()),
                 ..Self::default()
@@ -520,7 +519,7 @@ impl TemplatesForm {
                 p if p.is_empty() => Err(field_message(Field::TemplatePath)),
                 p => Ok(TemplateSource::Local(PathBuf::from(p))),
             },
-            "nextcloud" => match text(&self.account) {
+            "webdav" => match text(&self.account) {
                 a if a.is_empty() => Err(field_message(Field::TemplateAccount)),
                 account => Ok(TemplateSource::Nextcloud { account, dir: text(&self.dir) }),
             },

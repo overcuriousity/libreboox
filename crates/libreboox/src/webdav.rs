@@ -28,21 +28,21 @@ const MAX_REDIRECTS: usize = 5;
 /// Never carries the password, an Authorization header, or URL user info.
 #[derive(Debug, thiserror::Error)]
 pub enum WebdavError {
-    #[error("Nextcloud refused the user name or app password.")]
+    #[error("The WebDAV server refused the user name or password.")]
     Auth,
-    #[error("Nextcloud refused the request.")]
+    #[error("The WebDAV server refused the request.")]
     Forbidden,
-    #[error("Nextcloud has no such file or folder.")]
+    #[error("The WebDAV server has no such file or folder.")]
     NotFound,
-    #[error("Nextcloud answered with status {0}.")]
+    #[error("The WebDAV server answered with status {0}.")]
     Status(u16),
-    #[error("Nextcloud did not answer in time.")]
+    #[error("The WebDAV server did not answer in time.")]
     Timeout,
-    #[error("Nextcloud could not be reached.")]
+    #[error("The WebDAV server could not be reached.")]
     Unreachable,
-    #[error("Nextcloud redirected to another address or too many times; not followed.")]
+    #[error("The WebDAV server redirected to another address or too many times; not followed.")]
     Redirect,
-    #[error("Nextcloud sent a listing that could not be read.")]
+    #[error("The WebDAV server sent a listing that could not be read.")]
     Parse,
     #[error("The folder or file name is not valid.")]
     BadPath,

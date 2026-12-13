@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- The web interface says WebDAV instead of Nextcloud (any WebDAV server works; Nextcloud is only an example address), the routes are `/integrations/webdav*`, and the password field no longer says "app password" (an app password is still the better choice where offered). Stored accounts, passwords and the template source keep working unchanged.
+
 ## [2026.12.5] - 2026-12-13
 
 ### Added
