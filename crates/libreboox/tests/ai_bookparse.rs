@@ -551,3 +551,32 @@ fn extract_child_limits_itself() {
     assert_eq!(line("Max address space")[3..5], ["1073741824", "1073741824"]);
     assert_eq!(line("Max cpu time")[3..5], ["150", "150"]);
 }
+
+/// A child that dies from a signal, with or without output, never counts as text or as "no text".
+#[tokio::test]
+async fn a_child_killed_by_a_signal_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = FakeAi::start();
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake).await;
+    let f = upload(&h, "book.pdf", &fixture("book.pdf")).await;
+    for (name, script) in [
+        ("segv.sh", "#!/bin/sh\nkill -SEGV $$\n"),
+        ("half.sh", "#!/bin/sh\nprintf 'Half of the text'\nkill -SEGV $$\n"),
+        ("abort.sh", "#!/bin/sh\nprintf 'Some text'\nkill -ABRT $$\n"),
+    ] {
+        let exe = dir.path().join(name);
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut b = h.st.ai.books();
+        b.extract = Runner { exe: Some(exe), limit: std::time::Duration::from_secs(10) };
+        h.st.ai.set_books(b);
+        let d = finished(&h, &start(&h, &f, "pdf").await).await;
+        assert_eq!(
+            (d["status"].clone(), d["errorMessage"].clone()),
+            (json!(2), json!("This file could not be read.")),
+            "{name}"
+        );
+    }
+    assert!(fake.calls().is_empty());
+}

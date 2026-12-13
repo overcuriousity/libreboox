@@ -133,6 +133,7 @@ async fn child(runner: &Runner, path: &Path, format: &str) -> Result<String, Ext
         .map_err(|_| ExtractError::Unreadable)?;
     let mut stdout = child.stdout.take().ok_or(ExtractError::Unreadable)?;
     let cap = MAX_CHARS as u64 * 4;
+    // `Ok(None)`: the output reached the cap and the child was killed; else its exit status.
     let run = async {
         let mut out = Vec::new();
         (&mut stdout).take(cap).read_to_end(&mut out).await?;
@@ -141,11 +142,14 @@ async fn child(runner: &Runner, path: &Path, format: &str) -> Result<String, Ext
             child.kill().await?;
             return Ok::<_, std::io::Error>((out, None));
         }
-        Ok((out, child.wait().await?.code()))
+        Ok((out, Some(child.wait().await?)))
     };
     match tokio::time::timeout(runner.limit, run).await {
-        Ok(Ok((out, None | Some(0)))) => finish(String::from_utf8_lossy(&out).into_owned()),
-        Ok(Ok((_, Some(c)))) if c == i32::from(EXIT_EMPTY) => Err(ExtractError::Empty),
+        // Cut at the cap: a character split there decodes as a trailing U+FFFD.
+        Ok(Ok((out, None))) => finish(String::from_utf8_lossy(&out).trim_end_matches('\u{fffd}').to_owned()),
+        Ok(Ok((out, Some(s)))) if s.success() => finish(String::from_utf8_lossy(&out).into_owned()),
+        // Only an exit with the code, never a signal (abort, SIGXCPU, SIGSEGV), means "no text".
+        Ok(Ok((_, Some(s)))) if s.code() == Some(i32::from(EXIT_EMPTY)) => Err(ExtractError::Empty),
         Ok(Ok(_)) => Err(ExtractError::Unreadable),
         Ok(Err(_)) | Err(_) => {
             let _ = child.kill().await;
@@ -509,6 +513,22 @@ mod tests {
         assert!(t.contains("CH0") && t.contains("CH1") && !t.contains("CH2"), "{}", t.len());
         assert!(t.len() < 1600, "{}", t.len());
         assert!(epub(&three, EPUB_CAPS).unwrap().contains("CH2"));
+    }
+
+    /// Output cut at the cap inside a character keeps no trailing U+FFFD.
+    #[tokio::test]
+    async fn output_cut_at_the_cap_drops_a_split_character() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        // One ASCII byte, then 3-byte characters forever: the cap (a multiple of 4) splits one.
+        let exe = dir.path().join("flood.sh");
+        std::fs::write(&exe, "#!/bin/sh\nprintf a\nwhile :; do printf '\\342\\202\\254\\342\\202\\254\\342\\202\\254\\342\\202\\254'; done\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let runner = Runner { exe: Some(exe), limit: Duration::from_secs(60) };
+        let t = text_isolated(&runner, dir.path(), "pdf").await.unwrap();
+        assert!(t.starts_with("a\u{20ac}"), "{}", &t[..8]);
+        assert!(!t.ends_with('\u{fffd}'));
+        assert!(t.chars().skip(1).all(|c| c == '\u{20ac}'));
     }
 
     #[test]
