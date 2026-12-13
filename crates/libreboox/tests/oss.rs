@@ -28,6 +28,7 @@ const MIB: usize = 1 << 20;
 
 struct Harness {
     app: axum::Router,
+    st: AppState,
     store: Store,
     now: Arc<AtomicI64>,
     data: PathBuf,
@@ -54,7 +55,7 @@ async fn harness(dir: &Path) -> Harness {
     let clock = now.clone();
     st.store = st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     let store = st.store.clone();
-    let app = build(st).await.unwrap();
+    let app = build(st.clone()).await.unwrap();
     let code = store.issue_enrollment_code().await.unwrap();
     let body = json!({"code": code, "installationId": INSTALL, "nativeDeviceId": "s", "model": "Go 10.3"});
     let p = call_json(&app, Method::POST, "/api/v1/companion/enroll", None, Some(body.to_string()), None).await.1;
@@ -73,7 +74,7 @@ async fn harness(dir: &Path) -> Harness {
     .await;
     assert_eq!(s, StatusCode::OK, "{b}");
     let bearer = b["data"]["token"].as_str().unwrap().to_owned();
-    Harness { app, store, now, data, bearer }
+    Harness { app, st, store, now, data, bearer }
 }
 
 async fn call_json(
@@ -736,4 +737,47 @@ async fn stale_uploads_are_removed_at_start() {
     let _h = harness(dir.path()).await;
     assert!(!tmp.join("old").exists());
     assert!(tmp.join("fresh").exists());
+}
+
+#[tokio::test]
+async fn store_own_file_then_get() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let key = format!("{}/reader/x/book/x.pdf", h.uid());
+    let raw: Vec<u8> = (0..(3 * MIB + 17)).map(|i| (i % 251) as u8).collect();
+
+    let src = libreboox::boox::oss::tmp_path(&h.st);
+    std::fs::write(&src, &raw).unwrap();
+    libreboox::boox::oss::store_own_file(&h.st, &key, &src, "application/pdf").await.unwrap();
+    assert!(!src.exists());
+
+    let res = h.send(&c, &h.oss(Method::GET, &key), Body::empty()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let hd = res.headers().clone();
+    assert_eq!(hd[header::CONTENT_TYPE], "application/pdf");
+    assert_eq!(hd[header::CONTENT_LENGTH], raw.len().to_string());
+    assert_eq!(hd[header::ETAG], format!("\"{}\"", md5_hex_upper(&raw)));
+    assert_eq!(hd["content-md5"], md5_b64(&raw));
+    assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), raw);
+
+    let sha: (Option<String>,) =
+        sqlx::query_as("SELECT sha256 FROM blob WHERE key = ?").bind(&key).fetch_one(h.store.pool()).await.unwrap();
+    assert_eq!(sha.0.unwrap(), hex::encode(sha2::Sha256::digest(&raw)));
+
+    let url = format!("https://{HOST}/{key}");
+    let own = libreboox::boox::oss::read_own(&h.st, &url, 1 << 30).await.unwrap().unwrap();
+    assert_eq!(own.bytes, raw);
+    assert_eq!(libreboox::boox::oss::own_meta(&h.st, &url, 1 << 30).await.unwrap(), Some(raw.len() as u64));
+    assert!(h.files_under("tmp").is_empty());
+
+    // A file outside blobs/tmp, or a key outside the uid, is refused and stores nothing.
+    let outside = dir.path().join("elsewhere");
+    std::fs::write(&outside, b"x").unwrap();
+    assert!(libreboox::boox::oss::store_own_file(&h.st, &key, &outside, "application/pdf").await.is_err());
+    assert!(outside.exists());
+    let src = libreboox::boox::oss::tmp_path(&h.st);
+    std::fs::write(&src, b"x").unwrap();
+    assert!(libreboox::boox::oss::store_own_file(&h.st, "other/reader/x", &src, "application/pdf").await.is_err());
+    assert_eq!(h.blob_rows().await.len(), 1);
 }

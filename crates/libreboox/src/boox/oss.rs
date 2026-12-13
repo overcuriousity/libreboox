@@ -490,9 +490,7 @@ async fn put(st: &AppState, blobs: &Path, key: String, req: Request) -> Result<R
         _ => "application/octet-stream".to_owned(),
     };
 
-    let mut name = [0u8; 16];
-    rand::rng().fill(&mut name);
-    let tmp_path = tmp_dir(blobs).join(hex::encode(name));
+    let tmp_path = tmp_path(st);
     let mut tmp = TmpFile(Some(tmp_path.clone()));
     let file = tokio::fs::File::create(&tmp_path).await.map_err(|e| Fail::unavailable("upload", &e))?;
     let mut out = BufWriter::with_capacity(WRITE_BUFFER, file);
@@ -515,27 +513,83 @@ async fn put(st: &AppState, blobs: &Path, key: String, req: Request) -> Result<R
         return Err(Fail::new(StatusCode::BAD_REQUEST, "BadDigest"));
     }
 
-    let (dir, rel) = object_path(&key);
-    let dir = blobs.join(dir);
-    tokio::fs::create_dir_all(&dir).await.map_err(|e| Fail::unavailable("upload", &e))?;
     let meta = Meta {
-        key,
         size: i64::try_from(size).map_err(|e| Fail::unavailable("upload", &e))?,
         md5: hex::encode(md5),
         sha256: Some(hex::encode(sha.finalize())),
         content_type,
         modified: (st.store.clock)(),
-        file: rel,
+        file: object_path(&key).1,
+        key,
     };
-    {
-        let _commit = COMMIT.lock().await;
-        tokio::fs::rename(&tmp_path, blobs.join(&meta.file)).await.map_err(|e| Fail::unavailable("upload", &e))?;
+    let committed = commit(st, blobs, &tmp_path, &meta).await;
+    if committed.is_ok() {
         tmp.0 = None;
-        sync_dir(&dir).await;
-        st.store.upsert_blob(&meta).await.map_err(|e| Fail::unavailable("upload", &e))?;
     }
+    committed.map_err(|e| Fail::unavailable("upload", &e))?;
     let etag = format!("\"{}\"", meta.md5.to_ascii_uppercase());
     Ok((StatusCode::OK, [(header::ETAG, etag)]).into_response())
+}
+
+/// Makes a finished file in `blobs/tmp` the object `meta` describes: renames it into place and
+/// writes the row under the commit lock, so a reader never pairs this row with another file.
+async fn commit(st: &AppState, blobs: &Path, src: &Path, meta: &Meta) -> Result<(), Error> {
+    let dest = blobs.join(&meta.file);
+    let dir = dest.parent().ok_or_else(|| OcError::internal("an object path has no directory"))?;
+    tokio::fs::create_dir_all(dir).await.map_err(OcError::internal)?;
+    let _commit = COMMIT.lock().await;
+    tokio::fs::rename(src, &dest).await.map_err(OcError::internal)?;
+    sync_dir(dir).await;
+    st.store.upsert_blob(meta).await
+}
+
+/// A fresh random path in `blobs/tmp/`, for a file the server makes itself and then hands to
+/// [`store_own_file`].
+pub fn tmp_path(st: &AppState) -> PathBuf {
+    let mut name = [0u8; 16];
+    rand::rng().fill(&mut name);
+    tmp_dir(&root(&st.cfg.data_dir)).join(hex::encode(name))
+}
+
+/// Moves the finished file `src` (a path in `blobs/tmp/`, see [`tmp_path`]) into the blob store as
+/// `key` and writes its row, the way an upload of the same bytes would: the same MD5 (hex) and
+/// SHA-256, so a signed GET answers with the same headers. The file is read once, in chunks, to hash
+/// it. `key` must be a native key of this installation. A `src` outside `blobs/tmp/` is refused and left
+/// alone; on any other error it is removed.
+pub async fn store_own_file(st: &AppState, key: &str, src: &Path, content_type: &str) -> Result<(), Error> {
+    let blobs = root(&st.cfg.data_dir);
+    if src.parent() != Some(tmp_dir(&blobs).as_path()) {
+        return Err(OcError::internal("a file to store is not in the blob upload directory").into());
+    }
+    let _src = TmpFile(Some(src.to_owned()));
+    if !native_key(key, st.store.uid()) || content_type.is_empty() || content_type.len() > CONTENT_TYPE_MAX {
+        return Err(OcError::internal("an object to store has an invalid key or content type").into());
+    }
+    let mut file = tokio::fs::File::open(src).await.map_err(OcError::internal)?;
+    let (mut md5, mut sha) = (Md5::new(), Sha256::new());
+    let mut size: u64 = 0;
+    let mut buf = vec![0u8; WRITE_BUFFER];
+    loop {
+        let n = tokio::io::AsyncReadExt::read(&mut file, &mut buf).await.map_err(OcError::internal)?;
+        if n == 0 {
+            break;
+        }
+        md5.update(&buf[..n]);
+        sha.update(&buf[..n]);
+        size += n as u64;
+    }
+    file.sync_all().await.map_err(OcError::internal)?;
+    drop(file);
+    let meta = Meta {
+        key: key.to_owned(),
+        size: i64::try_from(size).map_err(OcError::internal)?,
+        md5: hex::encode(md5.finalize()),
+        sha256: Some(hex::encode(sha.finalize())),
+        content_type: content_type.to_owned(),
+        modified: (st.store.clock)(),
+        file: object_path(key).1,
+    };
+    commit(st, &blobs, src, &meta).await
 }
 
 /// Makes a rename durable. A failure is logged; the file itself is already synced.
