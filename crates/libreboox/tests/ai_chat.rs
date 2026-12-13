@@ -8,13 +8,16 @@ mod support;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use axum::http::{Method, StatusCode, header};
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use http_body_util::BodyExt;
 use libreboox::ai::client::Timings;
 use libreboox::ai::prompt::{self, Vars};
 use libreboox::settings::{Prompt, TabletModel};
 use serde_json::{Value, json};
 use support::fake_ai::{FakeAi, Script};
-use support::harness::AiHarness;
+use support::harness::{AiHarness, DEVICE, HOST};
+use tower::ServiceExt;
 
 const URI: &str = "/api/1/service/sendMessageWithStream";
 
@@ -452,4 +455,70 @@ fn captured(h: &AiHarness) -> Vec<Value> {
         }
     }
     out
+}
+
+#[tokio::test]
+async fn writing_sends_the_custom_prompt_as_the_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    fake.script(sse(&[], ms(10)));
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let mut b = reading("c-write", vec![]);
+    b["ClusterType"] = json!("writing");
+    b["TextList"] = json!([]);
+    b["CustomPrompt"] = json!("Write a poem about tea.");
+    b["Options"] = json!({});
+    let (_, _, lines) = chat(&h, &b).await;
+    let m = messages(&fake.calls()[0].body);
+    assert_eq!(
+        m,
+        vec![
+            ("system".to_owned(), prompt::builtin("writing").to_owned()),
+            ("user".to_owned(), "Write a poem about tea.".to_owned()),
+        ]
+    );
+    assert_eq!(records(&h, "c-write").await[0]["content"], "Write a poem about tea.");
+    // An empty answer: the final line has no text, as a keepalive.
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["final"], true);
+    assert_eq!(lines[0]["result_code"], 0);
+    assert_eq!(res_list(&lines[0]), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn tablet_hang_up_stops_the_upstream_and_marks_interrupted() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    fake.script(sse(&["Hel", "lo"], Duration::from_secs(30)));
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let r = Request::builder()
+        .method(Method::POST)
+        .uri(URI)
+        .header(header::HOST, HOST)
+        .header("DeviceUniqueId", DEVICE)
+        .header(header::AUTHORIZATION, format!("Bearer {}", h.bearer))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(reading("c-gone", vec![]).to_string()))
+        .unwrap();
+    let res = h.app.clone().oneshot(r).await.unwrap();
+    let mut body = res.into_body();
+    let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+    assert!(String::from_utf8_lossy(&first).contains("Hel"));
+    assert_eq!(h.st.ai.upstream.available_permits(), 3, "the upstream call holds a permit");
+    drop(body);
+    let start = Instant::now();
+    loop {
+        let r = records(&h, "c-gone").await;
+        if r[1]["status"] == 5 {
+            assert_eq!(r[1]["content"], "Hel");
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "not marked interrupted: {r:?}");
+        tokio::time::sleep(ms(20)).await;
+    }
+    while h.st.ai.upstream.available_permits() < 4 {
+        assert!(start.elapsed() < Duration::from_secs(3), "the permit is not back");
+        tokio::time::sleep(ms(20)).await;
+    }
+    assert!(!h.st.ai.interrupt("c-gone"), "unregistered");
 }

@@ -11,6 +11,10 @@
 //!
 //! Model: the owner's tablet model whose id is `Model` gives its upstream model, else the chat model.
 //!
+//! An empty `ConversationId` gets a new id; the tablet never learns it (the lines carry only the
+//! record ids), so it cannot interrupt that stream, and the conversation is stored under an id the
+//! tablet does not know.
+//!
 //! The conversation is created if needed (named after the first 40 characters of the text), a
 //! user record and an AI record are added, and their ids go out in every line. Lines carry the
 //! answer so far (cumulative, one `resList` item), at most one per [`THROTTLE`]; the last line is
@@ -269,6 +273,11 @@ impl Answer {
         self.tx.line(&self.last);
     }
 
+    /// The text so far as `resList`: none before any text (the keepalive's shape).
+    fn list(&self) -> Vec<String> {
+        if self.text.is_empty() { Vec::new() } else { vec![self.text.clone()] }
+    }
+
     /// Sends the text so far.
     fn emit(&mut self) {
         self.last = self.line(0, "", false, vec![self.text.clone()]);
@@ -343,8 +352,8 @@ impl Answer {
                 let (code, message) = upstream_failure(&e);
                 (self.line(code, message, true, Vec::new()), STATUS_DONE)
             }
-            End::Done | End::Failed(_) => (self.line(0, "", true, vec![self.text.clone()]), STATUS_DONE),
-            End::Interrupted => (self.line(0, "", true, vec![self.text.clone()]), STATUS_INTERRUPTED),
+            End::Done | End::Failed(_) => (self.line(0, "", true, self.list()), STATUS_DONE),
+            End::Interrupted => (self.line(0, "", true, self.list()), STATUS_INTERRUPTED),
         };
         self.tx.line(&line);
         status
