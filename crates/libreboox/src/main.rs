@@ -51,14 +51,35 @@ enum Command {
     /// Read an APK's package, version and signing certificate; prints key=value lines (the release
     /// workflow checks the bundled companion against companion.lock with it).
     InspectApk { apk: PathBuf },
+    /// Internal: writes a book's text to stdout (the server runs it as a limited child process).
+    #[command(hide = true)]
+    Extract {
+        #[arg(long)]
+        format: String,
+        path: PathBuf,
+    },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    // Before any logger or runtime: the child limits its own address space and logs nothing.
+    if let Command::Extract { format, path } = &cli.command {
+        return libreboox::ai::extract::child_main(path, format);
+    }
+    match tokio::runtime::Runtime::new() {
+        Ok(rt) => rt.block_on(serve_cli(cli)),
+        Err(e) => {
+            eprintln!("Cannot start the runtime: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve_cli(cli: Cli) -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
-    match run(Cli::parse()).await {
+    match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -69,6 +90,8 @@ async fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> Result<(), Error> {
     match cli.command {
+        // Answered in `main`, before the runtime starts.
+        Command::Extract { .. } => Ok(()),
         Command::CheckConfig { config } => {
             let cfg = config::load_for_check(&config)?;
             cfg.kit.deployment()?;

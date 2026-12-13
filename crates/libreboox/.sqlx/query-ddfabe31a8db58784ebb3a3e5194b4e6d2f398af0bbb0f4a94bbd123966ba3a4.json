@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO ai_file (id, name, size, md5, file, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "ddfabe31a8db58784ebb3a3e5194b4e6d2f398af0bbb0f4a94bbd123966ba3a4"
+}
