@@ -471,10 +471,13 @@ fn line(at: i64, secrets: &[String], e: Entry) -> Value {
 
 /// A name that holds a credential or an identifier: compared lower case with every character but
 /// ASCII letters and digits dropped, against [`REMOVED_NAMES`], or holding `token`, `secret`,
-/// `password` or `passwd`, starting with `refresh` or ending in `key`.
+/// `password` or `passwd`, starting with `refresh` or ending in `key`; never a name ending in
+/// `tokens` (usage counts). Cost is linear in the name.
 pub fn credential_name(name: &str) -> bool {
     let n: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    // Usage counts (`max_tokens`, `prompt_tokens`, …) stay visible.
     !n.is_empty()
+        && !n.ends_with("tokens")
         && (REMOVED_NAMES.contains(&n.as_str())
             || ["token", "secret", "password", "passwd"].iter().any(|s| n.contains(s))
             || n.starts_with("refresh")
@@ -683,24 +686,29 @@ fn eq_pairs(s: &str) -> String {
     let stop = |c: u8| matches!(c, b'&' | b';' | b',' | b'"' | b'\'' | b'<' | b'>') || c.is_ascii_whitespace();
     let mut out = String::with_capacity(s.len());
     let mut copied = 0;
+    // Where the current name began: the byte after the last character that is not a name
+    // character. Tracked going forward, so no byte is looked at twice.
+    let mut name_start = 0;
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'=' {
-            let mut start = i;
-            while start > copied && name_char(b[start - 1]) {
-                start -= 1;
-            }
+        let c = b[i];
+        if c == b'=' && name_start < i && credential_name(&s[name_start..i]) {
             let mut end = i + 1;
             while end < b.len() && !stop(b[end]) {
                 end += 1;
             }
-            if start < i && end > i + 1 && credential_name(&s[start..i]) {
+            if end > i + 1 {
                 out.push_str(&s[copied..=i]);
                 out.push_str(REMOVED);
                 copied = end;
-                i = end;
-                continue;
             }
+            // The value (or nothing) is skipped; the next name starts after it.
+            i = end;
+            name_start = end;
+            continue;
+        }
+        if !name_char(c) {
+            name_start = i + 1;
         }
         i += 1;
     }
@@ -814,6 +822,27 @@ mod tests {
             v,
             json!({"Access_Token": REMOVED, "list": [{"mac": REMOVED, "x": "a [removed] b"}], "[removed]": 1})
         );
+    }
+
+    #[test]
+    fn pair_rules_are_linear() {
+        let n = MAX_BODY;
+        for body in ["=".repeat(n), "a=".repeat(n / 2), "token=".repeat(n / 6), "\"".repeat(n), "\"a\":".repeat(n / 4)]
+        {
+            let t = std::time::Instant::now();
+            let scrub = Scrub::new(&[], &[]);
+            let _ = scrub.text(&body);
+            assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?} for {:?}", t.elapsed(), &body[..8]);
+        }
+        assert_eq!(eq_pairs("token=a=b&x=1"), "token=[removed]&x=1");
+    }
+
+    #[test]
+    fn usage_counts_are_not_credentials() {
+        for n in ["max_tokens", "prompt_tokens", "total_tokens", "completion_tokens", "maxTokens"] {
+            assert!(!credential_name(n), "{n}");
+        }
+        assert!(credential_name("access_token"));
     }
 
     #[test]

@@ -561,6 +561,8 @@ async fn credential_names_are_redacted_in_json() {
     }
     obj.insert("keyword".into(), "kept-1".into());
     obj.insert("model".into(), "kept-2".into());
+    obj.insert("usage".into(), serde_json::json!({"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}));
+    obj.insert("max_tokens".into(), 512.into());
     capture::record(&h.st, entry(&Value::Object(obj).to_string())).await;
     let l = &h.lines()[0];
     for n in names {
@@ -568,6 +570,21 @@ async fn credential_names_are_redacted_in_json() {
     }
     assert_eq!(l["body"]["keyword"], "kept-1");
     assert_eq!(l["body"]["model"], "kept-2");
+    assert_eq!(l["body"]["usage"]["total_tokens"], 7, "usage stays visible");
+    assert_eq!(l["body"]["max_tokens"], 512);
+}
+
+#[tokio::test]
+async fn pathological_text_bodies_are_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.turn(true).await;
+    let n = 256 * 1024;
+    for body in ["=".repeat(n), "a=".repeat(n / 2), "token=".repeat(n / 6)] {
+        let t = std::time::Instant::now();
+        record_text(&h, "text/plain", &body, &[]).await;
+        assert!(t.elapsed() < std::time::Duration::from_secs(1), "{:?}", t.elapsed());
+    }
 }
 
 #[tokio::test]
