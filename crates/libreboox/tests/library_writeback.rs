@@ -18,8 +18,8 @@ use fake::FakeGateway;
 use libreboox::app::AppState;
 use libreboox::library::annotate::{FAILED, page_key};
 use libreboox::library::pass;
-use libreboox::library::writeback::STAT_PENDING;
 use libreboox::library::writeback::{CHANGED, FORBIDDEN, NO_ETAG, QUIET_SECS, tick};
+use libreboox::library::writeback::{STAT_PENDING, UNFINISHED};
 use libreboox::settings::{LibraryDir, LibraryMode, NextcloudAccount};
 use libreboox::store::library::InkNote;
 use libreboox::store::library::{BookRow, WriteRow};
@@ -56,6 +56,9 @@ struct Dav {
     weak_etag: bool,
     /// While set, every PUT is answered with this status and changes nothing.
     put_status: Option<u16>,
+    /// A PROPFIND at Depth 0 lists a size one byte larger than the file's (a server still
+    /// settling); the Depth 1 listing is right.
+    stat_wrong_size: bool,
 }
 
 type Shared = Arc<Mutex<Dav>>;
@@ -91,6 +94,11 @@ fn propfind(d: &Dav, rel: &str, depth: &str) -> Response {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
     if let Some((bytes, etag)) = d.files.get(rel) {
+        if depth == "0" && d.stat_wrong_size {
+            let mut longer = bytes.clone();
+            longer.push(0);
+            return multistatus(&resp(&enc(rel), &file_props(d, &longer, etag)));
+        }
         return multistatus(&resp(&enc(rel), &file_props(d, bytes, etag)));
     }
     if depth == "0" {
@@ -1048,4 +1056,125 @@ async fn put_error_backs_off() {
     assert_eq!(t.puts().len(), 7, "the first upload, five retries, then the new ink");
     assert_eq!(annotations(&t.file("wb/b.pdf")), ["libreboox:s1", "libreboox:s2"]);
     assert_eq!(t.write_state("wb/b.pdf").await, Some(("written".into(), None)));
+}
+
+/// A PUT that failed (nothing landed) is settled by its unchanged ETag even while the tablet keeps
+/// drawing, so the quiet time never comes.
+#[tokio::test]
+async fn pending_resolved_while_ink_changes() {
+    let doc = pdf("busy");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/busy.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/busy.pdf").await;
+    t.dav.lock().unwrap().put_status = Some(507);
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    let w = t.st.store.library_write("nc1", "wb/busy.pdf").await.unwrap().unwrap();
+    assert!(w.pending_sha256.is_some());
+    // New ink every minute: never quiet.
+    t.stroke(&book, &key, 2).await;
+    t.advance(60);
+    tick(&t.st).await;
+    let w = t.st.store.library_write("nc1", "wb/busy.pdf").await.unwrap().unwrap();
+    assert_eq!((w.state.as_str(), w.error.as_deref()), ("error", Some(UNFINISHED)));
+    assert!(w.pending_sha256.is_none(), "the PUT never landed");
+    assert_eq!(t.puts().len(), 1, "nothing is written before the ink is quiet");
+}
+
+/// A PUT answered without an ETag: a PROPFIND whose size is not the upload's is not trusted; the
+/// mirror's download settles it.
+#[tokio::test]
+async fn put_without_etag_stat_size_must_match() {
+    let doc = pdf("size");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/size.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/size.pdf").await;
+    {
+        let mut d = t.dav.lock().unwrap();
+        d.put_no_etag = true;
+        d.stat_wrong_size = true;
+    }
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/size.pdf").await, Some(("error".into(), Some(STAT_PENDING.into()))));
+    assert_eq!(pass(&t.st).await.new_books, 0);
+    assert_eq!(t.write_state("wb/size.pdf").await, Some(("written".into(), None)));
+    let row = t.st.store.library_file("nc1", "wb/size.pdf").await.unwrap().unwrap();
+    assert_eq!(row.size, t.file("wb/size.pdf").len() as i64);
+
+    // With the right size the PROPFIND is taken at once.
+    t.dav.lock().unwrap().stat_wrong_size = false;
+    t.stroke(&book, &key, 2).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 2);
+    assert_eq!(t.write_state("wb/size.pdf").await, Some(("written".into(), None)));
+}
+
+/// The mirror recognises libreboox's last landed write after a later drawing failed: the copy
+/// keeps its failure (it was never written at the failed ink).
+#[tokio::test]
+async fn adopting_last_write_keeps_failure() {
+    let doc = pdf("keepfail");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/k.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/k.pdf").await;
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.write_state("wb/k.pdf").await, Some(("written".into(), None)));
+    let mut b = t.st.ai.books();
+    b.extract.exe = Some("/nonexistent/libreboox".into());
+    t.st.ai.set_books(b);
+    t.stroke(&book, &key, 2).await;
+    t.settle().await;
+    assert_eq!(t.write_state("wb/k.pdf").await, Some(("error".into(), Some(FAILED.into()))));
+    let failed = t.st.store.library_write("nc1", "wb/k.pdf").await.unwrap().unwrap();
+    // The server gives the same bytes a new ETag.
+    let bytes = t.file("wb/k.pdf");
+    t.set_file("wb/k.pdf", bytes, "k9");
+    assert_eq!(pass(&t.st).await.new_books, 0);
+    let w = t.st.store.library_write("nc1", "wb/k.pdf").await.unwrap().unwrap();
+    assert_eq!((w.state.as_str(), w.error.as_deref()), ("error", Some(FAILED)));
+    assert_eq!(w.written_sig, failed.written_sig);
+    let row = t.st.store.library_file("nc1", "wb/k.pdf").await.unwrap().unwrap();
+    assert_eq!(row.etag.as_deref(), Some("\"k9\""));
+}
+
+/// A PUT answered 2xx whose result could not be read, and whose ETag still has not changed after
+/// a whole library interval: it did not land, and the copy is written again.
+#[tokio::test]
+async fn stat_pending_unchanged_etag_falls_back() {
+    let doc = pdf("lost");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/lost.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/lost.pdf").await;
+    {
+        let mut d = t.dav.lock().unwrap();
+        d.put_status = Some(204);
+        d.stat_fails = true;
+    }
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/lost.pdf").await, Some(("error".into(), Some(STAT_PENDING.into()))));
+    {
+        let mut d = t.dav.lock().unwrap();
+        d.put_status = None;
+        d.stat_fails = false;
+    }
+    // Within the library interval (30 minutes) the copy waits for the mirror.
+    for _ in 0..28 {
+        t.advance(60);
+        tick(&t.st).await;
+    }
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(pass(&t.st).await.new_books, 0, "the listing shows no change");
+    for _ in 0..3 {
+        t.advance(60);
+        tick(&t.st).await;
+    }
+    assert_eq!(t.puts().len(), 2, "written again");
+    assert_eq!(t.write_state("wb/lost.pdf").await, Some(("written".into(), None)));
+    assert_eq!(annotations(&t.file("wb/lost.pdf")), ["libreboox:s1"]);
 }
