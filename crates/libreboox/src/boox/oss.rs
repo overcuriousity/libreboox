@@ -706,10 +706,53 @@ pub async fn read_own(st: &AppState, url: &str, max: u64) -> Result<Option<OwnBl
     let Some(key) = own_key(&st.cfg.public_url, &st.store.bucket(), st.store.uid(), url) else {
         return Ok(None);
     };
+    Ok(read_stored(st, &key, max).await?.map(|(meta, bytes)| OwnBlob {
+        key: meta.key,
+        content_type: meta.content_type,
+        bytes,
+    }))
+}
+
+/// The bytes of the stored object `key` (this installation's own store, read from its file).
+/// `Ok(None)` for an object that is not stored and for one over `max` bytes; `Err` only when the
+/// database or the stored file cannot be read.
+pub async fn read_key(st: &AppState, key: &str, max: u64) -> Result<Option<Vec<u8>>, Error> {
+    Ok(read_stored(st, key, max).await?.map(|(_, bytes)| bytes))
+}
+
+/// An object's key, size and MD5 (hex), as listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectInfo {
+    pub key: String,
+    pub size: i64,
+    pub md5: String,
+}
+
+/// The stored objects whose key starts with `prefix`, in key order, at most `max`.
+pub async fn list_prefix(st: &AppState, prefix: &str, max: usize) -> Result<Vec<ObjectInfo>, Error> {
+    let upper = prefix_upper(prefix);
+    let mut out: Vec<ObjectInfo> = Vec::new();
+    let mut after = String::new();
+    while out.len() < max {
+        let batch = LIST_BATCH.min(i64::try_from(max - out.len()).unwrap_or(LIST_BATCH));
+        let rows = st.store.list_blobs(prefix, upper.as_deref(), &after, batch).await?;
+        let done = rows.len() < usize::try_from(batch).unwrap_or(usize::MAX);
+        if let Some(last) = rows.last() {
+            after.clone_from(&last.key);
+        }
+        out.extend(rows.into_iter().map(|r| ObjectInfo { key: r.key, size: r.size, md5: r.md5 }));
+        if done {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+async fn read_stored(st: &AppState, key: &str, max: u64) -> Result<Option<(Meta, Vec<u8>)>, Error> {
     let blobs = root(&st.cfg.data_dir);
     let (meta, file) = {
         let _commit = COMMIT.lock().await;
-        let Some(meta) = st.store.blob_meta(&key).await? else {
+        let Some(meta) = st.store.blob_meta(key).await? else {
             return Ok(None);
         };
         if u64::try_from(meta.size).map_or(true, |size| size > max) {
@@ -725,7 +768,7 @@ pub async fn read_own(st: &AppState, url: &str, max: u64) -> Result<Option<OwnBl
     if i64::try_from(bytes.len()).ok() != Some(meta.size) {
         return Err(OcError::internal("a stored object's size differs from its record").into());
     }
-    Ok(Some(OwnBlob { key: meta.key, content_type: meta.content_type, bytes }))
+    Ok(Some((meta, bytes)))
 }
 
 /// The size of the object a tablet-supplied URL names, without reading it: the same URL rule as
