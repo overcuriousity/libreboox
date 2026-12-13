@@ -38,6 +38,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// The status page's limit per check, so it never hangs on a stuck Gateway.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_MAX: usize = 1 << 20;
+/// One page of the changes feed, documents included.
+const CHANGES_MAX: usize = 16 << 20;
 
 /// Every document names its owner (`user`, the installation uid) and a scope (`dbId`) inside the
 /// owner's namespace; only a user granted the owner's channel may write it. From `manage.go`.
@@ -324,6 +326,33 @@ impl Client {
         Ok(())
     }
 
+    /// The documents of `channel` changed after `since` (`""`: from the start), at most `limit`,
+    /// with their bodies, and the sequence to continue from. Deleted and removed documents come
+    /// back too (`_deleted`, `_removed`); entries without a body are left out.
+    pub async fn changes(&self, channel: &str, since: &str, limit: u32) -> Result<(Vec<Value>, String), Error> {
+        const WHAT: &str = "reading the changes feed";
+        let limit = limit.to_string();
+        let mut query = vec![("filter", "sync_gateway/bychannel"), ("channels", channel), ("include_docs", "true")];
+        if !since.is_empty() {
+            query.push(("since", since));
+        }
+        query.push(("limit", limit.as_str()));
+        let (status, body) = self.call_with(Method::GET, &["_changes"], &query, None, CHANGES_MAX, WHAT).await?;
+        if !status.is_success() {
+            return Err(unexpected(WHAT, status));
+        }
+        let invalid = || Error::Gateway("Sync Gateway answered an unreadable changes feed.".into());
+        let reply: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let results = reply["results"].as_array().ok_or_else(invalid)?;
+        let docs = results.iter().filter_map(|r| r.get("doc").filter(|d| d.is_object()).cloned()).collect();
+        let last = match &reply["last_seq"] {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => return Err(invalid()),
+        };
+        Ok((docs, last))
+    }
+
     /// One admin call below `/{db}/`. Errors name `what`, never the path (it may hold a session id).
     async fn call(
         &self,
@@ -332,12 +361,28 @@ impl Client {
         body: Option<&Value>,
         what: &str,
     ) -> Result<(StatusCode, Vec<u8>), Error> {
+        self.call_with(method, segments, &[], body, REPLY_MAX, what).await
+    }
+
+    /// [`Self::call`] with a query string and a reply limit.
+    async fn call_with(
+        &self,
+        method: Method,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        body: Option<&Value>,
+        reply_max: usize,
+        what: &str,
+    ) -> Result<(StatusCode, Vec<u8>), Error> {
         let mut url = self.admin.clone();
         url.path_segments_mut()
             .map_err(|()| Error::Gateway("The Sync Gateway admin URL cannot take a path.".into()))?
             .clear()
             .push(&self.db)
             .extend(segments);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
         let mut req = self.http.request(method, url);
         if let Some((user, pass)) = &self.auth {
             req = req.basic_auth(user, Some(pass));
@@ -351,7 +396,7 @@ impl Client {
         let status = res.status();
         let mut out = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(unreachable)? {
-            if out.len() + chunk.len() > REPLY_MAX {
+            if out.len() + chunk.len() > reply_max {
                 return Err(Error::Gateway(format!("Sync Gateway's reply to {what} is too large.")));
             }
             out.extend_from_slice(&chunk);
