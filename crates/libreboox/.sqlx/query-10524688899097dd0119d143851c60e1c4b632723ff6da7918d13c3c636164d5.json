@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT dir_id AS \"dir_id!\", checked_at, error FROM library_dir_status ORDER BY dir_id",
+  "describe": {
+    "columns": [
+      {
+        "name": "dir_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_dir_status",
+            "name": "dir_id"
+          }
+        }
+      },
+      {
+        "name": "checked_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_dir_status",
+            "name": "checked_at"
+          }
+        }
+      },
+      {
+        "name": "error",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_dir_status",
+            "name": "error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "10524688899097dd0119d143851c60e1c4b632723ff6da7918d13c3c636164d5"
+}

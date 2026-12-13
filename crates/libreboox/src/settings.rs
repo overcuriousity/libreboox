@@ -120,6 +120,61 @@ pub const AI_KEY: &str = "ai:api-key";
 /// The secret-table id of the key the tablet uploads books with (`/compatible-mode/v1/files`).
 pub const AI_FILES_KEY: &str = "ai:files-key";
 
+/// A WebDAV directory whose books are mirrored into the library.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryDir {
+    /// Stable id of this entry (the status rows key on it).
+    pub id: String,
+    /// A WebDAV account id (`Integrations::nextcloud`).
+    pub account: String,
+    /// Relative to the account root, trimmed of slashes; `""` is the root.
+    pub path: String,
+    /// Also read the folders below it.
+    #[serde(default)]
+    pub subfolders: bool,
+}
+
+/// The library mirror: which directories, and how often to look.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibrarySettings {
+    pub dirs: Vec<LibraryDir>,
+    /// Minutes between passes, 5..=1440.
+    pub poll_minutes: u32,
+}
+
+impl Default for LibrarySettings {
+    fn default() -> Self {
+        Self { dirs: Vec::new(), poll_minutes: 30 }
+    }
+}
+
+impl LibrarySettings {
+    fn validate(&self, accounts: &[NextcloudAccount]) -> Result<(), Error> {
+        if !(5..=1440).contains(&self.poll_minutes) {
+            return Err(invalid(Field::LibraryInterval, "The interval must be 5 to 1440 minutes.".into()));
+        }
+        for (i, d) in self.dirs.iter().enumerate() {
+            if !accounts.iter().any(|a| a.id == d.account) {
+                return Err(invalid(
+                    Field::LibraryDir,
+                    "A library folder names a WebDAV account that does not exist.".into(),
+                ));
+            }
+            if d.path.len() > 1024 || d.path.chars().any(char::is_control) || d.path.split('/').any(|seg| seg == "..") {
+                return Err(invalid(
+                    Field::LibraryDir,
+                    format!("The folder {:?} is too long or has a \"..\" part or control characters.", d.path),
+                ));
+            }
+            if self.dirs[..i].iter().any(|o| o.account == d.account && o.path == d.path) {
+                return Err(invalid(Field::LibraryDir, format!("The folder {:?} is listed twice.", d.path)));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Integrations {
     pub templates: TemplateSource,
@@ -129,6 +184,7 @@ pub struct Integrations {
     pub captive_portal_url: Option<Url>,
     pub nextcloud: Vec<NextcloudAccount>,
     pub ai: AiSettings,
+    pub library: LibrarySettings,
 }
 
 const K_TEMPLATES: &str = "templates";
@@ -136,6 +192,7 @@ const K_NTP: &str = "ntp_override";
 const K_CAPTIVE: &str = "captive_portal_url";
 pub const K_NEXTCLOUD: &str = "nextcloud";
 const K_AI: &str = "ai";
+const K_LIBRARY: &str = "library";
 
 struct Inner {
     current: RwLock<Arc<Integrations>>,
@@ -171,6 +228,10 @@ pub enum Field {
     AiModel,
     /// A prompt is refused.
     AiPrompt,
+    /// A library folder is refused.
+    LibraryDir,
+    /// The library check interval is out of range.
+    LibraryInterval,
 }
 
 fn invalid(field: Field, msg: String) -> Error {
@@ -290,6 +351,7 @@ impl Integrations {
             ));
         }
         self.ai.validate()?;
+        self.library.validate(&self.nextcloud)?;
         match &self.templates {
             TemplateSource::None => {}
             TemplateSource::Local(p) if !p.is_absolute() => {
@@ -398,6 +460,7 @@ impl Settings {
             captive_portal_url: decode(&rows, K_CAPTIVE, &mut bad).flatten(),
             nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
             ai: decode(&rows, K_AI, &mut bad).unwrap_or_default(),
+            library: decode(&rows, K_LIBRARY, &mut bad).unwrap_or_default(),
         };
         Ok(Self(Arc::new(Inner {
             current: RwLock::new(Arc::new(integ)),
@@ -446,6 +509,7 @@ impl Settings {
         )?;
         put(K_NEXTCLOUD, old.nextcloud != next.nextcloud, serde_json::to_string(&next.nextcloud))?;
         put(K_AI, old.ai != next.ai, serde_json::to_string(&next.ai))?;
+        put(K_LIBRARY, old.library != next.library, serde_json::to_string(&next.library))?;
         let (this, store, now) = (self.clone(), store.clone(), (store.clock)());
         tokio::spawn(async move {
             let _guard = guard;
