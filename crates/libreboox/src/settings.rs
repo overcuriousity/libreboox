@@ -45,17 +45,44 @@ pub enum Feature {
     Transcription,
 }
 
-/// The upstream model per feature; empty means "not set" (some fall back to another, see
+/// A model on one of the owner's endpoints: `endpoint` is an [`AiEndpoint::id`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelRef {
+    pub endpoint: String,
+    pub model: String,
+}
+
+impl ModelRef {
+    pub fn new(endpoint: impl Into<String>, model: impl Into<String>) -> Self {
+        Self { endpoint: endpoint.into(), model: model.into() }
+    }
+}
+
+/// The upstream model per feature; `None` means "not set" (some fall back to another, see
 /// [`AiSettings::model_for`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FeatureModels {
-    pub chat: String,
-    pub vision: String,
-    pub translation: String,
-    pub summary: String,
-    pub minutes: String,
-    pub transcription: String,
+    pub chat: Option<ModelRef>,
+    pub vision: Option<ModelRef>,
+    pub translation: Option<ModelRef>,
+    pub summary: Option<ModelRef>,
+    pub minutes: Option<ModelRef>,
+    pub transcription: Option<ModelRef>,
+}
+
+impl FeatureModels {
+    /// Each feature's own choice with its label on the AI page.
+    pub fn labelled(&self) -> [(&'static str, Option<&ModelRef>); 6] {
+        [
+            ("Chat", self.chat.as_ref()),
+            ("Images", self.vision.as_ref()),
+            ("Translation", self.translation.as_ref()),
+            ("Book summary", self.summary.as_ref()),
+            ("Meeting minutes", self.minutes.as_ref()),
+            ("Transcription", self.transcription.as_ref()),
+        ]
+    }
 }
 
 /// A model the tablet's model picker shows, served by `upstream`.
@@ -64,7 +91,7 @@ pub struct TabletModel {
     /// 8 lowercase hex digits.
     pub id: String,
     pub name: String,
-    pub upstream: String,
+    pub upstream: ModelRef,
     /// The picker's preselection; at most one model has it.
     pub default: bool,
 }
@@ -80,13 +107,28 @@ pub struct Prompt {
     pub template: String,
 }
 
-/// The owner's OpenAI-compatible endpoint and what it serves. The API key is in the secret table
-/// ([`AI_KEY`]), never here.
+/// One of the owner's OpenAI-compatible endpoints. Its API key is in the secret table
+/// ([`ai_key_id`]), never here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiEndpoint {
+    /// Random; letters, digits, `-`, `_` and `.` only. Endpoints migrated from 2026.12.6 have
+    /// [`DEFAULT_ENDPOINT`].
+    pub id: String,
+    /// Shown as the address's host when empty.
+    #[serde(default)]
+    pub name: String,
+    /// The base including `/v1`.
+    pub url: Url,
+}
+
+/// The id of the endpoint migrated from the single endpoint of 2026.12.6.
+pub const DEFAULT_ENDPOINT: &str = "default";
+
+/// The owner's endpoints and what they serve.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiSettings {
-    /// The base including `/v1`.
-    pub endpoint: Option<Url>,
+    pub endpoints: Vec<AiEndpoint>,
     pub models: FeatureModels,
     pub tablet_models: Vec<TabletModel>,
     pub prompts: Vec<Prompt>,
@@ -95,30 +137,70 @@ pub struct AiSettings {
 }
 
 impl AiSettings {
-    /// The upstream model for a feature: `None` without an endpoint or when the feature's model
-    /// (after its fallback) is empty. Translation and Summary fall back to Chat, Minutes to Vision.
-    pub fn model_for(&self, f: Feature) -> Option<&str> {
-        self.endpoint.as_ref()?;
+    /// The model for a feature: `None` when the feature's choice (after its fallback) is not set or
+    /// names no endpoint. Translation and Summary fall back to Chat, Minutes to Vision.
+    pub fn model_for(&self, f: Feature) -> Option<&ModelRef> {
         let m = &self.models;
-        let s: &str = match f {
-            Feature::Chat => &m.chat,
-            Feature::Vision => &m.vision,
-            Feature::Translation if m.translation.is_empty() => &m.chat,
-            Feature::Translation => &m.translation,
-            Feature::Summary if m.summary.is_empty() => &m.chat,
-            Feature::Summary => &m.summary,
-            Feature::Minutes if m.minutes.is_empty() => &m.vision,
-            Feature::Minutes => &m.minutes,
-            Feature::Transcription => &m.transcription,
-        };
-        (!s.is_empty()).then_some(s)
+        let r = match f {
+            Feature::Chat => m.chat.as_ref(),
+            Feature::Vision => m.vision.as_ref(),
+            Feature::Translation => m.translation.as_ref().or(m.chat.as_ref()),
+            Feature::Summary => m.summary.as_ref().or(m.chat.as_ref()),
+            Feature::Minutes => m.minutes.as_ref().or(m.vision.as_ref()),
+            Feature::Transcription => m.transcription.as_ref(),
+        }?;
+        self.endpoint(&r.endpoint).map(|_| r)
+    }
+
+    pub fn endpoint(&self, id: &str) -> Option<&AiEndpoint> {
+        self.endpoints.iter().find(|e| e.id == id)
+    }
+
+    /// What uses endpoint `id`: feature labels, then `tablet model '<name>'` per tablet model.
+    pub fn uses(&self, id: &str) -> Vec<String> {
+        let mut uses: Vec<String> = self
+            .models
+            .labelled()
+            .into_iter()
+            .filter(|(_, r)| r.is_some_and(|r| r.endpoint == id))
+            .map(|(l, _)| l.to_owned())
+            .collect();
+        uses.extend(
+            self.tablet_models
+                .iter()
+                .filter(|t| t.upstream.endpoint == id)
+                .map(|t| format!("tablet model '{}'", t.name)),
+        );
+        uses
+    }
+
+    /// Every model choice: the features' and the tablet models'.
+    fn refs(&self) -> impl Iterator<Item = &ModelRef> {
+        self.models.labelled().into_iter().filter_map(|(_, r)| r).chain(self.tablet_models.iter().map(|t| &t.upstream))
     }
 }
 
-/// The secret-table id of the AI endpoint's API key.
+/// The secret-table id of endpoint `endpoint`'s API key.
+pub fn ai_key_id(endpoint: &str) -> String {
+    format!("ai:key:{endpoint}")
+}
+
+/// The secret-table id of the single endpoint's key in 2026.12.6 and earlier. Read once, by the
+/// migration in [`Settings::load`], which copies it to `ai_key_id(DEFAULT_ENDPOINT)`; the row stays.
 pub const AI_KEY: &str = "ai:api-key";
 /// The secret-table id of the key the tablet uploads books with (`/compatible-mode/v1/files`).
 pub const AI_FILES_KEY: &str = "ai:files-key";
+
+/// What libreboox may do with a library folder's files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryMode {
+    /// Listed and read only (PROPFIND and GET).
+    #[default]
+    ReadOnly,
+    /// Handwriting is written back into its PDFs.
+    WriteBack,
+}
 
 /// A WebDAV directory whose books are mirrored into the library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +214,9 @@ pub struct LibraryDir {
     /// Also read the folders below it.
     #[serde(default)]
     pub subfolders: bool,
+    /// Folders stored before 2026.12.7 have none: read only.
+    #[serde(default)]
+    pub mode: LibraryMode,
 }
 
 /// The library mirror: which directories, and how often to look.
@@ -152,6 +237,23 @@ impl Default for LibrarySettings {
 /// A folder path as stored: no leading or trailing `/`, repeated `/` collapsed.
 pub fn normalize_dir_path(path: &str) -> String {
     path.trim().split('/').filter(|seg| !seg.is_empty()).collect::<Vec<_>>().join("/")
+}
+
+/// The listed folder of `account` that holds the file at `path` (relative to the account root): a
+/// direct child, or at any depth when the folder includes subfolders. When several match, the
+/// deepest wins.
+pub fn dir_of<'a>(lib: &'a LibrarySettings, account: &str, path: &str) -> Option<&'a LibraryDir> {
+    let path = normalize_dir_path(path);
+    let parent = path.rsplit_once('/').map_or("", |(p, _)| p);
+    lib.dirs
+        .iter()
+        .filter(|d| d.account == account && !path.is_empty())
+        .filter(|d| {
+            parent == d.path
+                || (d.subfolders
+                    && (d.path.is_empty() || parent.strip_prefix(d.path.as_str()).is_some_and(|r| r.starts_with('/'))))
+        })
+        .max_by_key(|d| if d.path.is_empty() { 0 } else { d.path.split('/').count() })
 }
 
 impl LibrarySettings {
@@ -235,6 +337,9 @@ pub enum Field {
     AiEndpoint,
     /// The AI endpoint is plain http outside the local network.
     AiEndpointHttp,
+    /// A removed AI endpoint is still chosen for a feature or tablet model; the message lists the
+    /// uses.
+    AiEndpointInUse,
     /// A per-feature or tablet model is refused.
     AiModel,
     /// A prompt is refused.
@@ -332,6 +437,11 @@ fn is_hostname(h: &str) -> bool {
 impl Integrations {
     /// What the owner may save. Called by [`Settings::update`] before anything is stored.
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_from(&AiSettings::default())
+    }
+
+    /// [`Integrations::validate`], told what the AI settings were before this change.
+    fn validate_from(&self, old_ai: &AiSettings) -> Result<(), Error> {
         if let Some(h) = &self.ntp_override
             && !is_host_port(h)
         {
@@ -361,7 +471,7 @@ impl Integrations {
                 format!("The WebDAV address of {:?} must use https outside the local network.", a.label),
             ));
         }
-        self.ai.validate()?;
+        self.ai.validate(old_ai)?;
         self.library.validate(&self.nextcloud)?;
         match &self.templates {
             TemplateSource::None => {}
@@ -400,8 +510,17 @@ fn is_token(s: &str) -> bool {
 }
 
 impl AiSettings {
-    fn validate(&self) -> Result<(), Error> {
-        if let Some(u) = &self.endpoint {
+    /// What may be saved; `old` is the stored value, so a removed endpoint that is still chosen is
+    /// told apart from one that never existed.
+    fn validate(&self, old: &AiSettings) -> Result<(), Error> {
+        for (i, e) in self.endpoints.iter().enumerate() {
+            if !is_token(&e.id) || self.endpoints[..i].iter().any(|o| o.id == e.id) {
+                return Err(invalid(Field::AiEndpoint, "An AI endpoint has an empty, bad or repeated id.".into()));
+            }
+            if !plain(&e.name, MAX_NAME) {
+                return Err(invalid(Field::AiEndpoint, "An AI endpoint's name is too long.".into()));
+            }
+            let u = &e.url;
             if !is_http(u) {
                 return Err(invalid(Field::AiEndpoint, format!("The AI endpoint must be http or https; got {u}.")));
             }
@@ -413,10 +532,27 @@ impl AiSettings {
                 ));
             }
         }
-        let m = &self.models;
-        for name in [&m.chat, &m.vision, &m.translation, &m.summary, &m.minutes, &m.transcription] {
-            if !plain(name, MAX_NAME) || name.trim() != name {
-                return Err(invalid(Field::AiModel, "A model name is too long or holds control characters.".into()));
+        for r in self.refs() {
+            if self.endpoint(&r.endpoint).is_some() {
+                continue;
+            }
+            if old.endpoint(&r.endpoint).is_some() {
+                return Err(invalid(
+                    Field::AiEndpointInUse,
+                    format!(
+                        "This endpoint is used by: {}. Choose other models first.",
+                        self.uses(&r.endpoint).join(", ")
+                    ),
+                ));
+            }
+            return Err(invalid(Field::AiModel, "A model names an AI endpoint that does not exist.".into()));
+        }
+        for r in self.refs() {
+            if r.model.is_empty() || !plain(&r.model, MAX_NAME) || r.model.trim() != r.model {
+                return Err(invalid(
+                    Field::AiModel,
+                    "A model name is empty, too long or holds control characters.".into(),
+                ));
             }
         }
         for (i, t) in self.tablet_models.iter().enumerate() {
@@ -424,10 +560,10 @@ impl AiSettings {
             if !id_ok || self.tablet_models[..i].iter().any(|o| o.id == t.id) {
                 return Err(invalid(Field::AiModel, "A tablet model has a bad or repeated id.".into()));
             }
-            if t.name.trim().is_empty() || t.upstream.trim().is_empty() {
+            if t.name.trim().is_empty() {
                 return Err(invalid(Field::AiModel, "Enter a name and the endpoint's model.".into()));
             }
-            if !plain(&t.name, MAX_NAME) || !plain(&t.upstream, MAX_NAME) {
+            if !plain(&t.name, MAX_NAME) {
                 return Err(invalid(Field::AiModel, "A model name is too long or holds control characters.".into()));
             }
         }
@@ -455,6 +591,117 @@ impl AiSettings {
     }
 }
 
+/// The AI settings as 2026.12.6 and earlier stored them: one endpoint, model names as strings.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct AiSettingsV1 {
+    endpoint: Option<Url>,
+    models: FeatureModelsV1,
+    tablet_models: Vec<TabletModelV1>,
+    prompts: Vec<Prompt>,
+    capture_until: Option<i64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct FeatureModelsV1 {
+    chat: String,
+    vision: String,
+    translation: String,
+    summary: String,
+    minutes: String,
+    transcription: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TabletModelV1 {
+    id: String,
+    name: String,
+    upstream: String,
+    default: bool,
+}
+
+/// A stored `ai` row: V2 has `endpoints`.
+enum StoredAi {
+    V1(AiSettingsV1),
+    V2(AiSettings),
+}
+
+impl<'de> Deserialize<'de> for StoredAi {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = serde_json::Value::deserialize(d)?;
+        let r = if v.get("endpoints").is_some() {
+            serde_json::from_value(v).map(StoredAi::V2)
+        } else {
+            serde_json::from_value(v).map(StoredAi::V1)
+        };
+        r.map_err(serde::de::Error::custom)
+    }
+}
+
+impl AiSettingsV1 {
+    /// The endpoint becomes [`DEFAULT_ENDPOINT`] and every model name a [`ModelRef`] on it. Without
+    /// an endpoint the model names served nothing and cannot name an endpoint, so they are dropped.
+    fn migrate(self) -> AiSettings {
+        let Some(url) = self.endpoint else {
+            return AiSettings { prompts: self.prompts, capture_until: self.capture_until, ..AiSettings::default() };
+        };
+        let r = |m: String| (!m.is_empty()).then(|| ModelRef::new(DEFAULT_ENDPOINT, m));
+        let m = self.models;
+        AiSettings {
+            endpoints: vec![AiEndpoint { id: DEFAULT_ENDPOINT.into(), name: String::new(), url }],
+            models: FeatureModels {
+                chat: r(m.chat),
+                vision: r(m.vision),
+                translation: r(m.translation),
+                summary: r(m.summary),
+                minutes: r(m.minutes),
+                transcription: r(m.transcription),
+            },
+            tablet_models: self
+                .tablet_models
+                .into_iter()
+                .map(|t| TabletModel {
+                    id: t.id,
+                    name: t.name,
+                    upstream: ModelRef::new(DEFAULT_ENDPOINT, t.upstream),
+                    default: t.default,
+                })
+                .collect(),
+            prompts: self.prompts,
+            capture_until: self.capture_until,
+        }
+    }
+}
+
+/// Moves a 2026.12.6 `ai` row to V2: copies the key [`AI_KEY`] to `ai_key_id(DEFAULT_ENDPOINT)`
+/// unless that exists already (the old row stays), then stores the V2 settings, once.
+async fn migrate_ai(store: &Store, v1: AiSettingsV1) -> Result<AiSettings, Error> {
+    let had_endpoint = v1.endpoint.is_some();
+    let ai = v1.migrate();
+    let new_key = ai_key_id(DEFAULT_ENDPOINT);
+    if had_endpoint
+        && store.secret(&new_key).await?.is_none()
+        && let Some(k) = store.secret(AI_KEY).await?
+    {
+        store.set_secret(&new_key, &k).await?;
+    }
+    let value = serde_json::to_string(&ai).map_err(|e| bad(format!("Setting {K_AI:?} cannot be stored: {e}.")))?;
+    let (key, now) = (K_AI, (store.clock)());
+    sqlx::query!(
+        "INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?) \
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        key,
+        value,
+        now
+    )
+    .execute(store.pool())
+    .await
+    .map_err(OcError::from)?;
+    tracing::info!("Moved the stored AI settings to the endpoint list");
+    Ok(ai)
+}
+
 impl Settings {
     pub async fn load(store: &Store) -> Result<Self, Error> {
         let rows: Vec<(String, String)> = sqlx::query!(r#"SELECT key AS "key!", value FROM setting"#)
@@ -465,12 +712,17 @@ impl Settings {
             .map(|r| (r.key, r.value))
             .collect();
         let mut bad = Vec::new();
+        let ai = match decode::<StoredAi>(&rows, K_AI, &mut bad) {
+            None => AiSettings::default(),
+            Some(StoredAi::V2(ai)) => ai,
+            Some(StoredAi::V1(v1)) => migrate_ai(store, v1).await?,
+        };
         let integ = Integrations {
             templates: decode(&rows, K_TEMPLATES, &mut bad).unwrap_or_default(),
             ntp_override: decode(&rows, K_NTP, &mut bad).flatten(),
             captive_portal_url: decode(&rows, K_CAPTIVE, &mut bad).flatten(),
             nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
-            ai: decode(&rows, K_AI, &mut bad).unwrap_or_default(),
+            ai,
             library: decode(&rows, K_LIBRARY, &mut bad).unwrap_or_default(),
         };
         Ok(Self(Arc::new(Inner {
@@ -503,7 +755,7 @@ impl Settings {
         let old = self.current();
         let mut next = (*old).clone();
         f(&mut next);
-        next.validate()?;
+        next.validate_from(&old.ai)?;
         let mut changed: Vec<(&'static str, String)> = Vec::new();
         let mut put = |key: &'static str, differs: bool, v: serde_json::Result<String>| -> Result<(), Error> {
             if differs {

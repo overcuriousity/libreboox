@@ -233,7 +233,7 @@ async fn no_vision_model_with_image_is_not_set_up() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeAi::start();
     let h = AiHarness::new(dir.path(), Some(&fake)).await;
-    h.st.settings.update(&h.st.store, |i| i.ai.models.vision = String::new()).await.unwrap();
+    h.st.settings.update(&h.st.store, |i| i.ai.models.vision = None).await.unwrap();
     let url = h.put_blob("ai/page.png", "image/png", b"\x89PNG\r\n\x1a\nx").await;
     let msg = json!([{"type": "text", "text": "What?"}, {"type": "image_url", "image_url": {"url": url}}]);
     let lines = stream(&h, &chat_body(json!({}), msg)).await;

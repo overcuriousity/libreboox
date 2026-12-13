@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_book SET ink_seen_sig = ?, ink_seen_at = ? WHERE book_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "72fb62b50ab7a1302be064ac25ce85a6eec855af8a1932a1bd83313b86e48403"
+}

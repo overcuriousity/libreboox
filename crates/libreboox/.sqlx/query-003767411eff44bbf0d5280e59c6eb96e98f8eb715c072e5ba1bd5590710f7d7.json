@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO gateway_checkpoint (feed, since) VALUES (?, ?)\n             ON CONFLICT(feed) DO UPDATE SET since = excluded.since",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "003767411eff44bbf0d5280e59c6eb96e98f8eb715c072e5ba1bd5590710f7d7"
+}

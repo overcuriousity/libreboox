@@ -45,7 +45,7 @@ use crate::ai::client::{AiError, ChatRequest, Content, Message, Role, Upstream};
 use crate::ai::jobs::new_id;
 use crate::ai::prompt::{self, Vars};
 use crate::app::AppState;
-use crate::settings::{AiSettings, Feature};
+use crate::settings::{AiSettings, Feature, ModelRef};
 
 const ROUTE: &str = "/service/sendMessageWithStream";
 /// At most one text line per this long.
@@ -95,6 +95,8 @@ struct Plan {
     request: ChatRequest,
     /// The user's text (also the user record's content).
     question: String,
+    /// The tablet model chosen, if any.
+    tablet: Option<ModelRef>,
 }
 
 /// Item `n` of `TextList`, as text.
@@ -102,6 +104,8 @@ fn item(list: &Value, n: usize) -> String {
     list.get(n).map(as_text).unwrap_or_default()
 }
 
+/// The request with `chat_model`, or with the tablet model the tablet chose (then `Plan::tablet`
+/// names it, and its endpoint serves the request).
 fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String) -> Plan {
     let list = &r.text_list;
     let author = item(list, 0);
@@ -168,12 +172,9 @@ fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String) -> Plan {
     if !question.trim().is_empty() {
         messages.push(Message { role: Role::User, content: Content::Text(question.clone()) });
     }
-    let model = ai
-        .tablet_models
-        .iter()
-        .find(|m| !r.model.is_empty() && m.id == r.model)
-        .map_or(chat_model, |m| m.upstream.clone());
-    Plan { request: ChatRequest { model, messages, max_tokens: None }, question }
+    let tablet = ai.tablet_models.iter().find(|m| !r.model.is_empty() && m.id == r.model).map(|m| m.upstream.clone());
+    let model = tablet.as_ref().map_or(chat_model, |m| m.model.clone());
+    Plan { request: ChatRequest { model, messages, max_tokens: None }, question, tablet }
 }
 
 /// Answers `POST service/sendMessageWithStream`.
@@ -192,6 +193,18 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
         }
     };
     let plan = plan(&st.settings.current().ai, &body, chat_model);
+    // A tablet model is served by its own endpoint (the Chat endpoint when it names that one).
+    let up = match &plan.tablet {
+        None => up,
+        Some(r) => match crate::ai::resolve(st, r).await {
+            Ok(Some((u, _))) => u,
+            Ok(None) => up,
+            Err(e) => {
+                super::log_internal(ROUTE, super::error_kind(&e));
+                return last_line(st, OTHER, MSG_INTERNAL);
+            }
+        },
+    };
     let conversation = if body.conversation_id.is_empty() { new_id() } else { body.conversation_id.clone() };
     let ids = match records(st, &conversation, &body, &plan.question).await {
         Ok(ids) => ids,
