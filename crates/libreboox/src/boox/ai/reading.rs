@@ -9,15 +9,19 @@
 //!     `highlight`), else the built-in `reading` template; then the `Options` language and length
 //!     hint; then `BookContent`, cut to `ContextWindow` characters (32 000 when missing or not a
 //!     number);
-//!   - user = the `UserMessage` text parts, `HighlightText` for `highlight`, then the images, read
-//!     from libreboox's own store only (`super::images`; any other URL is dropped, never fetched);
+//!   - then `HistoryMessages` (roles `user` and `assistant` only, the last 40);
+//!   - user = the `UserMessage` text and image parts in the order sent, then `HighlightText` for
+//!     `highlight`; images are read from libreboox's own store only (`super::images`; any other
+//!     URL is dropped, never fetched). An owner template that uses `{text}` gets `HighlightText`
+//!     too, so the highlighted passage can appear twice (system and user); that is harmless;
 //!   - model: the images model when an image remains, else the chat model.
 //! - Lines (R§2, emission order inferred): one delta line per upstream chunk (`resList:[delta]`),
 //!   a `final:true` line with the whole text, then, with `Params.EnableFollowUp`, a
 //!   `follow_up_start:true` line and up to 3 question lines from a second, non-streamed chat call
 //!   (its failure only skips the questions), then `final:true` with an empty `resList`. A keepalive
 //!   is an empty delta line. An upstream failure before any text is one `100008` line; after some
-//!   text the stream ends as if the answer were complete.
+//!   text the stream ends with that text, without follow-up questions. An empty answer's final
+//!   line has an empty `resList`.
 //! - Records: the conversation `ConversationId` (created if needed) gets a user record and an AI
 //!   record; the AI record holds the text (status 5 when the stream was interrupted or the tablet
 //!   left) and the follow-up questions.
@@ -49,6 +53,8 @@ const FOLLOW_UP_ASK: &str = "Give 3 follow-up questions, one per line.";
 const FOLLOW_UPS: usize = 3;
 /// A conversation the stream creates is named after the question's first characters.
 const NAME_CHARS: usize = 40;
+/// At most this many `HistoryMessages` are forwarded (the newest).
+const HISTORY_MAX: usize = 40;
 
 /// Every route of this feature (see `super::ROUTES`); `key` is the API-relative path.
 pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
@@ -166,15 +172,21 @@ fn system_text(st: &AppState, body: &Value, params: &Value, q: &Question) -> Str
     s
 }
 
-/// The `UserMessage` parts: their texts and their image URLs, in order.
-fn user_parts(body: &Value) -> (Vec<String>, Vec<String>) {
-    let (mut texts, mut urls) = (Vec::new(), Vec::new());
+/// One `UserMessage` part, in the order sent.
+enum Item {
+    Text(String),
+    Image(String),
+}
+
+/// The `UserMessage` parts: texts and image URLs, in order.
+fn user_parts(body: &Value) -> Vec<Item> {
+    let mut items = Vec::new();
     for p in body.get("UserMessage").and_then(Value::as_array).into_iter().flatten() {
         match p.get("type").and_then(Value::as_str) {
             Some("text") => {
                 let t = text(p, "text");
                 if !t.is_empty() {
-                    texts.push(t);
+                    items.push(Item::Text(t));
                 }
             }
             Some("image_url") => {
@@ -183,23 +195,66 @@ fn user_parts(body: &Value) -> (Vec<String>, Vec<String>) {
                     Some(o) => o.get("url").and_then(Value::as_str).map(str::to_owned),
                     None => None,
                 };
-                urls.extend(url);
+                items.extend(url.map(Item::Image));
             }
             _ => {}
         }
     }
-    (texts, urls)
+    items
+}
+
+/// The parts with each image URL read from the own store (dropped when it is not there), in
+/// order; at most `IMAGES_MAX` images.
+async fn resolve(st: &AppState, items: Vec<Item>) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut images = 0usize;
+    for item in items {
+        match item {
+            Item::Text(t) => parts.push(Part::Text(t)),
+            Item::Image(_) if images == super::IMAGES_MAX => {
+                tracing::warn!("AI: an image was dropped (over 10)");
+            }
+            Item::Image(url) => {
+                let found = super::images(st, std::slice::from_ref(&url)).await;
+                images += found.len();
+                parts.extend(found);
+            }
+        }
+    }
+    parts
+}
+
+/// `HistoryMessages`: user and assistant turns with text content, the newest [`HISTORY_MAX`].
+fn history(body: &Value) -> Vec<Message> {
+    let all: Vec<Message> = body
+        .get("HistoryMessages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let role = match m.get("role").and_then(Value::as_str) {
+                Some("user") => Role::User,
+                Some("assistant") => Role::Assistant,
+                _ => return None,
+            };
+            Some(Message { role, content: Content::Text(text(m, "content")) })
+        })
+        .collect();
+    let skip = all.len().saturating_sub(HISTORY_MAX);
+    all.into_iter().skip(skip).collect()
 }
 
 async fn ask(st: &AppState, body: &Value, params: &Value) -> Response {
-    let (mut texts, urls) = user_parts(body);
     let action = text(body, "Action");
     let highlight_text = text(params, "HighlightText");
+    let mut parts = resolve(st, user_parts(body)).await;
     if action == "highlight" && !highlight_text.is_empty() {
-        texts.push(highlight_text.clone());
+        parts.push(Part::Text(highlight_text.clone()));
     }
-    let images = if urls.is_empty() { Vec::new() } else { super::images(st, &urls).await };
-    let feature = if images.is_empty() { Feature::Chat } else { Feature::Vision };
+    let texts: Vec<String> =
+        parts.iter().filter_map(|p| if let Part::Text(t) = p { Some(t.clone()) } else { None }).collect();
+    let has_image = parts.iter().any(|p| matches!(p, Part::Image { .. }));
+    let feature = if has_image { Feature::Vision } else { Feature::Chat };
     let (tx, res) = Ndjson::response(st, ROUTE);
     let up = match upstream(st, feature).await {
         Ok(Some(u)) => u,
@@ -226,19 +281,11 @@ async fn ask(st: &AppState, body: &Value, params: &Value) -> Response {
         follow_up: flag(params, "EnableFollowUp"),
     };
     let system = system_text(st, body, params, &q);
-    let user = if images.is_empty() {
-        Content::Text(q.texts.join("\n"))
-    } else {
-        Content::Parts(q.texts.iter().cloned().map(Part::Text).chain(images).collect())
-    };
-    let req = ChatRequest {
-        model: up.1.clone(),
-        messages: vec![
-            Message { role: Role::System, content: Content::Text(system) },
-            Message { role: Role::User, content: user },
-        ],
-        max_tokens: None,
-    };
+    let user = if has_image { Content::Parts(parts) } else { Content::Text(q.texts.join("\n")) };
+    let mut messages = vec![Message { role: Role::System, content: Content::Text(system) }];
+    messages.extend(history(body));
+    messages.push(Message { role: Role::User, content: user });
+    let req = ChatRequest { model: up.1.clone(), messages, max_tokens: None };
     let st = st.clone();
     tokio::spawn(async move { answer(st, tx, up.0, req, q).await });
     res
@@ -275,8 +322,10 @@ async fn records(st: &AppState, q: &Question) -> (String, String) {
 
 /// How the upstream answer ended.
 enum End {
-    /// The whole answer (or the text before the upstream broke off).
+    /// The whole answer.
     Done,
+    /// The upstream broke off after some text: that text, no follow-up questions.
+    Broke,
     /// Interrupted by the tablet, or the tablet left.
     Stopped,
     /// Failed before any text.
@@ -331,7 +380,8 @@ async fn answer(st: AppState, tx: NdjsonTx, up: crate::ai::client::Upstream, req
                         }
                     }
                     Some(Err(e)) if full.is_empty() => break 'run End::Failed(e),
-                    Some(Err(_)) | None => break 'run End::Done,
+                    Some(Err(_)) => break 'run End::Broke,
+                    None => break 'run End::Done,
                 },
                 () = tx.closed() => break 'run End::Stopped,
                 () = token.cancelled() => break 'run End::Stopped,
@@ -348,11 +398,15 @@ async fn answer(st: AppState, tx: NdjsonTx, up: crate::ai::client::Upstream, req
             STATUS_DONE
         }
         End::Stopped => {
-            tx.line(&line(0, "", true, false, vec![full.clone()], total));
+            tx.line(&line(0, "", true, false, whole(&full), total));
             STATUS_INTERRUPTED
         }
+        End::Broke => {
+            tx.line(&line(0, "", true, false, whole(&full), total));
+            STATUS_DONE
+        }
         End::Done => {
-            tx.line(&line(0, "", true, false, vec![full.clone()], total));
+            tx.line(&line(0, "", true, false, whole(&full), total));
             if q.follow_up && !full.is_empty() && !tx.is_closed() {
                 tx.line(&line(0, "", false, true, vec![], total));
                 follow_ups = follow_up(&st, &tx, &q, &full, &token, &line, total).await;
@@ -372,6 +426,11 @@ async fn answer(st: AppState, tx: NdjsonTx, up: crate::ai::client::Upstream, req
         tx.line(&line(0, "", true, false, vec![], total));
     }
     drop(guard);
+}
+
+/// The final line's `resList`: the whole text, or nothing for an empty answer.
+fn whole(full: &str) -> Vec<String> {
+    if full.is_empty() { Vec::new() } else { vec![full.to_owned()] }
 }
 
 /// Up to 3 follow-up questions from a second, non-streamed chat call; none when it fails.

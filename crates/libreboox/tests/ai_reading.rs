@@ -188,7 +188,8 @@ async fn image_parts_become_data_urls_from_own_oss() {
     let url = h.put_blob("ai/page.png", "image/png", &png).await;
     fake.script(sse(&["seen"]));
     let msg = json!([{"type": "text", "text": "What is on this page?"},
-                     {"type": "image_url", "image_url": {"url": url}}]);
+                     {"type": "image_url", "image_url": {"url": url}},
+                     {"type": "text", "text": "And below it?"}]);
     let lines = stream(&h, &chat_body(json!({}), msg)).await;
     assert!(lines.iter().any(|l| l["final"] == true && res_list(l) == ["seen"]), "{lines:?}");
     let call = &fake.calls()[0];
@@ -197,6 +198,10 @@ async fn image_parts_become_data_urls_from_own_oss() {
     assert_eq!(user["role"], "user");
     let parts = user["content"].as_array().unwrap();
     assert!(parts.iter().any(|p| p["type"] == "text" && p["text"] == "What is on this page?"), "{parts:?}");
+    // In the order the tablet sent them.
+    let kinds: Vec<&str> = parts.iter().map(|p| p["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["text", "image_url", "text"]);
+    assert_eq!(parts[2]["text"], "And below it?");
     let img = parts.iter().find(|p| p["type"] == "image_url").unwrap();
     use base64::Engine;
     let expect = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(&png));
@@ -311,7 +316,10 @@ async fn upstream_drop_mid_stream_keeps_text_and_ends() {
     let fake = FakeAi::start();
     let h = AiHarness::new(dir.path(), Some(&fake)).await;
     fake.script(Script::DropAfter(vec!["Hel".into()]));
-    let lines = stream(&h, &chat_body(json!({"EnableFollowUp": false}), ask("Q"))).await;
+    fake.script(completion("Q1"));
+    let lines = stream(&h, &chat_body(json!({"EnableFollowUp": true}), ask("Q"))).await;
+    assert!(lines.iter().all(|l| l["follow_up_start"] == false), "no follow-ups after a break: {lines:?}");
+    assert_eq!(fake.calls().len(), 1);
     assert!(lines.iter().all(|l| l["result_code"] == 0), "{lines:?}");
     let n = lines.len();
     assert_eq!((lines[n - 2]["final"].clone(), res_list(&lines[n - 2])), (json!(true), vec!["Hel".to_owned()]));
@@ -491,4 +499,46 @@ async fn keepalives_while_waiting_for_the_answer_headers() {
     assert_eq!(res_list(&lines[first]), ["late"]);
     let n = lines.len();
     assert_eq!((lines[n - 2]["final"].clone(), res_list(&lines[n - 2])), (json!(true), vec!["late".to_owned()]));
+}
+
+#[tokio::test]
+async fn history_roles_filtered_and_capped() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    fake.script(sse(&["x"]));
+    let mut hist: Vec<Value> = (0..90)
+        .map(|i| {
+            let role = ["user", "assistant", "system"][i % 3];
+            json!({"role": role, "content": format!("h{i}")})
+        })
+        .collect();
+    hist.push(json!({"role": "tool", "content": "t"}));
+    let mut body = chat_body(json!({"SystemInfo": "S"}), ask("now"));
+    body["HistoryMessages"] = Value::Array(hist);
+    stream(&h, &body).await;
+    let m = messages(&fake, 0);
+    assert_eq!(m[0], json!({"role": "system", "content": "S"}));
+    assert_eq!(m.last().unwrap(), &json!({"role": "user", "content": "now"}));
+    let between = &m[1..m.len() - 1];
+    assert_eq!(between.len(), 40);
+    assert!(between.iter().all(|x| x["role"] == "user" || x["role"] == "assistant"), "{between:?}");
+    // 60 user/assistant items were sent; the newest 40 are kept, in order.
+    assert_eq!(between[0]["content"], "h30");
+    assert_eq!(between[39]["content"], "h88");
+}
+
+#[tokio::test]
+async fn empty_answer_ends_with_empty_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    fake.script(sse(&[]));
+    let lines = stream(&h, &chat_body(json!({"EnableFollowUp": true}), ask("Q"))).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for l in &lines {
+        assert_eq!((l["result_code"].clone(), l["final"].clone()), (json!(0), json!(true)), "{l}");
+        assert!(res_list(l).is_empty(), "{l}");
+    }
+    assert_eq!(fake.calls().len(), 1);
 }
