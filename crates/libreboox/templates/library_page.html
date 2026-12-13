@@ -19,9 +19,12 @@
     <div class="oc-row lb-wrap"><span>Import books from a WebDAV server.</span><button type="button" class="oc-btn" data-oc-dialog-open="lib-account">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
     {%- else %}
     {{ lib.status }}
-    <h3 class="oc-label" id="library-folders">Folders</h3>
+    <div class="oc-row lb-wrap lb-head"><h3 class="oc-label" id="library-folders">Folders</h3><button type="button" class="oc-btn" data-oc-dialog-open="lib-picker" hx-get="/integrations/library/picker" hx-target="#library-picker" hx-swap="outerHTML">{{ oc_kit::ui::Icon::New }}<span>Add folders</span></button></div>
     {{ lib.dirs }}
-    {{ lib.picker }}
+    <dialog id="lib-picker" class="oc-dialog lb-picker" aria-labelledby="lib-picker-title"{% if lib.picker_open %} data-lb-show{% endif %}>
+      <h2 class="oc-dialog__title" id="lib-picker-title">Add folders</h2>
+      {{ lib.picker }}
+    </dialog>
     <h3 class="oc-label" id="webdav">WebDAV accounts</h3>
     <ul class="oc-list lb-list" role="list" aria-label="WebDAV accounts">
     {%- for a in accounts %}

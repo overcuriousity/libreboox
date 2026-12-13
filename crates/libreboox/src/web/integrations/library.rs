@@ -7,7 +7,7 @@
 
 use askama::Template;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -25,7 +25,7 @@ use crate::webdav::WebdavError;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/integrations/library/browse", get(browse))
+        .route("/integrations/library/browse", get(picker))
         .route("/integrations/library/picker", get(picker))
         .route("/integrations/library/picker/account", post(picker_account))
         .route("/integrations/library/dirs/batch", post(batch))
@@ -105,6 +105,8 @@ pub(super) struct LibraryView {
     pub(super) books: Html,
     pub(super) dirs: Html,
     pub(super) picker: Html,
+    /// The picker dialog opens with the page (after an account was added, or a batch refused).
+    pub(super) picker_open: bool,
     pub(super) account_form: Html,
     pub(super) minutes: String,
     /// The interval dialog is shown open (its value was refused).
@@ -291,6 +293,7 @@ pub(super) async fn view(
         books: super::books::list_html(st, &super::books::ListQuery::default()).await?,
         dirs: dirs_html(st, &integ).await?,
         interval_open: d.interval_refused(),
+        picker_open: d.picker.is_some() || !refused.is_empty(),
         picker: d.picker.unwrap_or_else(|| Html::render(&PickerView::start(&integ, refused))),
         account_form: Html::render(&AccountFormView::new(None, vec![])),
         minutes: d.minutes.unwrap_or_else(|| integ.library.poll_minutes.to_string()),
@@ -300,41 +303,63 @@ pub(super) async fn view(
 
 // ---- The folder picker ----
 
-/// One folder row of the picker.
+/// One folder row of the picker: the current folder ("This folder") or one subfolder.
 struct PickRow {
-    index: usize,
-    /// Relative to the account root; the value the batch form sends back.
-    path: Html,
+    /// The `sel[]` value (`account` LF `path`), escaped for an attribute.
+    value: Html,
     name: Html,
     /// Opens this folder; `None` for the "This folder" row.
     open: Option<String>,
     listed: bool,
+    checked: bool,
+}
+
+/// One step of the folder path: the account's root, then each folder.
+struct Crumb {
+    name: Html,
+    href: String,
+}
+
+/// A ticked folder in the tray, and the request that unticks it.
+struct Chip {
+    label: String,
+    drop: String,
 }
 
 struct Browse {
     account: String,
-    label: String,
     path: Html,
-    up: Option<String>,
+    crumbs: Vec<Crumb>,
     rows: Vec<PickRow>,
+    /// Ticks made at other levels or accounts, carried as hidden `sel[]` inputs.
+    carried: Vec<Html>,
     error: Option<Html>,
 }
 
 #[derive(Template)]
 #[template(path = "library_picker.html")]
 struct PickerView {
-    /// Accounts to browse (id, label); the first is preselected.
-    accounts: Vec<(String, String)>,
+    /// Accounts to browse (id, label, shown now).
+    accounts: Vec<(String, String, bool)>,
     browse: Option<Browse>,
+    chips: Vec<Chip>,
+    subfolders: bool,
     errors: Vec<(&'static str, String)>,
 }
 
 impl PickerView {
-    /// The picker at its start: the account choice.
+    /// The picker before it browses: the account choice (and a refused batch's message).
     fn start(integ: &Integrations, errors: Vec<(&'static str, String)>) -> Self {
         Self {
-            accounts: integ.nextcloud.iter().map(|a| (a.id.clone(), a.label.clone())).collect(),
+            accounts: integ
+                .nextcloud
+                .iter()
+                .enumerate()
+                .map(|(i, a)| (a.id.clone(), a.label.clone(), i == 0))
+                .collect(),
             browse: None,
+            chips: vec![],
+            subfolders: false,
             errors,
         }
     }
@@ -343,6 +368,41 @@ impl PickerView {
         self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
     }
 }
+
+/// A ticked folder: account id and normalized path.
+#[derive(Clone, PartialEq, Eq)]
+struct Sel {
+    account: String,
+    path: String,
+}
+
+impl Sel {
+    /// From a `sel[]` value: account, a line feed, the path.
+    fn parse(v: &str) -> Result<Self, Error> {
+        let (account, path) = v.split_once('\n').ok_or_else(|| bad_request("Not a folder choice."))?;
+        Ok(Self { account: account.to_owned(), path: checked_path(path)? })
+    }
+
+    fn value(&self) -> String {
+        format!("{}\n{}", self.account, self.path)
+    }
+
+    /// The value escaped for an attribute (the line feed as `&#10;`).
+    fn attr(&self) -> Html {
+        Html::raw(format!("{}&#10;{}", addr(&self.account), addr(&self.path)))
+    }
+}
+
+fn enc(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+/// The picker request for the folder `to`; the form brings account and ticks along.
+fn to_href(path: &str) -> String {
+    format!("{PICKER}?to={}", enc(path))
+}
+
+const PICKER: &str = "/integrations/library/picker";
 
 fn bad_request(msg: &str) -> Error {
     Error::Kit(OcError::BadRequest(msg.to_owned()))
@@ -358,13 +418,15 @@ fn checked_path(raw: &str) -> Result<String, Error> {
     if bad { Err(bad_request("Not a folder path.")) } else { Ok(normalize_dir_path(raw)) }
 }
 
-fn browse_href(account: &str, path: &str) -> String {
-    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    format!("/integrations/library/browse?account={}&path={}", enc(account), enc(path))
-}
-
-/// The picker open at `path` of one account. A listing that fails is shown inside it.
-async fn browse_view(st: &AppState, account_id: &str, raw_path: &str) -> Result<PickerView, Error> {
+/// The picker open at `path` of one account, with the ticks `sel`. A listing that fails is shown
+/// inside it.
+async fn browse_view(
+    st: &AppState,
+    account_id: &str,
+    raw_path: &str,
+    sel: Vec<Sel>,
+    subfolders: bool,
+) -> Result<PickerView, Error> {
     let path = checked_path(raw_path)?;
     let a = super::account(st, account_id)?;
     let integ = st.settings.current();
@@ -383,38 +445,73 @@ async fn browse_view(st: &AppState, account_id: &str, raw_path: &str) -> Result<
     let leaf = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
     names.retain(|p| !leaf(p).starts_with('.'));
     names.sort_by_cached_key(|p| (leaf(p).to_lowercase(), leaf(p)));
-    let mut rows =
-        vec![PickRow { index: 0, path: addr(&path), name: addr("This folder"), open: None, listed: listed(&path) }];
-    rows.extend(names.iter().enumerate().map(|(i, p)| PickRow {
-        index: i + 1,
-        path: addr(p),
-        name: addr(&leaf(p)),
-        open: Some(browse_href(&a.id, p)),
-        listed: listed(p),
-    }));
-    let up = (!path.is_empty()).then(|| browse_href(&a.id, path.rsplit_once('/').map_or("", |(p, _)| p)));
+    let here = |p: &str| Sel { account: a.id.clone(), path: p.to_owned() };
+    let row = |p: &str, name: &str, open: Option<String>| {
+        let s = here(p);
+        PickRow { value: s.attr(), checked: sel.contains(&s), name: addr(name), open, listed: listed(p) }
+    };
+    let mut rows = vec![row(&path, "This folder", None)];
+    rows.extend(names.iter().map(|p| row(p, &leaf(p), Some(to_href(p)))));
+    let shown: Vec<Sel> = std::iter::once(path.clone()).chain(names.iter().cloned()).map(|p| here(&p)).collect();
+    let carried = sel.iter().filter(|s| !shown.contains(s)).map(Sel::attr).collect();
+    let mut crumbs = vec![Crumb { name: addr(&a.label), href: to_href("") }];
+    let mut at = String::new();
+    for seg in path.split('/').filter(|s| !s.is_empty()) {
+        if !at.is_empty() {
+            at.push('/');
+        }
+        at.push_str(seg);
+        crumbs.push(Crumb { name: addr(seg), href: to_href(&at) });
+    }
+    let several = sel.iter().any(|s| s.account != a.id);
+    let label = |id: &str| integ.nextcloud.iter().find(|x| x.id == id).map_or(id, |x| x.label.as_str()).to_owned();
+    let chips = sel
+        .iter()
+        .map(|s| Chip {
+            label: if several { format!("{} · /{}", label(&s.account), s.path) } else { format!("/{}", s.path) },
+            drop: format!("{PICKER}?drop={}", enc(&s.value())),
+        })
+        .collect();
     Ok(PickerView {
-        accounts: vec![],
-        browse: Some(Browse { account: a.id, label: a.label, path: addr(&format!("/{path}")), up, rows, error }),
+        accounts: integ.nextcloud.iter().map(|x| (x.id.clone(), x.label.clone(), x.id == a.id)).collect(),
+        browse: Some(Browse { account: a.id.clone(), path: addr(&path), crumbs, rows, carried, error }),
+        chips,
+        subfolders,
         errors: vec![],
     })
 }
 
-#[derive(Deserialize)]
-struct BrowseQuery {
-    #[serde(default)]
-    account: String,
-    #[serde(default)]
-    path: String,
-}
-
-async fn browse(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<BrowseQuery>) -> Result<Response, Error> {
-    Ok(Html::render(&browse_view(&st, &q.account, &q.path).await?).into_response())
-}
-
-/// The picker at its start, as Cancel leaves a browse.
-async fn picker(State(st): State<AppState>, _ctx: Ctx) -> Html {
-    Html::render(&PickerView::start(&st.settings.current(), vec![]))
+/// The picker: `account` and `path` (or `to`, the folder to open), the ticks `sel[]` less `drop`,
+/// and Include subfolders. Without an account given, the first one's root.
+async fn picker(State(st): State<AppState>, _ctx: Ctx, uri: axum::http::Uri) -> Result<Response, Error> {
+    let (mut account, mut path, mut to, mut drop) = (None, String::new(), None, None);
+    let (mut sel, mut subfolders) = (Vec::<Sel>::new(), false);
+    for (k, v) in url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes()) {
+        match k.as_ref() {
+            "account" => account = Some(v.into_owned()),
+            "path" => path = v.into_owned(),
+            "to" => to = Some(v.into_owned()),
+            "drop" => drop = Some(v.into_owned()),
+            "sel[]" => {
+                let s = Sel::parse(&v)?;
+                if !sel.contains(&s) {
+                    sel.push(s);
+                }
+            }
+            "subfolders" => subfolders = v == "on",
+            _ => {}
+        }
+    }
+    if let Some(d) = drop {
+        let d = Sel::parse(&d)?;
+        sel.retain(|s| *s != d);
+    }
+    let integ = st.settings.current();
+    let Some(account) = account.or_else(|| integ.nextcloud.first().map(|a| a.id.clone())) else {
+        return Ok(Html::render(&PickerView::start(&integ, vec![])).into_response());
+    };
+    let path = to.unwrap_or(path);
+    Ok(Html::render(&browse_view(&st, &account, &path, sel, subfolders).await?).into_response())
 }
 
 /// Adds a WebDAV account (the page's only way to add one) and answers the whole page, with the
@@ -423,7 +520,7 @@ async fn picker(State(st): State<AppState>, _ctx: Ctx) -> Html {
 async fn picker_account(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
     match create_account(&st, f).await? {
         Ok(a) => {
-            let picker = Html::render(&browse_view(&st, &a.id, "").await?);
+            let picker = Html::render(&browse_view(&st, &a.id, "", vec![], false).await?);
             let d =
                 Draft { library: LibraryDraft { picker: Some(picker), ..LibraryDraft::default() }, ..Draft::default() };
             Ok(whole_section(answer(&st, d, vec![done(format!("Added '{}'", a.label))]).await?))
@@ -441,35 +538,29 @@ fn whole_section(mut res: Response) -> Response {
     res
 }
 
-/// The ticked rows: `path[]` holds every row, `pick[]` and `subfolders[]` the row numbers that are
-/// ticked.
+/// Adds the ticked folders (`sel[]`: account, a line feed, the path), each with Include subfolders
+/// as `subfolders` says.
 async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Response, Error> {
-    let (mut account, mut paths) = (String::new(), vec![]);
-    let (mut pick, mut subs) = (vec![], vec![]);
-    let index = |v: &str| v.parse::<usize>().map_err(|_| bad_request("Not a row number."));
+    let (mut sel, mut subfolders) = (Vec::<Sel>::new(), false);
     for (k, v) in url::form_urlencoded::parse(&body) {
         match k.as_ref() {
-            "account" => account = v.into_owned(),
-            "path[]" => paths.push(v.into_owned()),
-            "pick[]" => pick.push(index(&v)?),
-            "subfolders[]" => subs.push(index(&v)?),
+            "sel[]" => {
+                let s = Sel::parse(&v)?;
+                if !sel.contains(&s) {
+                    sel.push(s);
+                }
+            }
+            "subfolders" => subfolders = v == "on",
             _ => {}
         }
     }
-    super::account(&st, &account)?;
-    let mut wanted: Vec<LibraryDir> = vec![];
-    for i in pick {
-        let raw = paths.get(i).ok_or_else(|| bad_request("Not a row number."))?;
-        let path = checked_path(raw)?;
-        if !wanted.iter().any(|d| d.path == path) {
-            wanted.push(LibraryDir {
-                id: String::new(),
-                account: account.clone(),
-                path,
-                subfolders: subs.contains(&i),
-            });
-        }
+    for s in &sel {
+        super::account(&st, &s.account)?;
     }
+    let mut wanted: Vec<LibraryDir> = sel
+        .into_iter()
+        .map(|s| LibraryDir { id: String::new(), account: s.account, path: s.path, subfolders })
+        .collect();
     if wanted.is_empty() {
         return answer(&st, Draft::default(), vec![Notice::warning("Tick at least one folder.")]).await;
     }

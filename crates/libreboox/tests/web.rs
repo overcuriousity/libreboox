@@ -792,6 +792,131 @@ async fn fake_nextcloud() -> String {
     format!("http://{addr}{ROOT}")
 }
 
+/// The picker at `path` of `account`, with the selection `sel` (account, path).
+async fn picker(h: &Harness, account: &str, path: &str, sel: &[(&str, &str)]) -> String {
+    let mut pairs: Vec<(String, String)> = vec![("account".into(), account.into()), ("path".into(), path.into())];
+    pairs.extend(sel.iter().map(|(a, p)| ("sel[]".to_owned(), format!("{a}\n{p}"))));
+    let q: String = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&pairs).finish();
+    let res = h
+        .send(
+            h.req(Method::GET, &format!("/integrations/library/picker?{q}"))
+                .header("hx-request", "true")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let html = text(res).await;
+    let findings = oc_check::check_html_for(&html, ORIGIN);
+    assert!(findings.is_empty(), "{findings:?}");
+    html
+}
+
+/// The batch form: the selection and Include subfolders.
+fn picked(sel: &[(&str, &str)], subfolders: bool) -> String {
+    let mut pairs: Vec<(String, String)> = sel.iter().map(|(a, p)| ("sel[]".to_owned(), format!("{a}\n{p}"))).collect();
+    pairs.push(("subfolders".into(), if subfolders { "on" } else { "off" }.into()));
+    url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&pairs).finish()
+}
+
+#[tokio::test]
+async fn picker_shows_one_level_with_breadcrumb() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let html = picker(&h, &acc, "Books", &[]).await;
+    assert!(html.contains("Notes") && html.contains("Novels"), "{html}");
+    assert!(!html.contains("SciFi") && !html.contains("alpha"), "one level only: {html}");
+    assert!(html.contains("This folder"), "{html}");
+    assert_eq!(html.matches(">Open ›<").count(), 2, "{html}");
+    let crumbs = &html[html.find("aria-label=\"Folder path\"").expect(&html)..];
+    let crumbs = &crumbs[..crumbs.find("</nav>").unwrap()];
+    let (home, books) = (crumbs.find("Home").expect(crumbs), crumbs.find("Books").expect(crumbs));
+    assert!(home < books && crumbs.contains(" › "), "{crumbs}");
+    // Include subfolders once; nothing ticked: Add is disabled.
+    assert_eq!(html.matches("name=\"subfolders\"").count(), 1, "{html}");
+    assert!(html.contains("Add 0 folders</button>") && html.contains(" disabled>"), "{html}");
+}
+
+#[tokio::test]
+async fn ticks_survive_moving_between_levels() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let sel = [(acc.as_str(), "Books"), (acc.as_str(), "Books/Novels/SciFi")];
+    let html = picker(&h, &acc, "Books/Novels", &sel).await;
+    assert!(html.contains("Selected (2)"), "{html}");
+    let tray = &html[html.find("Selected (2)").unwrap()..];
+    assert!(tray.contains("/Books/Novels/SciFi") && tray.contains("/Books<"), "{tray}");
+    // The tick at this level shows; the other one is carried along.
+    let sci = &html[..html.find(">SciFi").expect(&html)];
+    assert!(sci[sci.rfind("<input").unwrap()..].contains(" checked"), "{html}");
+    assert!(html.contains(&format!("type=\"hidden\" name=\"sel[]\" value=\"{acc}&#10;Books\"")), "{html}");
+    assert!(html.contains("Add 2 folders</button>"), "{html}");
+    // Each chip removes its folder.
+    assert!(html.contains("drop="), "{html}");
+    let html = h.fragment("/integrations/library/dirs/batch", &picked(&sel, false)).await;
+    assert!(html.contains("Added 2 folders."), "{html}");
+    let dirs = h.settings.current().library.dirs.clone();
+    let paths: Vec<&str> = dirs.iter().map(|d| d.path.as_str()).collect();
+    assert_eq!(paths, ["Books", "Books/Novels/SciFi"]);
+}
+
+#[tokio::test]
+async fn already_listed_folder_cannot_be_ticked() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    h.add_dir(&acc, "Books/Notes", false).await;
+    let html = picker(&h, &acc, "Books", &[]).await;
+    let notes = &html[..html.find(">Notes").expect(&html)];
+    assert!(notes[notes.rfind("<input").unwrap()..].contains(" disabled"), "{html}");
+    assert!(html.contains("already listed"), "{html}");
+    // Posted anyway: nothing new.
+    let html = h.fragment("/integrations/library/dirs/batch", &picked(&[(&acc, "Books/Notes")], false)).await;
+    assert!(html.contains("Already listed."), "{html}");
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
+}
+
+#[tokio::test]
+async fn batch_applies_subfolders_to_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let other = h.add_account("Office", &dav_down(), APP_PASSWORD).await;
+    let sel = [(acc.as_str(), "alpha"), (other.as_str(), "/Comics/"), (acc.as_str(), "alpha")];
+    h.fragment("/integrations/library/dirs/batch", &picked(&sel, true)).await;
+    let dirs = h.settings.current().library.dirs.clone();
+    assert_eq!(dirs.len(), 2, "{dirs:?}");
+    assert!(dirs.iter().all(|d| d.subfolders), "{dirs:?}");
+    assert_eq!(dirs[1].path, "Comics", "normalized");
+    assert_eq!(dirs[1].account, other);
+    // Nothing ticked; an unknown account; a path that climbs out.
+    let html = h.fragment("/integrations/library/dirs/batch", &picked(&[], false)).await;
+    assert!(html.contains("Tick at least one folder."), "{html}");
+    let res = h.post("/integrations/library/dirs/batch", &picked(&[("nope", "x")], false)).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let res = h.post("/integrations/library/dirs/batch", &picked(&[(&acc, "a/../b")], false)).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(h.settings.current().library.dirs.len(), 2);
+}
+
+#[tokio::test]
+async fn picker_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let (url, calls) = fake_dav_tree_recorded().await;
+    let acc = h.add_account("Home", &url, APP_PASSWORD).await;
+    picker(&h, &acc, "", &[]).await;
+    picker(&h, &acc, "Books/Novels", &[(&acc, "Books")]).await;
+    // A folder that does not exist is reported, not created.
+    let html = picker(&h, &acc, "Nowhere", &[]).await;
+    assert!(html.contains("oc-notice--danger"), "{html}");
+    h.fragment("/integrations/library/dirs/batch", &picked(&[(&acc, "Books")], false)).await;
+    let calls = calls.lock().unwrap().clone();
+    assert!(!calls.is_empty() && calls.iter().all(|m| m == "PROPFIND"), "{calls:?}");
+}
+
 fn form(pairs: &[(&str, &str)]) -> String {
     let mut s = url::form_urlencoded::Serializer::new(String::new());
     for (k, v) in pairs {
@@ -820,11 +945,7 @@ impl Harness {
 
     /// Lists one folder through the picker's batch route (row 0 ticked); the response fragment.
     async fn add_dir(&self, account: &str, path: &str, subfolders: bool) -> String {
-        let mut pairs = vec![("account", account), ("path[]", path), ("mode[]", "read_only"), ("pick[]", "0")];
-        if subfolders {
-            pairs.push(("subfolders[]", "0"));
-        }
-        self.fragment("/integrations/library/dirs/batch", &form(&pairs)).await
+        self.fragment("/integrations/library/dirs/batch", &picked(&[(account, path)], subfolders)).await
     }
 
     /// A refused form's answer (422, swapped by htmx, its dialog stays open).
@@ -1292,8 +1413,7 @@ async fn library_rejects_bad_input() {
         (acc.as_str(), "a/../b", StatusCode::BAD_REQUEST),
         (acc.as_str(), "./a", StatusCode::BAD_REQUEST),
     ] {
-        let body = form(&[("account", account), ("path[]", path), ("mode[]", "read_only"), ("pick[]", "0")]);
-        let res = h.post("/integrations/library/dirs/batch", &body).await;
+        let res = h.post("/integrations/library/dirs/batch", &picked(&[(account, path)], false)).await;
         assert_eq!(res.status(), status, "{account} {path}");
         assert!(h.settings.current().library.dirs.is_empty());
     }
@@ -1485,12 +1605,19 @@ async fn library_page_no_nextcloud() {
 // ---- Integrations: Library picker ----
 
 /// A fake WebDAV server with folders: the root holds `Zeta`, `alpha`, `Books` and `.hidden` (and a
-/// file); `Books/` holds `Novels` and `Notes`. Needs `ann` / [`APP_PASSWORD`].
+/// file); `Books/` holds `Novels` and `Notes`; `Books/Novels/` holds `SciFi`. Needs `ann` /
+/// [`APP_PASSWORD`].
 async fn fake_dav_tree() -> String {
+    fake_dav_tree_recorded().await.0
+}
+
+/// [`fake_dav_tree`], and the methods it was asked for.
+async fn fake_dav_tree_recorded() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
     use axum::extract::Request as Req;
     use axum::response::IntoResponse;
     use base64::Engine;
     const ROOT: &str = "/remote.php/dav/files/ann/";
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     async fn handle(req: Req) -> Response {
         let want = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("ann:{APP_PASSWORD}")));
         if req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(want.as_str()) {
@@ -1499,6 +1626,8 @@ async fn fake_dav_tree() -> String {
         let (here, kids): (&str, &[&str]) = match req.uri().path().strip_prefix(ROOT) {
             Some("") => ("", &["Zeta/", "alpha/", "Books/", ".hidden/", "top.pdf"]),
             Some("Books/") => ("Books/", &["Novels/", "Notes/"]),
+            Some("Books/Novels/") => ("Books/Novels/", &["SciFi/"]),
+            Some("Books/Novels/SciFi/") => ("Books/Novels/SciFi/", &[]),
             _ => return StatusCode::NOT_FOUND.into_response(),
         };
         let entry = |href: String| {
@@ -1518,11 +1647,15 @@ async fn fake_dav_tree() -> String {
         let xml = format!(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">{body}</d:multistatus>"#);
         (StatusCode::MULTI_STATUS, xml).into_response()
     }
-    let app = axum::Router::new().fallback(handle);
+    let seen = calls.clone();
+    let app = axum::Router::new().fallback(move |req: Req| {
+        seen.lock().unwrap().push(req.method().to_string());
+        handle(req)
+    });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    format!("http://{addr}{ROOT}")
+    (format!("http://{addr}{ROOT}"), calls)
 }
 
 async fn browse(h: &Harness, query: &str) -> Response {
@@ -1550,17 +1683,17 @@ async fn browse_lists_subfolders_sorted_no_hidden() {
     assert!(!html.contains(".hidden") && !html.contains("top.pdf"), "{html}");
     assert!(html.contains("Include subfolders"), "{html}");
     assert!(!html.contains("Annotations go into the file") && !html.contains("mode[]"), "no mode: {html}");
-    assert!(!html.contains(">Up<"), "the root has no Up: {html}");
+    assert!(!html.contains("class=\"lb-link\""), "the root crumb is the only one: {html}");
     // One level down: its own folders and a way back up.
     let html = text(browse(&h, &format!("account={acc}&path=Books")).await).await;
     assert!(html.contains("Notes") && html.contains("Novels"), "{html}");
     assert!(html.find("Notes").unwrap() < html.find("Novels").unwrap(), "{html}");
-    assert!(html.contains(">Up<"), "{html}");
+    assert!(html.contains("class=\"lb-link\"") && html.contains("?to=\""), "{html}");
     assert!(!html.contains("alpha"), "{html}");
     // A folder that is already listed cannot be ticked again.
     h.add_dir(&acc, "Books/Notes", false).await;
     let html = text(browse(&h, &format!("account={acc}&path=Books")).await).await;
-    assert!(html.contains("Listed"), "{html}");
+    assert!(html.contains("already listed"), "{html}");
     // A failing server shows in the picker, not as a page error.
     let res = browse(&h, &format!("account={acc}&path=Missing")).await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -1574,7 +1707,10 @@ async fn browse_unknown_account_404() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     assert_eq!(browse(&h, "account=nope").await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(browse(&h, "").await.status(), StatusCode::NOT_FOUND);
+    // No account at all: the picker has nothing to browse.
+    let res = browse(&h, "").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!text(res).await.contains("lib-pick-form"));
 }
 
 #[tokio::test]
@@ -1622,29 +1758,19 @@ async fn picker_adds_account_inline() {
     assert_eq!(h.settings.current().nextcloud.len(), 2);
 }
 
-fn batch(account: &str, rows: &[&str], pick: &[usize], subfolders: &[usize]) -> String {
-    let mut pairs: Vec<(String, String)> = vec![("account".into(), account.into())];
-    for path in rows {
-        pairs.push(("path[]".into(), (*path).into()));
-    }
-    pairs.extend(pick.iter().map(|i| ("pick[]".to_owned(), i.to_string())));
-    pairs.extend(subfolders.iter().map(|i| ("subfolders[]".to_owned(), i.to_string())));
-    let refs: Vec<(&str, &str)> = pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    form(&refs)
-}
-
 #[tokio::test]
 async fn batch_add_with_subfolders() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
-    // Row 1 is not ticked; paths are normalised.
-    let rows = ["/Books//", "Skipped", "Notes/Work/"];
-    let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 2], &[2])).await;
+    // Paths are normalised.
+    let html = h
+        .fragment("/integrations/library/dirs/batch", &picked(&[(&acc, "/Books//"), (&acc, "Notes/Work/")], false))
+        .await;
     assert!(html.contains("Added 2 folders."), "{html}");
     let dirs = h.settings.current().library.dirs.clone();
     let got: Vec<_> = dirs.iter().map(|d| (d.path.as_str(), d.subfolders)).collect();
-    assert_eq!(got, [("Books", false), ("Notes/Work", true)]);
+    assert_eq!(got, [("Books", false), ("Notes/Work", false)]);
     assert!(dirs.iter().all(|d| d.account == acc && !d.id.is_empty()));
     assert_ne!(dirs[0].id, dirs[1].id);
     // No folder offers a mode: WebDAV is read only.
@@ -1652,10 +1778,8 @@ async fn batch_add_with_subfolders() {
     let lib = library_section(&page);
     assert!(!lib.contains("Annotations go into the file"), "{lib}");
     assert!(!lib.contains("handwriting"), "{lib}");
-    // Nothing ticked and an index out of range are refused.
-    let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[], &[])).await;
-    assert!(html.contains("Tick at least one folder."), "{html}");
-    let bad = batch(&acc, &["X"], &[3], &[]);
+    // A choice without its line feed is refused.
+    let bad = form(&[("sel[]", "Books")]);
     assert_eq!(h.post("/integrations/library/dirs/batch", &bad).await.status(), StatusCode::BAD_REQUEST);
     assert_eq!(h.settings.current().library.dirs.len(), 2);
 }
@@ -1667,8 +1791,8 @@ async fn batch_add_skips_existing() {
     let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     let other = h.add_account("Work", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "Books", true).await;
-    let rows = ["Books", "Comics", "Comics/"];
-    let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 1, 2], &[0, 1])).await;
+    let rows = [(acc.as_str(), "Books"), (acc.as_str(), "Comics"), (acc.as_str(), "Comics/")];
+    let html = h.fragment("/integrations/library/dirs/batch", &picked(&rows, false)).await;
     assert!(html.contains("Added 1 folder."), "{html}");
     let dirs = h.settings.current().library.dirs.clone();
     assert_eq!(dirs.len(), 2);
@@ -1678,7 +1802,7 @@ async fn batch_add_skips_existing() {
     // The same path on another account is another folder.
     h.add_dir(&other, "Books", false).await;
     assert_eq!(h.settings.current().library.dirs.len(), 3);
-    let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 1], &[])).await;
+    let html = h.fragment("/integrations/library/dirs/batch", &picked(&rows[..2], false)).await;
     assert!(html.contains("Already listed."), "{html}");
     assert_eq!(h.settings.current().library.dirs.len(), 3);
 }
@@ -1754,10 +1878,10 @@ async fn a_refused_folder_shows_in_the_picker() {
         });
     })
     .await;
-    let html = h.fragment("/integrations/library/dirs/batch", &batch("acc", &["Books"], &[0], &[])).await;
-    let picker = &html[html.find("id=\"library-picker\"").expect(&html)..];
-    let picker = &picker[..picker.find("id=\"library-checks\"").unwrap_or(picker.len())];
+    let html = h.fragment("/integrations/library/dirs/batch", &picked(&[("acc", "Books")], false)).await;
+    let picker = dialog(&html, "lib-picker");
     assert!(picker.contains("Choose a WebDAV account and a folder that is not listed yet."), "{html}");
+    assert!(picker.contains(" data-lb-show"), "the dialog opens with the answer: {picker}");
 }
 
 /// Changing a listed folder's subfolders answers the folder list and the status only, so a
@@ -1863,19 +1987,27 @@ async fn empty_integrations_say_where_to_start() {
     // With an account, the folders can be chosen.
     h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     let page = h.page("/integrations/library").await;
-    assert!(library_section(&page).contains("No folders yet. Choose them below."), "{page}");
+    assert!(library_section(&page).contains("No folders yet. Add folders to import their books."), "{page}");
 }
 
-/// The picker's browse is a block of its own under its heading.
+/// The picker lives in its own dialog, titled Add folders, opened from the Folders heading.
 #[tokio::test]
 async fn the_browse_block_has_its_own_heading() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
-    let html = text(browse(&h, &format!("account={acc}")).await).await;
-    assert!(html.starts_with("<div id=\"library-picker\" class=\"oc-stack lb-panel\">"), "{html}");
-    let heading = html.find(">Choose folders</h4>").expect(&html);
-    assert!(heading < html.find("Home · ").expect(&html), "{html}");
+    h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let page = h.page("/integrations/library").await;
+    let picker = dialog(&page, "lib-picker");
+    assert!(picker.contains(">Add folders</h2>") && picker.contains("id=\"library-picker\""), "{picker}");
+    assert!(page.contains("data-oc-dialog-open=\"lib-picker\" hx-get=\"/integrations/library/picker\""), "{page}");
+    // Browsing keeps the dialog open (owner.js).
+    let src = page
+        .split("src=\"")
+        .skip(1)
+        .map(|r| &r[..r.find('"').unwrap()])
+        .find(|s| s.contains("owner") && s.contains(".js"));
+    let js = text(h.get(src.expect("the owner script")).await).await;
+    assert!(js.contains("data-lb-keep-open") && js.contains("stopImmediatePropagation"), "{js}");
 }
 
 /// No empty box under Books.
@@ -1974,18 +2106,17 @@ async fn the_favicon_is_the_logo() {
     assert_eq!(n, 0);
 }
 
-/// The picker's start (account and Choose folders) has its own small heading, like the other
-/// Library blocks.
+/// Without an account there is nothing to pick; with one, the Folders heading offers Add folders.
 #[tokio::test]
 async fn the_picker_start_has_its_own_heading() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    assert!(!library_section(&h.page("/integrations/library").await).contains(">Add folders</h4>"));
+    assert!(!h.page("/integrations/library").await.contains("lib-picker"));
     h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     let page = h.page("/integrations/library").await;
     let lib = library_section(&page);
-    let heading = lib.find("<h4 class=\"oc-label\" id=\"library-add\">Add folders</h4>").expect(lib);
-    assert!(heading < lib.find("id=\"pick-account\"").expect(lib), "{lib}");
+    let heading = lib.find(">Folders</h3>").expect(lib);
+    assert!(heading < lib.find(">Add folders</span>").expect(lib), "{lib}");
 }
 
 /// `<dialog id="{id}" …>…</dialog>` in `html`.

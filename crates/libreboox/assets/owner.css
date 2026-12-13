@@ -72,3 +72,23 @@ section .oc-empty { padding-block: 0; }
 }
 .lb-thumb--pdf { display: grid; place-items: center; font-size: var(--text-micro); color: var(--color-fg-secondary); }
 .lb-preview { display: block; max-width: 100%; max-height: 70vh; margin-inline: auto; }
+
+/* Library: a heading with its button on one line; the folder picker (one level, a tray of ticks). */
+.lb-head { justify-content: space-between; }
+.lb-picker { width: min(40rem, 100%); }
+.lb-crumbs { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1); }
+.lb-link {
+  background: none; border: 0; padding: 0; font: inherit; color: var(--color-accent);
+  text-decoration: underline; cursor: pointer;
+}
+.lb-tray { padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.lb-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); list-style: none; margin: 0; padding: 0; }
+.lb-chip {
+  display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%;
+  padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border); border-radius: var(--radius-md);
+  background: var(--color-bg-surface);
+}
+.lb-chip__drop {
+  background: none; border: 0; padding: 0 var(--space-1); font: inherit; color: var(--color-fg-secondary);
+  cursor: pointer; min-width: 2.75rem; min-height: 2.75rem;
+}

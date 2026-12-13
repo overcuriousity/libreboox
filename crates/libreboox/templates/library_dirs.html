@@ -1,5 +1,5 @@
 {%- if dirs.is_empty() %}
-<div id="library-dirs" class="oc-empty"><p>{% if has_accounts %}No folders yet. Choose them below.{% else %}No folders yet. Add a WebDAV account, then choose its folders.{% endif %}</p></div>
+<div id="library-dirs" class="oc-empty"><p>{% if has_accounts %}No folders yet. Add folders to import their books.{% else %}No folders yet. Add a WebDAV account, then choose its folders.{% endif %}</p></div>
 {%- else %}
 <ul id="library-dirs" class="oc-list lb-list" role="list" aria-label="Folders">
 {%- for d in dirs %}

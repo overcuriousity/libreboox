@@ -1,43 +1,64 @@
-<div id="library-picker" class="oc-stack{% if browse.is_some() %} lb-panel{% endif %}">
+<div id="library-picker" class="oc-stack">
+{%- if let Some(e) = self.err("library-dir") %}{{ e }}{% endif %}
 {%- if let Some(b) = browse %}
-  <h4 class="oc-label" id="library-choose">Choose folders</h4>
-  <p class="lb-break">{{ b.label }} · <span class="oc-mono">{{ b.path }}</span></p>
-  {%- if let Some(e) = b.error %}{{ e }}{% endif %}
-  <form class="oc-stack" hx-post="/integrations/library/dirs/batch" hx-target="#integrations" hx-swap="outerHTML">
-    <input type="hidden" name="account" value="{{ b.account }}">
-    <p class="oc-secondary" id="pick-sub-hint">Without Include subfolders, only the files directly in a folder are read.</p>
-    <ul class="oc-list lb-list" role="list">
-    {%- for r in b.rows %}
-      <li class="oc-list__item">
-        <div class="oc-list__main oc-stack lb-tight">
-          <input type="hidden" name="path[]" value="{{ r.path }}">
-          <span class="oc-list__title lb-break"><label class="oc-row"><input type="checkbox" name="pick[]" value="{{ r.index }}"{% if r.listed %} disabled{% endif %}> {{ r.name }}</label>{% if r.listed %} <span class="oc-secondary">Listed</span>{% endif %}</span>
-          <div class="oc-row lb-wrap">
-            <label class="oc-row"><input type="checkbox" name="subfolders[]" value="{{ r.index }}" aria-describedby="pick-sub-hint"{% if r.listed %} disabled{% endif %}> Include subfolders</label>
+  <form id="lib-pick-form" class="oc-stack" hx-post="/integrations/library/dirs/batch" hx-target="#integrations" hx-swap="outerHTML">
+    <div class="oc-dialog__body oc-stack">
+    {%- if accounts.len() > 1 %}
+      <div class="oc-field"><label for="pick-account">WebDAV account</label><select class="oc-input" id="pick-account" name="account" data-oc-menu data-lb-keep-open hx-get="/integrations/library/picker?to=" hx-trigger="change" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">
+      {%- for (id, label, here) in accounts %}
+        <option value="{{ id }}"{% if *here %} selected{% endif %}>{{ label }}</option>
+      {%- endfor %}
+      </select></div>
+    {%- else %}
+      <input type="hidden" name="account" value="{{ b.account }}">
+    {%- endif %}
+      <input type="hidden" name="path" value="{{ b.path }}">
+      <nav class="lb-crumbs lb-break" aria-label="Folder path">
+      {%- for c in b.crumbs %}{% if !loop.first %} › {% endif %}{% if loop.last %}<span aria-current="location">{{ c.name }}</span>{% else %}<button type="button" class="lb-link" data-lb-keep-open hx-get="{{ c.href }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">{{ c.name }}</button>{% endif %}{% endfor -%}
+      </nav>
+      {%- if let Some(e) = b.error %}{{ e }}{% endif %}
+      {%- for v in b.carried %}
+      <input type="hidden" name="sel[]" value="{{ v }}">
+      {%- endfor %}
+      <ul class="oc-list lb-list" role="list" aria-label="Folders here">
+      {%- for r in b.rows %}
+        <li class="oc-list__item">
+          <div class="oc-list__main oc-row lb-wrap">
+            <label class="oc-row lb-break"><input type="checkbox" name="sel[]" value="{{ r.value }}"{% if r.checked %} checked{% endif %}{% if r.listed %} disabled{% endif %} data-lb-keep-open hx-get="/integrations/library/picker" hx-trigger="change" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML"><span>{{ r.name }}</span></label>
+            {%- if r.listed %} <span class="oc-secondary">already listed</span>{% endif %}
           </div>
-        </div>
-        {%- if let Some(href) = r.open %}
-        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-get="{{ href }}" hx-target="#library-picker" hx-swap="outerHTML">Open</button></span>
+          {%- if let Some(href) = r.open %}
+          <span class="oc-row lb-actions"><button type="button" class="oc-btn" data-lb-keep-open hx-get="{{ href }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">Open ›</button></span>
+          {%- endif %}
+        </li>
+      {%- endfor %}
+      </ul>
+      <div class="lb-tray oc-stack">
+        <h3 class="oc-label">Selected ({{ chips.len() }})</h3>
+        {%- if !chips.is_empty() %}
+        <ul class="lb-chips" role="list">
+        {%- for c in chips %}
+          <li class="lb-chip"><span class="oc-mono lb-break">{{ c.label }}</span><button type="button" class="lb-chip__drop" aria-label="Untick {{ c.label }}" data-lb-keep-open hx-get="{{ c.drop }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">×</button></li>
+        {%- endfor %}
+        </ul>
         {%- endif %}
-      </li>
-    {%- endfor %}
-    </ul>
-    <div class="oc-form__actions lb-wrap">{% if let Some(href) = b.up %}<button type="button" class="oc-btn" hx-get="{{ href }}" hx-target="#library-picker" hx-swap="outerHTML">Up</button>{% endif %}<button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add folders</span></button><button type="button" class="oc-btn" hx-get="/integrations/library/picker" hx-target="#library-picker" hx-swap="outerHTML">Cancel</button></div>
+      </div>
+      <label class="oc-row"><input type="checkbox" name="subfolders" value="on"{% if subfolders %} checked{% endif %} aria-describedby="pick-sub-hint"> Include subfolders</label>
+      <span class="oc-secondary" id="pick-sub-hint">Without Include subfolders, only the files directly in a folder are read.</span>
+    </div>
+    <div class="oc-dialog__actions"><button type="button" class="oc-btn" data-oc-dialog-close>Cancel</button><button type="submit" class="oc-btn oc-btn--primary"{% if chips.is_empty() %} disabled{% endif %}>Add {{ chips.len() }} folders</button></div>
   </form>
 {%- else %}
   {%- if !accounts.is_empty() %}
-  <h4 class="oc-label" id="library-add">Add folders</h4>
-  {%- endif %}
-  {%- if let Some(e) = self.err("library-dir") %}{{ e }}{% endif %}
-  {%- if !accounts.is_empty() %}
-  <div class="oc-form">
+  <div class="oc-dialog__body oc-form">
     <div class="oc-field"><label for="pick-account">WebDAV account</label><select class="oc-input" id="pick-account" name="account" data-oc-menu>
-    {%- for (id, label) in accounts %}
-      <option value="{{ id }}">{{ label }}</option>
+    {%- for (id, label, here) in accounts %}
+      <option value="{{ id }}"{% if *here %} selected{% endif %}>{{ label }}</option>
     {%- endfor %}
     </select></div>
-    <div class="oc-form__actions"><button type="button" class="oc-btn" hx-get="/integrations/library/browse" hx-include="#pick-account" hx-target="#library-picker" hx-swap="outerHTML">Choose folders</button></div>
+    <div class="oc-form__actions"><button type="button" class="oc-btn" data-lb-keep-open hx-get="/integrations/library/picker" hx-include="#pick-account" hx-target="#library-picker" hx-swap="outerHTML">Choose folders</button></div>
   </div>
   {%- endif %}
+  <div class="oc-dialog__actions"><button type="button" class="oc-btn" data-oc-dialog-close>Cancel</button></div>
 {%- endif %}
 </div>
