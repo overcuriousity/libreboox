@@ -469,15 +469,25 @@ fn line(at: i64, secrets: &[String], e: Entry) -> Value {
     })
 }
 
+/// Usage counts that stay visible, normalised like [`credential_name`] compares them.
+const USAGE_COUNTS: &[&str] = &[
+    "maxtokens",
+    "maxcompletiontokens",
+    "prompttokens",
+    "completiontokens",
+    "totaltokens",
+    "reasoningtokens",
+    "cachedtokens",
+];
+
 /// A name that holds a credential or an identifier: compared lower case with every character but
 /// ASCII letters and digits dropped, against [`REMOVED_NAMES`], or holding `token`, `secret`,
-/// `password` or `passwd`, starting with `refresh` or ending in `key`; never a name ending in
-/// `tokens` (usage counts). Cost is linear in the name.
+/// `password` or `passwd`, starting with `refresh` or ending in `key`; never one of the usage
+/// counts in [`USAGE_COUNTS`]. Cost is linear in the name.
 pub fn credential_name(name: &str) -> bool {
     let n: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
-    // Usage counts (`max_tokens`, `prompt_tokens`, …) stay visible.
     !n.is_empty()
-        && !n.ends_with("tokens")
+        && !USAGE_COUNTS.contains(&n.as_str())
         && (REMOVED_NAMES.contains(&n.as_str())
             || ["token", "secret", "password", "passwd"].iter().any(|s| n.contains(s))
             || n.starts_with("refresh")
@@ -843,6 +853,9 @@ mod tests {
             assert!(!credential_name(n), "{n}");
         }
         assert!(credential_name("access_token"));
+        for n in ["access_tokens", "refresh_tokens", "api_tokens", "tokens", "secret_tokens"] {
+            assert!(credential_name(n), "{n}");
+        }
     }
 
     #[test]
