@@ -108,14 +108,11 @@ pub async fn publish(st: &AppState) -> Result<(), Error> {
     st.gateway.put_doc(&id, &doc).await
 }
 
-/// [`publish`] in the background; a failure is logged (kind only).
+/// [`publish`] in the background: now, then (after a failure) every minute up to
+/// [`START_RETRIES`] times; the last failure is logged (kind only).
 pub fn publish_soon(st: &AppState) {
     let st = st.clone();
-    tokio::spawn(async move {
-        if let Err(e) = publish(&st).await {
-            tracing::warn!("Could not publish the book summary settings to the tablet: {e}");
-        }
-    });
+    tokio::spawn(async move { retrying(&st, Duration::ZERO, RETRY_EVERY, START_RETRIES).await });
 }
 
 /// The publish at start: one attempt of at most [`START_WAIT`]; when it fails, retried in the
@@ -125,19 +122,25 @@ pub async fn publish_at_start(st: &AppState) {
         return;
     }
     let st = st.clone();
-    tokio::spawn(async move {
-        let mut last = None;
-        for _ in 0..START_RETRIES {
-            tokio::time::sleep(RETRY_EVERY).await;
-            match publish(&st).await {
-                Ok(()) => return,
-                Err(e) => last = Some(e),
+    tokio::spawn(async move { retrying(&st, RETRY_EVERY, RETRY_EVERY, START_RETRIES).await });
+}
+
+/// Publishes after `first`, then after each failure waits `every`, at most `retries` more times.
+async fn retrying(st: &AppState, first: Duration, every: Duration, retries: u32) -> bool {
+    tokio::time::sleep(first).await;
+    let mut tries = 0;
+    loop {
+        match publish(st).await {
+            Ok(()) => return true,
+            Err(e) if tries == retries => {
+                tracing::warn!("Could not publish the book summary settings to the tablet: {e}");
+                return false;
             }
+            Err(_) => {}
         }
-        if let Some(e) = last {
-            tracing::warn!("Could not publish the book summary settings to the tablet: {e}");
-        }
-    });
+        tries += 1;
+        tokio::time::sleep(every).await;
+    }
 }
 
 /// Replaces the files key (a revoked tablet's copy stops working at once) and republishes the
@@ -265,6 +268,25 @@ mod tests {
         // A second revoke of the same device changes nothing.
         assert!(!crate::devices::revoke(&st, &device.device_id, crate::devices::Revoker::Owner).await.unwrap());
         assert_eq!(st.store.secret(AI_FILES_KEY).await.unwrap().unwrap(), new);
+    }
+
+    #[tokio::test]
+    async fn a_failed_publish_is_retried() {
+        let fake = FakeGateway::start("neocloud").await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path(), &fake).await;
+        set_up_summary(&st).await;
+        fake.set_fail(true);
+        let f = fake.clone();
+        let heal = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            f.set_fail(false);
+        });
+        assert!(retrying(&st, Duration::ZERO, Duration::from_millis(50), 10).await);
+        heal.await.unwrap();
+        assert_eq!(fake.doc(&doc_id(st.store.uid())).unwrap()["active"], 1);
+        fake.set_fail(true);
+        assert!(!retrying(&st, Duration::ZERO, Duration::from_millis(1), 2).await);
     }
 
     #[tokio::test]

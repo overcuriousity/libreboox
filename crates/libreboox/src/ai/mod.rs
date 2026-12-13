@@ -13,7 +13,7 @@ pub mod jobs;
 pub mod prompt;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Instant;
 
 use tokio::sync::Semaphore;
@@ -29,6 +29,23 @@ use client::{AiClient, Timings, Upstream};
 pub const UPSTREAM_CALLS: usize = 4;
 /// Background jobs (minutes, book summary, transcription) run one at a time.
 pub const JOBS: usize = 1;
+
+/// Uploaded books may take at most this many bytes in all (`ai-files/`).
+pub const FILES_MAX: u64 = 2 * 1024 * 1024 * 1024;
+
+/// The book summary's limits: how book text is extracted, and the room for uploads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Books {
+    pub extract: extract::Runner,
+    /// Bytes all uploaded books may take ([`FILES_MAX`]).
+    pub files_max: u64,
+}
+
+impl Default for Books {
+    fn default() -> Self {
+        Self { extract: extract::Runner::default(), files_max: FILES_MAX }
+    }
+}
 
 /// A tablet model or prompt removed on the AI page, with its position, kept for Undo.
 #[derive(Debug, Clone)]
@@ -49,6 +66,8 @@ pub struct AiState {
     /// A permit per running job ([`JOBS`]).
     pub jobs: Arc<Semaphore>,
     pub capture: capture::Capture,
+    /// Book-summary limits, shared by clones (tests change them after the router is built).
+    books: Arc<RwLock<Books>>,
     /// The endpoint's last check; "Not tested" after a restart.
     health: Arc<Mutex<Option<Health>>>,
     /// Running streams by conversation id, each with the registration's sequence number.
@@ -71,10 +90,20 @@ impl AiState {
             upstream: Arc::new(Semaphore::new(UPSTREAM_CALLS)),
             jobs: Arc::new(Semaphore::new(JOBS)),
             capture: capture::Capture::default(),
+            books: Arc::new(RwLock::new(Books::default())),
             health: Arc::new(Mutex::new(None)),
             cancels: Arc::new(Mutex::new((0, HashMap::new()))),
             removed: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn books(&self) -> Books {
+        self.books.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Replaces the book-summary limits for every clone.
+    pub fn set_books(&self, b: Books) {
+        *self.books.write().unwrap_or_else(PoisonError::into_inner) = b;
     }
 
     /// The endpoint's last check, if any since start (or since the endpoint or key changed).

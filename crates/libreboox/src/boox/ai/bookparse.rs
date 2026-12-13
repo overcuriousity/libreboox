@@ -141,6 +141,15 @@ impl Store {
         Ok(r)
     }
 
+    /// Bytes all uploads take.
+    pub async fn ai_files_bytes(&self) -> Result<u64, Error> {
+        let n = sqlx::query_scalar!(r#"SELECT COALESCE(SUM(size), 0) AS "n!: i64" FROM ai_file"#)
+            .fetch_one(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(u64::try_from(n).unwrap_or(0))
+    }
+
     /// The newest upload with this MD5 (lowercase hex).
     pub async fn ai_file_by_md5(&self, md5: &str) -> Result<Option<StoredFile>, Error> {
         let r = sqlx::query_as!(
@@ -346,12 +355,19 @@ async fn upload(st: &AppState, req: Request) -> Response {
         Ok(false) => return invalid_key(),
         Err(e) => return internal(e),
     }
+    let room = match st.store.ai_files_bytes().await {
+        Ok(used) => st.ai.books().files_max.saturating_sub(used),
+        Err(e) => return internal(e),
+    };
+    if room == 0 {
+        return no_room();
+    }
     let (parts, body) = req.into_parts();
     let (body, flag) = super::capped(body, limit("files"));
     let req = Request::from_parts(parts, body);
     let st = st.clone();
     // The multipart reader's own 2 MiB default is off: `capped` holds the body to `limit("files")`.
-    let receive = move |mp: Result<Multipart, MultipartRejection>| async move { receive(&st, mp, flag).await };
+    let receive = move |mp: Result<Multipart, MultipartRejection>| async move { receive(&st, mp, flag, room).await };
     receive.layer(DefaultBodyLimit::disable()).call(req, ()).await
 }
 
@@ -381,6 +397,31 @@ fn read_failed(flag: &CapFlag) -> Response {
     if flag.exceeded() { CapError::TooLarge(0).response() } else { CapError::Broken.response() }
 }
 
+/// The uploads' room ([`crate::ai::FILES_MAX`]) or the disk is full: `507`, OpenAI-style.
+fn no_room() -> Response {
+    let body = json!({"error": {"message": "libreboox has no room for more books."}});
+    (StatusCode::INSUFFICIENT_STORAGE, axum::Json(body)).into_response()
+}
+
+/// Why a file part was not stored.
+enum SaveError {
+    /// The body broke off or passed its cap.
+    Body,
+    /// Over the uploads' room, or the disk is full.
+    Full,
+    /// Another disk error (its kind is logged).
+    Disk(std::io::ErrorKind),
+}
+
+impl From<std::io::Error> for SaveError {
+    fn from(e: std::io::Error) -> Self {
+        match e.kind() {
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Self::Full,
+            k => Self::Disk(k),
+        }
+    }
+}
+
 /// The last path segment of the tablet's file name, at most 255 characters, without control
 /// characters.
 fn clean_name(raw: &str) -> String {
@@ -388,7 +429,8 @@ fn clean_name(raw: &str) -> String {
     base.chars().filter(|c| !c.is_control()).take(255).collect()
 }
 
-async fn save(st: &AppState, mut field: Field<'_>) -> Result<Received, std::io::Error> {
+/// Streams the part to a temporary file, at most `room` bytes.
+async fn save(st: &AppState, mut field: Field<'_>, room: u64) -> Result<Received, SaveError> {
     let dir = files_dir(st.store.data_dir());
     tokio::fs::create_dir_all(&dir).await?;
     let hex = new_id();
@@ -400,25 +442,33 @@ async fn save(st: &AppState, mut field: Field<'_>) -> Result<Received, std::io::
     };
     let name = clean_name(field.file_name().unwrap_or(""));
     let (mut md5, mut size) = (Md5::new(), 0u64);
-    while let Some(chunk) = field.chunk().await.map_err(std::io::Error::other)? {
+    while let Some(chunk) = field.chunk().await.map_err(|_| SaveError::Body)? {
         md5.update(&chunk);
         size += chunk.len() as u64;
+        if size > room {
+            return Err(SaveError::Full);
+        }
         out.write_all(&chunk).await?;
     }
     out.sync_all().await?;
     Ok(Received { hex, tmp, name, size, md5: hex::encode(md5.finalize()) })
 }
 
-async fn receive(st: &AppState, mp: Result<Multipart, MultipartRejection>, flag: CapFlag) -> Response {
+async fn receive(st: &AppState, mp: Result<Multipart, MultipartRejection>, flag: CapFlag, room: u64) -> Response {
     let Ok(mut mp) = mp else {
         return CapError::Broken.response();
     };
     let mut got: Option<Received> = None;
     loop {
         match mp.next_field().await {
-            Ok(Some(field)) if field.name() == Some("file") && got.is_none() => match save(st, field).await {
+            Ok(Some(field)) if field.name() == Some("file") && got.is_none() => match save(st, field, room).await {
                 Ok(r) => got = Some(r),
-                Err(_) => return read_failed(&flag),
+                Err(SaveError::Body) => return read_failed(&flag),
+                Err(SaveError::Full) => return no_room(),
+                Err(SaveError::Disk(kind)) => {
+                    tracing::warn!(?kind, "book upload: cannot write the file");
+                    return fail(OTHER, "libreboox could not store the file.");
+                }
             },
             // `purpose` (always `file-extract`) and anything else: read past.
             Ok(Some(mut field)) => loop {
@@ -438,6 +488,9 @@ async fn receive(st: &AppState, mp: Result<Multipart, MultipartRejection>, flag:
     let dir = files_dir(st.store.data_dir());
     if let Err(e) = tokio::fs::rename(&r.tmp.path, dir.join(&r.hex)).await {
         tracing::warn!(kind = ?e.kind(), "book upload: cannot store the file");
+        if matches!(SaveError::from(e), SaveError::Full) {
+            return no_room();
+        }
         return fail(OTHER, "libreboox could not store the file.");
     }
     r.tmp.keep = true;
@@ -469,6 +522,8 @@ async fn receive(st: &AppState, mp: Result<Multipart, MultipartRejection>, flag:
 // ---------------------------------------------------------------------------------------------
 // Job
 
+/// A part summary is at most this many tokens, so the reduce prompt stays bounded (40 parts).
+pub const PART_TOKENS: u32 = 1024;
 const PART_PROMPT: &str = "You summarise one part of a book. Write a concise summary of this part: its events, ideas and arguments in order, naming any chapter titles it contains.";
 const BOOK_PROMPT: &str = "You summarise books. Answer with one JSON object and nothing else, in this form: {\"summary\": \"…\", \"key_points\": [\"…\"], \"chapters\": [{\"title\": \"…\", \"chapter_summary\": \"…\"}], \"follow_up_questions\": [\"…\", \"…\", \"…\"]}. summary: a few paragraphs about the whole book. key_points: its main points. chapters: each chapter in order, with a short summary. follow_up_questions: exactly three questions a reader might ask next.";
 
@@ -481,10 +536,8 @@ async fn summarise_file(
     lang: String,
     name: String,
 ) -> Result<Value, String> {
-    let text = tokio::task::spawn_blocking(move || extract::text(&path, &format))
-        .await
-        .map_err(|_| UNREADABLE.to_owned())?
-        .map_err(|e| e.to_string())?;
+    let runner = st.ai.books().extract;
+    let text = extract::text_isolated(&runner, &path, &format).await.map_err(|e| e.to_string())?;
     let (content, usage) = summarise(st, &text, &lang, &name).await?;
     Ok(json!({
         "content": content,
@@ -521,7 +574,7 @@ async fn summarise(st: &AppState, text: &str, lang: &str, name: &str) -> Result<
         let mut summaries = Vec::with_capacity(parts.len());
         for (i, part) in parts.iter().enumerate() {
             let user = format!("Book: {name}\nPart {} of {}:\n\n{part}", i + 1, parts.len());
-            summaries.push(call(st, PART_PROMPT.to_owned(), user, &mut usage).await?);
+            summaries.push(call(st, PART_PROMPT.to_owned(), user, Some(PART_TOKENS), &mut usage).await?);
         }
         let joined = summaries.iter().enumerate().map(|(i, s)| format!("Part {}:\n{s}", i + 1)).collect::<Vec<_>>();
         format!("Book: {name}\nSummaries of its parts, in order:\n\n{}", joined.join("\n\n"))
@@ -530,12 +583,19 @@ async fn summarise(st: &AppState, text: &str, lang: &str, name: &str) -> Result<
         h if h.is_empty() => BOOK_PROMPT.to_owned(),
         h => format!("{BOOK_PROMPT} {h}"),
     };
-    let answer = call(st, system, book, &mut usage).await?;
+    let answer = call(st, system, book, None, &mut usage).await?;
     Ok((content(&answer), usage))
 }
 
-/// One upstream call (with an upstream permit); adds its usage to `usage`.
-async fn call(st: &AppState, system: String, user: String, usage: &mut Usage) -> Result<String, String> {
+/// One upstream call (with an upstream permit), at most `max_tokens` long; adds its usage to
+/// `usage`.
+async fn call(
+    st: &AppState,
+    system: String,
+    user: String,
+    max_tokens: Option<u32>,
+    usage: &mut Usage,
+) -> Result<String, String> {
     let Some((up, model)) = crate::ai::upstream(st, Feature::Summary).await.map_err(|_| UNREADABLE.to_owned())? else {
         return Err(MSG_NOT_SET_UP.to_owned());
     };
@@ -545,7 +605,7 @@ async fn call(st: &AppState, system: String, user: String, usage: &mut Usage) ->
             Message { role: Role::System, content: Content::Text(system) },
             Message { role: Role::User, content: Content::Text(user) },
         ],
-        max_tokens: None,
+        max_tokens,
     };
     let _permit = st.ai.upstream.acquire().await.map_err(|_| super::MSG_NO_ANSWER.to_owned())?;
     let reply = st.ai.client.chat(&up, &req).await.map_err(|e| super::upstream_failure(&e).1.to_owned())?;

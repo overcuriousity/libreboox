@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT file AS \"file!\" FROM ai_file",
+  "describe": {
+    "columns": [
+      {
+        "name": "file!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_file",
+            "name": "file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c8089184bb7348c23ef6cfee19ab67b18b825eb5c6db8afd6c1525873289aff9"
+}

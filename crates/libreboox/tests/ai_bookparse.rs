@@ -10,6 +10,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libreboox::ai::cloud_config;
+use libreboox::ai::extract::Runner;
 use libreboox::devices::{Revoker, revoke};
 use libreboox::settings::AI_FILES_KEY;
 use md5::{Digest, Md5};
@@ -20,6 +21,15 @@ use tower::ServiceExt;
 
 const FILES: &str = "/compatible-mode/v1/files";
 const BOUNDARY: &str = "b0undary-libreboox-test";
+
+/// The harness, with book text extracted by the built `libreboox extract`.
+async fn harness(dir: &Path, fake: &FakeAi) -> AiHarness {
+    let h = AiHarness::new(dir, Some(fake)).await;
+    let mut b = h.st.ai.books();
+    b.extract.exe = Some(env!("CARGO_BIN_EXE_libreboox").into());
+    h.st.ai.set_books(b);
+    h
+}
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ai").join(name)).unwrap()
@@ -98,7 +108,7 @@ async fn finished(h: &AiHarness, id: &str) -> Value {
 async fn upload_streams_and_returns_openai_file() {
     let fake = FakeAi::start();
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let book = fixture("book.epub");
     let v = upload(&h, "The Quiet Lighthouse.epub", &book).await;
     let id = v["id"].as_str().unwrap();
@@ -133,7 +143,7 @@ async fn upload_streams_and_returns_openai_file() {
 async fn upload_wrong_key_401_over_limit_413() {
     let fake = FakeAi::start();
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let key = cloud_config::files_key(&h.st).await.unwrap();
     let body = || Body::from(multipart("a.txt", b"words"));
     for wrong in [None, Some("wrong"), Some(""), Some(&*format!("{key}x")), Some(KEY)] {
@@ -181,7 +191,7 @@ async fn upload_wrong_key_401_over_limit_413() {
 async fn revoke_rotates_files_key() {
     let fake = FakeAi::start();
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let old = cloud_config::files_key(&h.st).await.unwrap();
     let (s, _) = upload_body(&h, Some(&old), Body::from(multipart("a.txt", b"words"))).await;
     assert_eq!(s, StatusCode::OK);
@@ -200,7 +210,7 @@ async fn query_by_md5_hits_after_upload() {
     let fake = FakeAi::start();
     fake.script(completion(SUMMARY, 3));
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let book = fixture("book.epub");
     let md5 = hex::encode(Md5::digest(&book));
     let uri = format!("/api/v2/bookparse/query?md5={md5}");
@@ -228,7 +238,7 @@ async fn async_then_record_done() {
     let fake = FakeAi::start();
     fake.script(completion(SUMMARY, 10));
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let f = upload(&h, "Lighthouse.epub", &fixture("book.epub")).await;
     let id = start(&h, &f, "epub").await;
     let d = finished(&h, &id).await;
@@ -273,7 +283,7 @@ async fn long_book_maps_then_reduces() {
     }
     fake.script(completion(SUMMARY, 1));
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let text = "abcd ".repeat(20_000);
     assert_eq!(text.chars().count(), 100_000);
     let f = upload(&h, "long.txt", text.as_bytes()).await;
@@ -285,10 +295,12 @@ async fn long_book_maps_then_reduces() {
     for (i, c) in calls[..3].iter().enumerate() {
         let user = c.body["messages"][1]["content"].as_str().unwrap();
         assert!(user.contains(&format!("Part {} of 3:", i + 1)), "{user}");
+        assert_eq!(c.body["max_tokens"], 1024, "a part summary is bounded");
     }
     let reduce = calls[3].body["messages"][1]["content"].as_str().unwrap();
     assert!(reduce.contains("Part summary 1") && reduce.contains("Part summary 3"), "{reduce}");
     assert!(!reduce.contains("abcd abcd"), "the reduce call gets the summaries only");
+    assert!(calls[3].body.get("max_tokens").is_none());
     // Over 40 chunks: refused without a call.
     let f = upload(&h, "huge.txt", "x".repeat(48_000 * 40 + 1).as_bytes()).await;
     let d = finished(&h, &start(&h, &f, "txt").await).await;
@@ -303,7 +315,7 @@ async fn long_book_maps_then_reduces() {
 async fn unreadable_format_fails_job() {
     let fake = FakeAi::start();
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let f = upload(&h, "book.mobi", b"MOBI data").await;
     let d = finished(&h, &start(&h, &f, "mobi").await).await;
     assert_eq!(d["status"], 2);
@@ -327,7 +339,7 @@ async fn upstream_failure_fails_job_with_100008() {
     let fake = FakeAi::start();
     fake.script(Script::Status(500));
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let f = upload(&h, "book.pdf", &fixture("book.pdf")).await;
     let d = finished(&h, &start(&h, &f, "pdf").await).await;
     assert_eq!(d["status"], 2);
@@ -347,7 +359,7 @@ async fn upstream_failure_fails_job_with_100008() {
 async fn quota_and_activate() {
     let fake = FakeAi::start();
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let (_, v) = h.json(Method::GET, "/api/v2/bookparse/usageInfo", &Value::Null).await;
     let ms = NOW * 1000;
     assert_eq!(
@@ -394,7 +406,7 @@ async fn bookparse_never_logs_secrets() {
     let fake = FakeAi::start();
     fake.script(completion(SUMMARY, 1));
     let dir = tempfile::tempdir().unwrap();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let h = harness(dir.path(), &fake).await;
     let until = NOW + 3600;
     h.st.settings.update(&h.st.store, |i| i.ai.capture_until = Some(until)).await.unwrap();
     let logs = support::logs::capture();
@@ -407,6 +419,12 @@ async fn bookparse_never_logs_secrets() {
     fake.script(Script::Status(500));
     let id = start(&h, &f, "epub").await;
     assert_eq!(finished(&h, &id).await["status"], 2);
+    // A PDF, and a broken one: the parser's log output never reaches libreboox's log.
+    fake.script(completion(SUMMARY, 1));
+    let pdf = upload(&h, "Secret Title.pdf", &fixture("book.pdf")).await;
+    assert_eq!(finished(&h, &start(&h, &pdf, "pdf").await).await["status"], 1);
+    let broken = upload(&h, "Secret Title broken.pdf", &fixture("book.pdf")[..300]).await;
+    assert_eq!(finished(&h, &start(&h, &broken, "pdf").await).await["status"], 2);
     let mut captured = String::new();
     for e in std::fs::read_dir(h.data.join("ai-capture")).unwrap() {
         captured.push_str(&std::fs::read_to_string(e.unwrap().path()).unwrap());
@@ -418,7 +436,118 @@ async fn bookparse_never_logs_secrets() {
         assert!(!log.contains(secret), "log holds a secret: {log}");
         assert!(!captured.contains(secret), "capture holds a secret: {captured}");
     }
-    for private in ["Secret Title", "keeper climbed", "A keeper tends"] {
+    for private in ["Secret Title", "keeper climbed", "A keeper tends", "lighthouse keeper wrote", "Helvetica"] {
         assert!(!log.contains(private), "log holds {private:?}: {log}");
     }
+}
+
+#[tokio::test]
+async fn broken_pdf_and_epub_fail_the_job_cleanly() {
+    let fake = FakeAi::start();
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake).await;
+    let pdf = fixture("book.pdf");
+    for (name, bytes, format) in [
+        ("cut.pdf", pdf[..pdf.len() / 2].to_vec(), "pdf"),
+        ("garbage.pdf", b"%PDF-1.4\n1 0 obj << /Length 99999999 >> stream\nxx".to_vec(), "pdf"),
+        ("noise.pdf", (0..4096u32).map(|i| (i * 7919 % 251) as u8).collect(), "pdf"),
+        ("cut.epub", fixture("book.epub")[..900].to_vec(), "epub"),
+    ] {
+        let f = upload(&h, name, &bytes).await;
+        let d = finished(&h, &start(&h, &f, format).await).await;
+        assert_eq!(d["status"], 2, "{name}");
+        assert_eq!(d["errorMessage"], "This file could not be read.", "{name}");
+    }
+    assert!(fake.calls().is_empty());
+    // The server is still there.
+    let (s, _) = h.json(Method::GET, "/api/v2/bookparse/usageInfo", &Value::Null).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn extraction_timeout_kills_the_child() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = FakeAi::start();
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake).await;
+    // A stand-in extractor that records its pid and hangs.
+    let pid_file = dir.path().join("pid");
+    let exe = dir.path().join("hang.sh");
+    std::fs::write(&exe, format!("#!/bin/sh\necho $$ > {}\nexec sleep 30\n", pid_file.display())).unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut b = h.st.ai.books();
+    b.extract = Runner { exe: Some(exe), limit: std::time::Duration::from_millis(300) };
+    h.st.ai.set_books(b);
+    let f = upload(&h, "book.pdf", &fixture("book.pdf")).await;
+    let started = std::time::Instant::now();
+    let d = finished(&h, &start(&h, &f, "pdf").await).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert_eq!((d["status"].clone(), d["errorMessage"].clone()), (json!(2), json!("This file could not be read.")));
+    let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+    assert!(!Path::new(&format!("/proc/{pid}")).exists(), "the child {pid} still runs");
+}
+
+#[tokio::test]
+async fn uploads_are_refused_when_the_room_is_used_up() {
+    let fake = FakeAi::start();
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake).await;
+    let mut b = h.st.ai.books();
+    b.files_max = 100;
+    h.st.ai.set_books(b);
+    let key = cloud_config::files_key(&h.st).await.unwrap();
+    upload(&h, "a.txt", &[b'a'; 60]).await;
+    // 60 + 60 > 100: cut off while streaming.
+    let (s, v) = upload_body(&h, Some(&key), Body::from(multipart("b.txt", &[b'b'; 60]))).await;
+    assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE, "{v}");
+    assert_eq!(v, json!({"error": {"message": "libreboox has no room for more books."}}));
+    upload(&h, "c.txt", &[b'c'; 40]).await;
+    // Full: refused before reading.
+    let (s, _) = upload_body(&h, Some(&key), Body::from(multipart("d.txt", b"d"))).await;
+    assert_eq!(s, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(std::fs::read_dir(h.data.join("ai-files")).unwrap().count(), 2, "no partial file stays");
+}
+
+#[tokio::test]
+async fn stray_files_are_swept_after_an_hour() {
+    let fake = FakeAi::start();
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake).await;
+    let kept = upload(&h, "a.txt", b"words").await;
+    let files = h.data.join("ai-files");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    let age = |name: &str, when| {
+        let f = std::fs::File::options().write(true).open(files.join(name)).unwrap();
+        f.set_modified(when).unwrap();
+    };
+    for name in ["tmp-old", "orphan-old", "orphan-new", "tmp-new"] {
+        std::fs::write(files.join(name), b"x").unwrap();
+    }
+    age("tmp-old", old);
+    age("orphan-old", old);
+    let stored = h.st.store.ai_file(kept["id"].as_str().unwrap()).await.unwrap().unwrap().file;
+    age(&stored, old);
+    assert_eq!(h.st.store.ai_files_sweep(libreboox::ai::jobs::ORPHAN_AGE).await.unwrap(), 2);
+    let mut left: Vec<String> =
+        std::fs::read_dir(&files).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    let mut want = vec!["orphan-new".to_owned(), "tmp-new".to_owned(), stored];
+    want.sort();
+    assert_eq!(left, want);
+}
+
+/// The child limits itself: reading its own `/proc/self/limits` as text shows them.
+#[test]
+fn extract_child_limits_itself() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_libreboox"))
+        .args(["extract", "--format", "txt", "/proc/self/limits"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(out.stderr.is_empty());
+    let limits = String::from_utf8(out.stdout).unwrap();
+    let line =
+        |name: &str| limits.lines().find(|l| l.starts_with(name)).unwrap().split_whitespace().collect::<Vec<_>>();
+    assert_eq!(line("Max address space")[3..5], ["1073741824", "1073741824"]);
+    assert_eq!(line("Max cpu time")[3..5], ["150", "150"]);
 }

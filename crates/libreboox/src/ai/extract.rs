@@ -1,18 +1,50 @@
 //! The text of an uploaded book, for the book summary (R§6): EPUB (the spine's documents in order,
 //! tags stripped), PDF (`pdf-extract`), TXT (UTF-8, invalid bytes replaced).
 //!
-//! Every reader is bounded: an EPUB entry is read up to [`ENTRY_MAX`] bytes, and the text stops
-//! after [`MAX_CHARS`] characters (more than the summary takes, so a longer book is still seen as
-//! too long). Blocking: run it with `tokio::task::spawn_blocking`.
+//! EPUB and PDF are parsed in a child process ([`text_isolated`] runs the hidden
+//! `libreboox extract` subcommand, [`child_main`]): the parsers inflate streams without bounds and
+//! may panic, so the child runs under an address-space limit ([`CHILD_MEMORY`]) and a CPU limit,
+//! is killed after [`Runner::limit`] of wall-clock time, installs no logger (the parsers log text
+//! of the file), and its stderr is discarded. The parent reads at most [`MAX_CHARS`] characters of
+//! its output; any failure is [`ExtractError::Unreadable`]. TXT is read in process, bounded.
+//!
+//! EPUB reading is bounded too: at most [`EPUB_CAPS`] entries, spine items and decompressed bytes
+//! in all (each entry at most [`ENTRY_MAX`]).
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{ExitCode, Stdio};
+use std::time::Duration;
+
+use tokio::io::AsyncReadExt;
 
 /// The text is cut after this many characters.
 pub const MAX_CHARS: usize = 2_000_000;
 /// The most bytes read from one EPUB entry (after decompression).
 pub const ENTRY_MAX: u64 = 32 * 1024 * 1024;
+/// The child's address-space limit.
+pub const CHILD_MEMORY: u64 = 1024 * 1024 * 1024;
+/// The child's CPU-time limit (seconds), a backstop to [`Runner::limit`].
+pub const CHILD_CPU_SECS: u64 = 150;
+/// The child's exit code when the file holds no text.
+const EXIT_EMPTY: u8 = 3;
+/// The child's exit code for every other failure.
+const EXIT_FAILED: u8 = 2;
+
+/// Limits on reading an EPUB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EpubCaps {
+    /// Zip entries in the file; more is unreadable.
+    pub entries: usize,
+    /// Spine items; more is unreadable.
+    pub spine: usize,
+    /// Decompressed bytes read across all entries; reading stops there.
+    pub budget: u64,
+}
+
+pub const EPUB_CAPS: EpubCaps = EpubCaps { entries: 10_000, spine: 5_000, budget: 64 * 1024 * 1024 };
 
 /// Why there is no text; each message is the sentence the tablet shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -25,16 +57,28 @@ pub enum ExtractError {
     Unreadable,
 }
 
-/// The text of the file at `path` in `format` (`epub`, `pdf`, `txt`; case and a leading dot
-/// ignored), at most [`MAX_CHARS`] characters. Whitespace-only text is [`ExtractError::Empty`].
-pub fn text(path: &Path, format: &str) -> Result<String, ExtractError> {
-    let format = format.trim().trim_start_matches('.').to_ascii_lowercase();
-    let mut text = match format.as_str() {
-        "epub" => epub(path)?,
-        "pdf" => pdf(path)?,
-        "txt" => txt(path)?,
-        _ => return Err(ExtractError::Unsupported),
-    };
+/// How the child process is started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Runner {
+    /// The libreboox binary to run as `<exe> extract --format <f> <path>`; `None`: the running
+    /// executable (tests name the built binary).
+    pub exe: Option<PathBuf>,
+    /// The child is killed after this long.
+    pub limit: Duration,
+}
+
+impl Default for Runner {
+    fn default() -> Self {
+        Self { exe: None, limit: Duration::from_secs(120) }
+    }
+}
+
+fn normal(format: &str) -> String {
+    format.trim().trim_start_matches('.').to_ascii_lowercase()
+}
+
+/// At most [`MAX_CHARS`] characters of `text`; whitespace only is [`ExtractError::Empty`].
+fn finish(mut text: String) -> Result<String, ExtractError> {
     if let Some((i, _)) = text.char_indices().nth(MAX_CHARS) {
         text.truncate(i);
     }
@@ -42,6 +86,97 @@ pub fn text(path: &Path, format: &str) -> Result<String, ExtractError> {
         return Err(ExtractError::Empty);
     }
     Ok(text)
+}
+
+/// The text of the file at `path` in `format` (`epub`, `pdf`, `txt`; case and a leading dot
+/// ignored), at most [`MAX_CHARS`] characters, parsed in this process. Whitespace-only text is
+/// [`ExtractError::Empty`]. Blocking; the server uses [`text_isolated`].
+pub fn text(path: &Path, format: &str) -> Result<String, ExtractError> {
+    let text = match normal(format).as_str() {
+        "epub" => epub(path, EPUB_CAPS)?,
+        "pdf" => pdf(path)?,
+        "txt" => txt(path)?,
+        _ => return Err(ExtractError::Unsupported),
+    };
+    finish(text)
+}
+
+/// [`text`], with EPUB and PDF parsed in a child process (see the module docs).
+pub async fn text_isolated(runner: &Runner, path: &Path, format: &str) -> Result<String, ExtractError> {
+    let format = normal(format);
+    match format.as_str() {
+        "txt" => {
+            let path = path.to_owned();
+            tokio::task::spawn_blocking(move || text(&path, "txt")).await.map_err(|_| ExtractError::Unreadable)?
+        }
+        "epub" | "pdf" => child(runner, path, &format).await,
+        _ => Err(ExtractError::Unsupported),
+    }
+}
+
+async fn child(runner: &Runner, path: &Path, format: &str) -> Result<String, ExtractError> {
+    let exe = match &runner.exe {
+        Some(e) => e.clone(),
+        None => std::env::current_exe().map_err(|_| ExtractError::Unreadable)?,
+    };
+    let mut child = tokio::process::Command::new(exe)
+        .arg("extract")
+        .arg("--format")
+        .arg(format)
+        .arg(path)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| ExtractError::Unreadable)?;
+    let mut stdout = child.stdout.take().ok_or(ExtractError::Unreadable)?;
+    let cap = MAX_CHARS as u64 * 4;
+    let run = async {
+        let mut out = Vec::new();
+        (&mut stdout).take(cap).read_to_end(&mut out).await?;
+        if out.len() as u64 >= cap {
+            // Enough text: the rest is not needed.
+            child.kill().await?;
+            return Ok::<_, std::io::Error>((out, None));
+        }
+        Ok((out, child.wait().await?.code()))
+    };
+    match tokio::time::timeout(runner.limit, run).await {
+        Ok(Ok((out, None | Some(0)))) => finish(String::from_utf8_lossy(&out).into_owned()),
+        Ok(Ok((_, Some(c)))) if c == i32::from(EXIT_EMPTY) => Err(ExtractError::Empty),
+        Ok(Ok(_)) => Err(ExtractError::Unreadable),
+        Ok(Err(_)) | Err(_) => {
+            let _ = child.kill().await;
+            Err(ExtractError::Unreadable)
+        }
+    }
+}
+
+/// The hidden `libreboox extract` subcommand: limits itself, parses the file and writes its text
+/// to stdout. Exit 0 with text, 3 when there is none, 2 on any other failure. No logger is
+/// installed and nothing else is written.
+pub fn child_main(path: &Path, format: &str) -> ExitCode {
+    let limit = |r: rlimit::Resource, n: u64| {
+        let (_, hard) = r.get()?;
+        let n = n.min(hard);
+        r.set(n, n)
+    };
+    if limit(rlimit::Resource::AS, CHILD_MEMORY).is_err() || limit(rlimit::Resource::CPU, CHILD_CPU_SECS).is_err() {
+        return ExitCode::from(EXIT_FAILED);
+    }
+    match text(path, format) {
+        Ok(t) => {
+            let mut out = std::io::stdout().lock();
+            if out.write_all(t.as_bytes()).and_then(|()| out.flush()).is_err() {
+                return ExitCode::from(EXIT_FAILED);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(ExtractError::Empty) => ExitCode::from(EXIT_EMPTY),
+        Err(_) => ExitCode::from(EXIT_FAILED),
+    }
 }
 
 fn txt(path: &Path) -> Result<String, ExtractError> {
@@ -54,7 +189,7 @@ fn txt(path: &Path) -> Result<String, ExtractError> {
 }
 
 fn pdf(path: &Path) -> Result<String, ExtractError> {
-    // The parser panics on some broken files; a panic is an unreadable file, not a crash.
+    // The parser panics on some broken files; a panic is an unreadable file.
     let path = path.to_owned();
     match std::panic::catch_unwind(move || pdf_extract::extract_text(&path)) {
         Ok(Ok(s)) => Ok(s),
@@ -62,44 +197,51 @@ fn pdf(path: &Path) -> Result<String, ExtractError> {
     }
 }
 
-fn epub(path: &Path) -> Result<String, ExtractError> {
+fn epub(path: &Path, caps: EpubCaps) -> Result<String, ExtractError> {
     let f = File::open(path).map_err(|_| ExtractError::Unreadable)?;
     let mut zip = zip::ZipArchive::new(BufReader::new(f)).map_err(|_| ExtractError::Unreadable)?;
-    let container = entry(&mut zip, "META-INF/container.xml").ok_or(ExtractError::Unreadable)?;
+    if zip.len() > caps.entries {
+        return Err(ExtractError::Unreadable);
+    }
+    let mut budget = caps.budget;
+    let container = entry(&mut zip, "META-INF/container.xml", &mut budget).ok_or(ExtractError::Unreadable)?;
     let opf_path = {
         let doc = roxmltree::Document::parse(&container).map_err(|_| ExtractError::Unreadable)?;
         let root = doc.descendants().find(|n| n.has_tag_name("rootfile")).ok_or(ExtractError::Unreadable)?;
         root.attribute("full-path").ok_or(ExtractError::Unreadable)?.to_owned()
     };
-    let opf = entry(&mut zip, &opf_path).ok_or(ExtractError::Unreadable)?;
-    let docs = spine(&opf, &opf_path)?;
+    let opf = entry(&mut zip, &opf_path, &mut budget).ok_or(ExtractError::Unreadable)?;
+    let docs = spine(&opf, &opf_path, caps.spine)?;
     let mut out = String::new();
     for name in docs {
-        let Some(xhtml) = entry(&mut zip, &name) else {
+        if budget == 0 || out.len() > MAX_CHARS * 4 {
+            break;
+        }
+        let Some(xhtml) = entry(&mut zip, &name, &mut budget) else {
             continue;
         };
         strip_tags(&xhtml, &mut out);
         out.push('\n');
-        if out.len() > MAX_CHARS * 4 {
-            break;
-        }
     }
     Ok(out)
 }
 
-/// The zip entries of the spine's documents, in reading order.
-fn spine(opf: &str, opf_path: &str) -> Result<Vec<String>, ExtractError> {
+/// The zip entries of the spine's documents, in reading order; more than `max` is unreadable.
+fn spine(opf: &str, opf_path: &str, max: usize) -> Result<Vec<String>, ExtractError> {
     let doc = roxmltree::Document::parse(opf).map_err(|_| ExtractError::Unreadable)?;
     let base = opf_path.rsplit_once('/').map_or("", |(dir, _)| dir);
-    let items: Vec<(&str, &str)> = doc
+    let items: HashMap<&str, &str> = doc
         .descendants()
         .filter(|n| n.has_tag_name("item"))
         .filter_map(|n| Some((n.attribute("id")?, n.attribute("href")?)))
         .collect();
     let mut out = Vec::new();
     for r in doc.descendants().filter(|n| n.has_tag_name("itemref")) {
+        if out.len() == max {
+            return Err(ExtractError::Unreadable);
+        }
         let Some(idref) = r.attribute("idref") else { continue };
-        if let Some((_, href)) = items.iter().find(|(id, _)| *id == idref) {
+        if let Some(href) = items.get(idref) {
             out.push(resolve(base, href));
         }
     }
@@ -123,11 +265,13 @@ fn resolve(base: &str, href: &str) -> String {
     parts.iter().collect::<PathBuf>().to_string_lossy().replace('\\', "/")
 }
 
-/// One zip entry as text (invalid UTF-8 replaced), at most [`ENTRY_MAX`] bytes.
-fn entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str) -> Option<String> {
+/// One zip entry as text (invalid UTF-8 replaced): at most [`ENTRY_MAX`] bytes and what is left of
+/// `budget`, which shrinks by the bytes read.
+fn entry<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str, budget: &mut u64) -> Option<String> {
     let f = zip.by_name(name).ok()?;
     let mut bytes = Vec::new();
-    f.take(ENTRY_MAX).read_to_end(&mut bytes).ok()?;
+    f.take(ENTRY_MAX.min(*budget)).read_to_end(&mut bytes).ok()?;
+    *budget = budget.saturating_sub(bytes.len() as u64);
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -320,6 +464,51 @@ mod tests {
         let p = dir.path().join("long.txt");
         std::fs::write(&p, "\u{e9}".repeat(MAX_CHARS + 10)).unwrap();
         assert_eq!(text(&p, "txt").unwrap().chars().count(), MAX_CHARS);
+    }
+
+    /// An EPUB (stored, no compression) with `chapters` spine documents of `size` bytes each,
+    /// and `extra` empty entries.
+    fn crafted(dir: &Path, chapters: usize, size: usize, extra: usize) -> PathBuf {
+        use zip::write::SimpleFileOptions;
+        let p = dir.join(format!("c{chapters}-{size}-{extra}.epub"));
+        let mut z = zip::ZipWriter::new(File::create(&p).unwrap());
+        let o = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        z.start_file("META-INF/container.xml", o).unwrap();
+        z.write_all(br#"<container><rootfiles><rootfile full-path="c.opf"/></rootfiles></container>"#).unwrap();
+        let items: String = (0..chapters).map(|i| format!(r#"<item id="i{i}" href="{i}.html"/>"#)).collect();
+        let refs: String = (0..chapters).map(|i| format!(r#"<itemref idref="i{i}"/>"#)).collect();
+        z.start_file("c.opf", o).unwrap();
+        z.write_all(format!("<package><manifest>{items}</manifest><spine>{refs}</spine></package>").as_bytes())
+            .unwrap();
+        for i in 0..chapters {
+            z.start_file(format!("{i}.html"), o).unwrap();
+            let body = format!("<p>CH{i} {}</p>", "x".repeat(size));
+            z.write_all(body.as_bytes()).unwrap();
+        }
+        for i in 0..extra {
+            z.start_file(format!("e{i}"), o).unwrap();
+        }
+        z.finish().unwrap();
+        p
+    }
+
+    #[test]
+    fn epub_caps_entries_spine_and_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        // The real caps: over 10 000 entries, over 5 000 spine items.
+        let many = crafted(dir.path(), 1, 1, EPUB_CAPS.entries);
+        assert_eq!(epub(&many, EPUB_CAPS), Err(ExtractError::Unreadable));
+        assert!(epub(&crafted(dir.path(), 1, 1, EPUB_CAPS.entries - 3), EPUB_CAPS).is_ok());
+        let long = crafted(dir.path(), EPUB_CAPS.spine + 1, 1, 0);
+        assert_eq!(epub(&long, EPUB_CAPS), Err(ExtractError::Unreadable));
+        assert!(epub(&crafted(dir.path(), EPUB_CAPS.spine, 1, 0), EPUB_CAPS).is_ok());
+        // The byte budget across entries: reading stops when it is spent.
+        let three = crafted(dir.path(), 3, 1000, 0);
+        let caps = EpubCaps { budget: 1600, ..EPUB_CAPS };
+        let t = epub(&three, caps).unwrap();
+        assert!(t.contains("CH0") && t.contains("CH1") && !t.contains("CH2"), "{}", t.len());
+        assert!(t.len() < 1600, "{}", t.len());
+        assert!(epub(&three, EPUB_CAPS).unwrap().contains("CH2"));
     }
 
     #[test]

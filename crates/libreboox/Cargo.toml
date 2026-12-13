@@ -46,6 +46,7 @@ flate2 = "1"
 tower-sessions = "0.15"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12"
+rlimit = "0.12"
 
 [dev-dependencies]
 tempfile = "3"

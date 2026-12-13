@@ -28,6 +28,9 @@ use crate::store::Store;
 pub const RETENTION: i64 = 7 * 86_400;
 /// How often old jobs and files are pruned while running.
 pub const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+/// Files in `ai-files/` that no row names (and partial `tmp-*` uploads) are removed once older
+/// than this.
+pub const ORPHAN_AGE: Duration = Duration::from_secs(3600);
 /// The error an unfinished job gets at start.
 pub const RESTARTED: &str = "libreboox restarted.";
 /// The error a job gets when its work panicked.
@@ -270,6 +273,46 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Removes files in [`files_dir`] that no `ai_file` row names, or that are partial uploads
+    /// (`tmp-*`), last changed more than `older_than` ago; how many went. Errors are logged (kind
+    /// only).
+    pub async fn ai_files_sweep(&self, older_than: Duration) -> Result<usize, Error> {
+        let known: std::collections::HashSet<String> = sqlx::query_scalar!(r#"SELECT file AS "file!" FROM ai_file"#)
+            .fetch_all(self.pool())
+            .await
+            .map_err(OcError::from)?
+            .into_iter()
+            .collect();
+        let dir = files_dir(self.data_dir());
+        let mut rd = match tokio::fs::read_dir(&dir).await {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => {
+                tracing::warn!(kind = ?e.kind(), "cannot list the AI files");
+                return Ok(0);
+            }
+        };
+        let mut removed = 0;
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !name.starts_with("tmp-") && known.contains(&name) {
+                continue;
+            }
+            let Ok(meta) = e.metadata().await else { continue };
+            let old = meta.modified().ok().and_then(|m| m.elapsed().ok()).is_some_and(|age| age > older_than);
+            if !meta.is_file() || !old {
+                continue;
+            }
+            match tokio::fs::remove_file(e.path()).await {
+                Ok(()) => removed += 1,
+                Err(e) => tracing::warn!(kind = ?e.kind(), "cannot remove a stray AI file"),
+            }
+        }
+        Ok(removed)
+    }
+}
+
 /// Runs a job's `work` in the background: waits for the job permit (`AiState.jobs`, one at a
 /// time), marks the job running, then done with the work's value or failed with its message (a
 /// sentence for the tablet). A panic in `work` fails the job too.
@@ -324,6 +367,11 @@ pub async fn start_pruning(store: &Store) {
 }
 
 async fn prune_now(store: &Store) {
+    match store.ai_files_sweep(ORPHAN_AGE).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("Deleted {n} stray AI file(s)"),
+        Err(e) => tracing::warn!(error = %e, "Could not delete stray AI files"),
+    }
     match store.ai_prune(store.now() - RETENTION).await {
         Ok(0) => {}
         Ok(n) => tracing::info!("Deleted {n} AI job(s) and file(s) older than 7 days"),
