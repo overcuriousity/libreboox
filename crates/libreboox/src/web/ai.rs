@@ -122,7 +122,7 @@ fn listed(st: &AppState, e: &AiEndpoint) -> Vec<String> {
 
 struct Opt {
     value: Html,
-    text: String,
+    text: Html,
     selected: bool,
 }
 
@@ -146,6 +146,21 @@ struct ModelSelect {
     required: bool,
 }
 
+/// A model as an option or a table shows it: "(not offered now)" when its endpoint does not
+/// list it, and with more than one endpoint the endpoint's label (` · Home`), because the
+/// desktop menu shows no group headings and the closed control only the chosen option.
+fn model_text(ai: &AiSettings, e: &AiEndpoint, model: &str, offered: bool) -> Html {
+    let mut t = model.to_owned();
+    if !offered {
+        t.push_str(" (not offered now)");
+    }
+    if ai.endpoints.len() > 1 {
+        t.push_str(" · ");
+        t.push_str(&shown(e));
+    }
+    addr(&t)
+}
+
 /// The dropdown `name` with `chosen` selected. A choice its endpoint does not list (now) is added
 /// to that endpoint's group as "<model> (not offered now)".
 fn model_select(
@@ -163,15 +178,11 @@ fn model_select(
                 .iter()
                 .map(|m| {
                     let r = ModelRef::new(&e.id, m);
-                    Opt { value: option_value(&r), text: m.clone(), selected: chosen == Some(&r) }
+                    Opt { value: option_value(&r), text: model_text(ai, e, m, true), selected: chosen == Some(&r) }
                 })
                 .collect();
             if let Some(c) = chosen.filter(|c| c.endpoint == e.id && !models.contains(&c.model)) {
-                options.push(Opt {
-                    value: option_value(c),
-                    text: format!("{} (not offered now)", c.model),
-                    selected: true,
-                });
+                options.push(Opt { value: option_value(c), text: model_text(ai, e, &c.model, false), selected: true });
             }
             Group { label: addr(&shown(e)), options }
         })
@@ -191,9 +202,8 @@ struct EndpointRow {
 struct ModelRow {
     id: String,
     name: String,
-    /// The model, "(not offered now)" when its endpoint does not list it.
-    upstream: String,
-    endpoint: String,
+    /// The model as [`model_text`] shows it.
+    upstream: Html,
     default: bool,
 }
 
@@ -341,12 +351,10 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
                 ModelRow {
                     id: t.id.clone(),
                     name: t.name.clone(),
-                    upstream: if offered {
-                        t.upstream.model.clone()
-                    } else {
-                        format!("{} (not offered now)", t.upstream.model)
+                    upstream: match e {
+                        Some(e) => model_text(ai, e, &t.upstream.model, offered),
+                        None => addr(&t.upstream.model),
                     },
-                    endpoint: e.map(shown).unwrap_or_default(),
                     default: t.default,
                 }
             })
@@ -390,6 +398,7 @@ fn clean_key(key: &str) -> Option<&str> {
 
 /// Opening the page asks every endpoint whose list is stale, all at once.
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
+    prune(&st);
     let now = (st.store.clock)();
     let integ = st.settings.current();
     let stale = integ.ai.endpoints.iter().filter(|e| st.ai.catalog.stale(e, now));
@@ -581,14 +590,16 @@ async fn make_default(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<Stri
     answer(&st, Draft::default(), vec![]).await
 }
 
+/// Drops removals whose Undo window has ended (a removed endpoint's key with them).
+fn prune(st: &AppState) {
+    st.ai.removed.lock().unwrap_or_else(PoisonError::into_inner).retain(|_, (at, _)| at.elapsed() < Accounts::UNDO);
+}
+
 /// Keeps `r` for Undo and answers the section with the Undo notice.
 async fn removed(st: &AppState, label: &str, r: Removed) -> Result<Response, Error> {
+    prune(st);
     let token = format!("{}{}", new_id(), new_id());
-    {
-        let mut g = st.ai.removed.lock().unwrap_or_else(PoisonError::into_inner);
-        g.retain(|_, (at, _)| at.elapsed() < Accounts::UNDO);
-        g.insert(token.clone(), (Instant::now(), r));
-    }
+    st.ai.removed.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), (Instant::now(), r));
     let undo = Button::default("Undo")
         .attrs(HxAttrs::post(format!("/integrations/ai/restore/{token}")).target("#ai-settings").swap("outerHTML"));
     let notice = Notice::success(format!("Removed '{label}'")).action(undo).autohide(oc_kit::trash::UNDO_MS);
@@ -663,7 +674,8 @@ async fn remove_prompt(State(st): State<AppState>, _ctx: Ctx, Path(name): Path<S
 async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String>) -> Result<Response, Error> {
     let r = {
         let mut g = st.ai.removed.lock().unwrap_or_else(PoisonError::into_inner);
-        g.remove(&token).filter(|(at, _)| at.elapsed() < Accounts::UNDO).map(|(_, r)| r)
+        g.retain(|_, (at, _)| at.elapsed() < Accounts::UNDO);
+        g.remove(&token).map(|(_, r)| r)
     };
     let Some(r) = r else {
         return answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]).await;

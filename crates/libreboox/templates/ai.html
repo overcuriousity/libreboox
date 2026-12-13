@@ -66,13 +66,12 @@
     {%- else %}
     <div class="oc-table-wrap">
     <table class="oc-table">
-    <thead><tr><th scope="col">Name</th><th scope="col">Endpoint model</th><th scope="col">Endpoint</th><th scope="col">Default</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">Endpoint model</th><th scope="col">Default</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
     <tbody>
     {%- for m in models %}
     <tr>
     <td>{{ m.name }}</td>
     <td class="oc-mono">{{ m.upstream }}</td>
-    <td>{{ m.endpoint }}</td>
     <td>{% if m.default %}Default{% endif %}</td>
     <td class="oc-col-actions"><span class="oc-row">{% if !m.default %}<button type="button" class="oc-btn" hx-post="/integrations/ai/models/{{ m.id }}/default" hx-target="#ai-settings" hx-swap="outerHTML">Make default</button>{% endif %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/models/{{ m.id }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span></td>
     </tr>

@@ -563,9 +563,76 @@ async fn add_endpoint_enumerates_models() {
     let host = two.url.trim_start_matches("http://").split('/').next().unwrap().replace(':', "&#58;");
     assert!(page.contains("<optgroup label=\"One\">"), "{page}");
     assert!(page.contains(&format!("<optgroup label=\"{host}\">")), "{page}");
-    for m in ["c", "v", "big"] {
+    // With two endpoints each option names its endpoint too.
+    for m in ["c · One", "v · One", &format!("big · {host}")] {
         assert!(page.contains(&format!(">{m}</option>")), "{m}: {page}");
     }
+}
+
+/// The desktop menu shows no group headings: with more than one endpoint every model, offered or
+/// not, in the selects and in the tablet model table, carries its endpoint's label; with one it
+/// does not.
+#[tokio::test]
+async fn option_text_names_endpoint_only_with_two() {
+    let home = FakeAi::start();
+    home.serve_models(Script::Models(vec!["gpt-4o"]));
+    let work = FakeAi::start();
+    work.serve_models(Script::Models(vec!["gpt-4o"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&home.url, "", "Home").await;
+    let id = h.id_of(&home.url);
+    h.choose(&[("chat", &opt(&id, "old"))]).await;
+    h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", &opt(&id, "gpt-4o"))])).await;
+    let page = h.page().await;
+    assert!(page.contains(">gpt-4o</option>") && page.contains(" selected>old (not offered now)</option>"), "{page}");
+    assert!(page.contains(">gpt-4o</td>"), "{page}");
+    assert!(!page.contains("· Home"), "{page}");
+
+    h.add(&work.url, "", "Work").await;
+    let page = h.page().await;
+    for t in ["gpt-4o · Home", "gpt-4o · Work"] {
+        assert!(page.contains(&format!(">{t}</option>")), "{t}: {page}");
+    }
+    assert!(page.contains(" selected>old (not offered now) · Home</option>"), "{page}");
+    assert!(page.contains(">gpt-4o · Home</td>"), "the tablet model table: {page}");
+}
+
+/// Decodes the character references the page writes in attribute values.
+fn unescape(s: &str) -> String {
+    s.replace("&#10;", "\n")
+        .replace("&#58;", ":")
+        .replace("&#39;", "'")
+        .replace("&#34;", "\"")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// An option `value` taken from the rendered page, posted back as the browser would, is saved.
+#[tokio::test]
+async fn rendered_option_value_round_trips() {
+    let home = FakeAi::start();
+    home.serve_models(Script::Models(vec!["c"]));
+    let work = FakeAi::start();
+    work.serve_models(Script::Models(vec!["llama3:8b"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&home.url, "", "Home").await;
+    h.add(&work.url, "", "Work").await;
+    let page = h.page().await;
+    let chat = page.split("name=\"chat\"").nth(1).unwrap();
+    let chat = &chat[..chat.find("</select>").unwrap()];
+    let option = chat
+        .split("<option value=\"")
+        .find(|o| o.contains(">llama3&#58;8b · Work</option>") || o.contains(">llama3:8b · Work</option>"));
+    let option = option.unwrap_or_else(|| panic!("{chat}"));
+    let value = unescape(&option[..option.find('"').unwrap()]);
+    // Browsers send the line break as CRLF.
+    let html = h.choose(&[("chat", &value.replace('\n', "\r\n"))]).await;
+    assert!(html.contains("Saved"), "{html}");
+    assert_eq!(h.ai().models.chat, Some(ModelRef::new(h.id_of(&work.url), "llama3:8b")));
 }
 
 #[tokio::test]
@@ -590,7 +657,7 @@ async fn feature_model_select_roundtrip() {
     assert_eq!((m.translation, m.summary, m.minutes), (None, None, None));
     assert_eq!(upstream(&h.st, Feature::Translation).await.unwrap().unwrap().1, "c", "falls back to Chat");
     let page = h.page().await;
-    for (sel, model) in [("chat", "c"), ("vision", "v"), ("transcription", "w")] {
+    for (sel, model) in [("chat", "c · One"), ("vision", "v · One"), ("transcription", "w · Two")] {
         let s = page.split(&format!("name=\"{sel}\"")).nth(1).unwrap();
         let s = &s[..s.find("</select>").unwrap()];
         assert!(s.contains(&format!(" selected>{model}</option>")), "{sel}: {s}");
