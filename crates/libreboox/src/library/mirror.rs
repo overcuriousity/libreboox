@@ -421,8 +421,9 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     };
     let size = i64::try_from(f.size).map_err(|_| Fail::Other("The file is too large.".into()))?;
     let modified = f.modified.and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok());
-    // A write-back copy whose PUT result was not stored: decided by its bytes after the download.
-    let mut pending = None;
+    // A write-back copy that changed: libreboox's own bytes (a write whose result was not stored,
+    // or one whose PUT answer and listing disagree) or someone else's, decided after the download.
+    let mut ours = None;
     let old = st.store.library_file(account, &f.path).await?;
     if let Some(old) = &old {
         let same = match &f.etag {
@@ -435,8 +436,8 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         if let Some(w) = st.store.library_write(account, &f.path).await?
             && w.state != CONFLICT
         {
-            if w.pending_sha256.is_some() {
-                pending = Some(w);
+            if w.pending_sha256.is_some() || w.written_sha256.is_some() {
+                ours = Some(w);
             } else if w.written_at.is_some() {
                 conflict(st, w, &f.name).await?;
             }
@@ -468,12 +469,20 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         }
     };
     let book_size = i64::try_from(len).map_err(|_| Fail::Other("The file is too large.".into()))?;
-    if let (Some(w), Some(old)) = (pending, &old) {
-        if w.pending_sha256.as_deref() == Some(sha.as_str()) {
+    if let (Some(w), Some(old)) = (ours, &old) {
+        let pending = w.pending_sha256.as_deref() == Some(sha.as_str());
+        if pending || w.written_sha256.as_deref() == Some(sha.as_str()) {
             // libreboox's own write: the row takes the new state and keeps the original's hash.
             st.store.upsert_library_file(&row(old.sha256.clone(), old.note.as_deref())).await?;
-            let at = w.written_at.unwrap_or_else(|| now_ms(st));
-            let w = WriteRow { state: WRITTEN.into(), error: None, written_at: Some(at), pending_sha256: None, ..w };
+            let w = if pending {
+                let at = w.written_at.unwrap_or_else(|| now_ms(st));
+                WriteRow { written_at: Some(at), written_sha256: Some(sha.clone()), ..w }
+            } else {
+                // The last write that landed; an attempt after it (if any) did not.
+                let sig = if w.pending_sha256.is_some() { None } else { w.written_sig.clone() };
+                WriteRow { written_sig: sig, ..w }
+            };
+            let w = WriteRow { state: WRITTEN.into(), error: None, pending_sha256: None, ..w };
             st.store.upsert_library_write(&w).await?;
             tracing::info!("Write-back: {:?} holds libreboox's last write", f.name);
             return Ok(Outcome::Unchanged);

@@ -8,9 +8,11 @@
 //! is uploaded to each copy with `PUT` and `If-Match: <the ETag libreboox last saw or wrote>`.
 //! After a write the file's new ETag (from the PUT's answer, else a PROPFIND) and size go into its
 //! `library_file` row, which keeps the original's SHA-256, so the mirror sees the file as unchanged.
-//! Each PUT is journalled first with the SHA-256 of the uploaded bytes (`pending_sha256`): if the
-//! result is not stored (a failed PROPFIND, a stop), the next tick only reads the state, or the
-//! mirror recognises the bytes as libreboox's own; neither a conflict nor a new book follows.
+//! Each PUT is journalled first with the SHA-256 of the uploaded bytes (`pending_sha256`), and the
+//! last write that landed keeps its hash (`written_sha256`): when a listing shows a change, the
+//! mirror downloads the file and recognises libreboox's own bytes (a write whose result was not
+//! stored, or a server whose PUT answer and listing disagree), so neither a conflict nor a new book
+//! follows. Anything else is someone else's change.
 //! A copy that appears later in a write-back folder is written at the next tick.
 //!
 //! A 412 marks the copy `conflict` and nothing is written to it again; the mirror then adds the
@@ -43,9 +45,9 @@ pub const NO_ETAG: &str = "This server gives no ETag; libreboox cannot write saf
 pub const CHANGED: &str = "Changed on the WebDAV server, not written back.";
 /// libreboox's stored copy of the book is missing or not the original.
 pub const UNREADABLE: &str = "The stored book could not be read.";
-/// A PUT was answered, but the file's new state could not be read yet; the next tick reads it
-/// (and never uploads again for it).
-pub const STAT_PENDING: &str = "Written; its new state could not be read yet.";
+/// A PUT was answered, but the file's new state could not be read; the next mirror pass confirms
+/// it by its bytes. Nothing is uploaded to the copy until then.
+pub const STAT_PENDING: &str = "Written; the next library check confirms it.";
 /// A PUT that was journalled never reached the server.
 pub const UNFINISHED: &str = "The last write did not finish.";
 
@@ -164,8 +166,8 @@ impl Copy {
     }
 }
 
-/// The copy's next journal row: `state` and `error`, the signature and time kept from `prev`, no
-/// pending upload. Callers override the rest.
+/// The copy's next journal row: `state` and `error`, the signature, time and last written hash kept
+/// from `prev`, no pending upload. Callers override the rest.
 fn next(file: &FileRow, book: &str, prev: Option<&WriteRow>, state: &str, error: Option<&str>) -> WriteRow {
     WriteRow {
         account: file.account.clone(),
@@ -176,6 +178,7 @@ fn next(file: &FileRow, book: &str, prev: Option<&WriteRow>, state: &str, error:
         written_sig: prev.and_then(|w| w.written_sig.clone()),
         written_at: prev.and_then(|w| w.written_at),
         pending_sha256: None,
+        written_sha256: prev.and_then(|w| w.written_sha256.clone()),
     }
 }
 
@@ -198,28 +201,22 @@ fn millis(t: Option<time::OffsetDateTime>) -> Option<i64> {
     t.and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok())
 }
 
-/// A copy with a PUT whose result was not stored (`pending_sha256`). One PROPFIND decides:
-/// - after a PUT that was answered but not followed by a readable state ([`STAT_PENDING`]), the
-///   file is ours: its state is stored and the copy counts as written;
-/// - an unchanged ETag means the PUT never landed: the copy is written as usual;
-/// - otherwise the copy waits: the next mirror pass compares the file's bytes with the pending
-///   hash and either adopts it or marks a conflict.
+/// A copy with a PUT whose result was not stored (`pending_sha256`). A PROPFIND is never trusted
+/// to say the file is ours (someone may have changed it since): only the mirror's download, whose
+/// bytes must match the pending hash, adopts a write. Here one PROPFIND only tells a PUT that never
+/// landed (ETag unchanged): that copy is written as usual. Every other one waits for the mirror.
 async fn resolve(
     st: &AppState,
     dav: &Webdav,
     file: FileRow,
     w: WriteRow,
-    now: i64,
 ) -> Result<Option<(FileRow, WriteRow)>, Error> {
+    if w.state == ERROR && w.error.as_deref() == Some(STAT_PENDING) {
+        return Ok(None); // the PUT was answered: it landed
+    }
     let Ok(after) = dav.stat(&file.path).await else {
         return Ok(None);
     };
-    if w.state == ERROR && w.error.as_deref() == Some(STAT_PENDING) {
-        let file = store_written(st, &file, after.etag, after.size, millis(after.modified), now).await?;
-        let w = WriteRow { state: WRITTEN.into(), error: None, pending_sha256: None, ..w };
-        st.store.upsert_library_write(&w).await?;
-        return Ok(Some((file, w)));
-    }
     if after.etag.is_some() && after.etag == file.etag {
         let w = WriteRow { state: ERROR.into(), error: Some(UNFINISHED.into()), pending_sha256: None, ..w };
         st.store.upsert_library_write(&w).await?;
@@ -250,7 +247,7 @@ async fn write_book(
                 r.errors += 1;
                 continue;
             };
-            match resolve(st, &dav, file, w, now).await? {
+            match resolve(st, &dav, file, w).await? {
                 Some((f, w)) => (file, prev) = (f, Some(w)),
                 None => continue,
             }
@@ -334,14 +331,17 @@ async fn write_book(
         match dav.put_if_match(&c.file.path, &out.0, &c.etag).await {
             Ok(PutOutcome::Written(etag)) => {
                 let after = match etag {
-                    Some(etag) => Ok((Some(etag), len, None)),
+                    Some(etag) => Ok((Some(etag), len, c.file.modified)),
                     None => dav.stat(&c.file.path).await.map(|f| (f.etag, f.size, millis(f.modified))),
                 };
                 match after {
                     Ok((etag, size, modified)) => {
                         store_written(st, &c.file, etag, size, modified, now).await?;
-                        let w =
-                            WriteRow { written_at: Some(now), ..next(&c.file, book, Some(&writing), WRITTEN, None) };
+                        let w = WriteRow {
+                            written_at: Some(now),
+                            written_sha256: Some(sha.clone()),
+                            ..next(&c.file, book, Some(&writing), WRITTEN, None)
+                        };
                         st.store.upsert_library_write(&w).await?;
                         tracing::info!("Write-back: wrote the handwriting into {:?}", name(&c.file.path));
                         r.written += 1;

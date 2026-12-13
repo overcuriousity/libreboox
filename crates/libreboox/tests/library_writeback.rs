@@ -49,6 +49,8 @@ struct Dav {
     put_no_etag: bool,
     /// A PROPFIND at Depth 0 answers 500.
     stat_fails: bool,
+    /// The PUT answer's ETag differs in form from the listing's.
+    put_etag_other_form: bool,
 }
 
 type Shared = Arc<Mutex<Dav>>;
@@ -146,7 +148,13 @@ async fn dav_handler(dav: Shared, req: Request) -> Response {
             }
             d.next_etag += 1;
             let etag = format!("w{}", d.next_etag);
-            let header = d.put_no_etag.then_some(()).map_or_else(|| Some(format!("\"{etag}\"")), |()| None);
+            let header = if d.put_no_etag {
+                None
+            } else if d.put_etag_other_form {
+                Some(format!("\"{etag}-put\""))
+            } else {
+                Some(format!("\"{etag}\""))
+            };
             d.files.insert(rel, (body, etag));
             match header {
                 Some(h) => (StatusCode::NO_CONTENT, [(header::ETAG, h)]).into_response(),
@@ -753,17 +761,20 @@ async fn stat_failure_after_put_no_duplicate() {
     tick(&t.st).await;
     assert_eq!(t.puts().len(), 1);
 
-    // The next tick only reads the state.
+    // A readable state is not trusted either: no upload, the copy waits for the mirror.
     t.dav.lock().unwrap().stat_fails = false;
     t.advance(60);
     tick(&t.st).await;
     assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/stat.pdf").await, Some(("error".into(), Some(STAT_PENDING.into()))));
+    // The mirror downloads the file and knows its own bytes.
+    assert_eq!(pass(&t.st).await.new_books, 0);
     assert_eq!(t.write_state("wb/stat.pdf").await, Some(("written".into(), None)));
     let row = t.st.store.library_file("nc1", "wb/stat.pdf").await.unwrap().unwrap();
     assert_eq!(row.etag.as_deref(), Some("\"w1\""));
     let gets = t.gets().len();
     assert_eq!(pass(&t.st).await.new_books, 0);
-    assert_eq!(t.gets().len(), gets);
+    assert_eq!(t.gets().len(), gets, "settled: no download");
 
     // Again, but the mirror passes before the state can be read: it knows its own bytes.
     t.dav.lock().unwrap().stat_fails = true;
@@ -800,6 +811,7 @@ async fn crash_after_put_adopted_on_next_pass() {
             written_sig: Some("sig".into()),
             written_at: before_write.as_ref().and_then(|w| w.written_at),
             pending_sha256: Some(sha(&t.file("wb/crash.pdf"))),
+            written_sha256: before_write.as_ref().and_then(|w| w.written_sha256.clone()),
         };
         t.st.store.upsert_library_write(&w).await.unwrap();
     };
@@ -848,4 +860,60 @@ async fn late_copy_written() {
     t.advance(60);
     tick(&t.st).await;
     assert_eq!(t.puts().len(), 2);
+}
+
+#[tokio::test]
+async fn stat_pending_foreign_edit_not_adopted() {
+    let doc = pdf("foreign");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/f.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/f.pdf").await;
+    {
+        let mut d = t.dav.lock().unwrap();
+        d.put_no_etag = true;
+        d.stat_fails = true;
+    }
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/f.pdf").await, Some(("error".into(), Some(STAT_PENDING.into()))));
+    // A collaborator edits the file before libreboox can read its state.
+    let theirs = pdf("foreign, their edit");
+    t.set_file("wb/f.pdf", theirs.clone(), "f1");
+    t.dav.lock().unwrap().stat_fails = false;
+    t.advance(60);
+    tick(&t.st).await;
+    let r = pass(&t.st).await;
+    assert_eq!(r.new_books, 1, "their file is a new book");
+    assert_eq!(t.write_state("wb/f.pdf").await, Some(("conflict".into(), Some(CHANGED.into()))));
+    t.stroke(&book, &key, 2).await;
+    t.settle().await;
+    t.advance(60);
+    tick(&t.st).await;
+    assert_eq!(t.puts().len(), 1, "their edit is never overwritten");
+    assert_eq!(t.file("wb/f.pdf"), theirs);
+}
+
+#[tokio::test]
+async fn put_etag_differs_from_listing_adopted() {
+    let doc = pdf("forms");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/forms.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/forms.pdf").await;
+    t.dav.lock().unwrap().put_etag_other_form = true;
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    let r = pass(&t.st).await;
+    assert_eq!(r.new_books, 0);
+    assert_eq!(t.books().await.len(), 1);
+    assert_eq!(t.write_state("wb/forms.pdf").await, Some(("written".into(), None)));
+    let row = t.st.store.library_file("nc1", "wb/forms.pdf").await.unwrap().unwrap();
+    assert_eq!((row.etag.as_deref(), row.sha256.as_deref()), (Some("\"w1\""), Some(sha(&doc).as_str())));
+    // Written again with the listing's ETag.
+    t.stroke(&book, &key, 2).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 2);
+    assert_eq!(t.write_state("wb/forms.pdf").await, Some(("written".into(), None)));
+    assert_eq!(annotations(&t.file("wb/forms.pdf")), ["libreboox:s1", "libreboox:s2"]);
 }
