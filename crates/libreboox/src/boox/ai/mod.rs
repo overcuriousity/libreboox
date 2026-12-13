@@ -34,6 +34,13 @@
 //! [`handle`] records each JSON answer (its `ToTablet` entry). A feature that reads a body another
 //! way (multipart, audio) records its own `Omitted` entry.
 //!
+//! # Streamed bodies
+//!
+//! [`handle`] refuses only a body whose *declared* length is over the limit. A body read without
+//! [`read_json`] / [`read_form`] (the [`FILES`] multipart, audio) must be capped chunk by chunk by
+//! its reader: [`capped`] with `limit("files")` / `limit("audio")` (or [`read_capped`] to read it
+//! into memory), so a chunked body without `Content-Length` cannot pass the cap.
+//!
 //! Nothing here logs a body, a prompt, an answer, a URL with its query, a key or a device id.
 
 pub mod asr;
@@ -47,6 +54,7 @@ pub mod store;
 pub mod translate;
 
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -70,7 +78,7 @@ use crate::app::AppState;
 
 /// Which feature file answers a route. (Not `settings::Feature`, which names upstream models.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Feature {
+pub enum Handler {
     /// `modelConfig`, `ai/prompt/list` (`lists.rs`).
     Lists,
     /// Conversation storage and `users/anonymousId` (`conversations.rs`).
@@ -89,7 +97,7 @@ pub enum Feature {
     Asr,
 }
 
-impl Feature {
+impl Handler {
     /// The feature's name, also its [`LIMITS`] key.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -110,36 +118,36 @@ pub const FILES: &str = "/compatible-mode/v1/files";
 
 /// Every AI route: method, path pattern (API-relative; `{id}` is one non-empty segment), feature.
 #[rustfmt::skip]
-pub const ROUTES: &[(&str, &str, Feature)] = &[
-    ("POST", "/service/sendMessageWithStream", Feature::Chat),
-    ("POST", "/service/ai/reading", Feature::Reading),
-    ("POST", "/service/translateViaStream", Feature::Translate),
-    ("POST", "/service/translate", Feature::Translate),
-    ("GET", "/service/ai/modelConfig", Feature::Lists),
-    ("GET", "/ai/prompt/list", Feature::Lists),
-    ("GET", "/service/ai/conversation", Feature::Conversations),
-    ("POST", "/service/ai/conversation", Feature::Conversations),
-    ("DELETE", "/service/ai/conversation", Feature::Conversations),
-    ("PUT", "/service/ai/conversation/{id}", Feature::Conversations),
-    ("DELETE", "/service/ai/conversation/{id}", Feature::Conversations),
-    ("GET", "/service/ai/conversation/{id}/record", Feature::Conversations),
-    ("POST", "/service/ai/conversation/{id}/interrupt", Feature::Conversations),
-    ("DELETE", "/service/ai/conversation/{id}/record/{id}", Feature::Conversations),
-    ("GET", "/users/anonymousId", Feature::Conversations),
-    ("GET", "/bookparse/usageInfo", Feature::BookParse),
-    ("GET", "/bookparse/log", Feature::BookParse),
-    ("GET", "/bookparse/query", Feature::BookParse),
-    ("GET", "/bookparse/record/{id}", Feature::BookParse),
-    ("POST", "/bookparse/activate", Feature::BookParse),
-    ("POST", "/bookparse/async", Feature::BookParse),
-    ("POST", FILES, Feature::BookParse),
-    ("GET", "/service/ai/meetings/options", Feature::Minutes),
-    ("GET", "/service/ai/meetings/queryMinutes", Feature::Minutes),
-    ("POST", "/service/ai/meetings/minutes", Feature::Minutes),
-    ("GET", "/service/asr/languages", Feature::Asr),
-    ("POST", "/service/asr/createTask", Feature::Asr),
-    ("POST", "/service/asr/getTask", Feature::Asr),
-    ("GET", "/service/asr/result/{id}", Feature::Asr),
+pub const ROUTES: &[(&str, &str, Handler)] = &[
+    ("POST", "/service/sendMessageWithStream", Handler::Chat),
+    ("POST", "/service/ai/reading", Handler::Reading),
+    ("POST", "/service/translateViaStream", Handler::Translate),
+    ("POST", "/service/translate", Handler::Translate),
+    ("GET", "/service/ai/modelConfig", Handler::Lists),
+    ("GET", "/ai/prompt/list", Handler::Lists),
+    ("GET", "/service/ai/conversation", Handler::Conversations),
+    ("POST", "/service/ai/conversation", Handler::Conversations),
+    ("DELETE", "/service/ai/conversation", Handler::Conversations),
+    ("PUT", "/service/ai/conversation/{id}", Handler::Conversations),
+    ("DELETE", "/service/ai/conversation/{id}", Handler::Conversations),
+    ("GET", "/service/ai/conversation/{id}/record", Handler::Conversations),
+    ("POST", "/service/ai/conversation/{id}/interrupt", Handler::Conversations),
+    ("DELETE", "/service/ai/conversation/{id}/record/{id}", Handler::Conversations),
+    ("GET", "/users/anonymousId", Handler::Conversations),
+    ("GET", "/bookparse/usageInfo", Handler::BookParse),
+    ("GET", "/bookparse/log", Handler::BookParse),
+    ("GET", "/bookparse/query", Handler::BookParse),
+    ("GET", "/bookparse/record/{id}", Handler::BookParse),
+    ("POST", "/bookparse/activate", Handler::BookParse),
+    ("POST", "/bookparse/async", Handler::BookParse),
+    ("POST", FILES, Handler::BookParse),
+    ("GET", "/service/ai/meetings/options", Handler::Minutes),
+    ("GET", "/service/ai/meetings/queryMinutes", Handler::Minutes),
+    ("POST", "/service/ai/meetings/minutes", Handler::Minutes),
+    ("GET", "/service/asr/languages", Handler::Asr),
+    ("POST", "/service/asr/createTask", Handler::Asr),
+    ("POST", "/service/asr/getTask", Handler::Asr),
+    ("GET", "/service/asr/result/{id}", Handler::Asr),
 ];
 
 /// Whether `pattern` matches `key` segment by segment (`{id}`: any non-empty segment).
@@ -156,12 +164,12 @@ fn matches(pattern: &str, key: &str) -> bool {
 }
 
 /// The route `key` (API-relative path, or [`FILES`]) matches for `method`: its pattern and feature.
-pub fn route(method: &Method, key: &str) -> Option<(&'static str, Feature)> {
+pub fn route(method: &Method, key: &str) -> Option<(&'static str, Handler)> {
     ROUTES.iter().find(|(m, p, _)| method.as_str() == *m && matches(p, key)).map(|(_, p, f)| (*p, *f))
 }
 
 /// The feature that answers `method` and `key`, if libreboox answers it (see [`ROUTES`]).
-pub fn owns(method: &Method, key: &str) -> Option<Feature> {
+pub fn owns(method: &Method, key: &str) -> Option<Handler> {
     route(method, key).map(|(_, f)| f)
 }
 
@@ -181,7 +189,7 @@ pub fn segment(key: &str, n: usize) -> Option<String> {
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
 
-/// Body limits (SEC-12) by feature ([`Feature::as_str`]), plus `files` (the book upload, streamed
+/// Body limits (SEC-12) by feature ([`Handler::as_str`]), plus `files` (the book upload, streamed
 /// to disk), `image` (one image read from the own store) and `audio` (one recording read from
 /// it). Over a body limit is a `413` envelope.
 pub const LIMITS: &[(&str, usize)] = &[
@@ -306,7 +314,84 @@ fn record_omitted(cap: &Capture, route: &'static str, parts_headers: &HeaderMap,
     });
 }
 
-/// The whole body, at most `max` bytes: `413` over it, `400` when it breaks off.
+/// Why [`read_capped`] stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CapError {
+    /// More than the cap arrived; the bytes counted when it was noticed.
+    TooLarge(u64),
+    /// The body broke off.
+    Broken,
+}
+
+impl CapError {
+    /// The tablet's answer: `413` or `400` in the envelope.
+    pub fn response(self) -> Response {
+        match self {
+            Self::TooLarge(_) => too_large(),
+            Self::Broken => bad_request(),
+        }
+    }
+}
+
+/// Reads a whole body into memory, at most `max` bytes, counting chunk by chunk (a body with no
+/// declared length is cut off as soon as it passes the cap).
+pub async fn read_capped(body: Body, max: usize) -> Result<Bytes, CapError> {
+    let mut buf = Vec::new();
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| CapError::Broken)?;
+        if buf.len() + chunk.len() > max {
+            return Err(CapError::TooLarge((buf.len() + chunk.len()) as u64));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(Bytes::from(buf))
+}
+
+/// Set by [`capped`] when its body passed the cap.
+#[derive(Debug, Clone, Default)]
+pub struct CapFlag(Arc<AtomicBool>);
+
+impl CapFlag {
+    /// Whether the capped body went over its cap (then answer `413`, not `400`).
+    pub fn exceeded(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// `body` passed through, chunk by chunk, but ending in an error once more than `max` bytes went
+/// by. For bodies streamed to disk or into a parser (the [`FILES`] multipart with
+/// `limit("files")`, audio with `limit("audio")`): give the returned body to the consumer (for
+/// multipart: `Request::from_parts(parts, body)` into `axum::extract::Multipart`); when it fails,
+/// [`CapFlag::exceeded`] says whether the cap was the reason.
+pub fn capped(body: Body, max: usize) -> (Body, CapFlag) {
+    let flag = CapFlag::default();
+    let set = flag.clone();
+    let state = (body.into_data_stream(), 0usize, false);
+    let stream = futures_util::stream::unfold(state, move |(mut s, seen, done)| {
+        let set = set.clone();
+        async move {
+            if done {
+                return None;
+            }
+            match s.next().await? {
+                Ok(chunk) if seen + chunk.len() > max => {
+                    set.0.store(true, Ordering::SeqCst);
+                    Some((Err(std::io::Error::other("the body is over its limit")), (s, seen, true)))
+                }
+                Ok(chunk) => {
+                    let seen = seen + chunk.len();
+                    Some((Ok(chunk), (s, seen, false)))
+                }
+                Err(_) => Some((Err(std::io::Error::other("the body broke off")), (s, seen, true))),
+            }
+        }
+    });
+    (Body::from_stream(stream), flag)
+}
+
+/// The whole body, at most `max` bytes: `413` over it (declared or counted), `400` when it breaks
+/// off. Over the cap is recorded for capture as `Omitted`.
 async fn read_body(st: &AppState, route: &'static str, req: Request, max: usize) -> Result<(Parts, Bytes), Response> {
     let declared = declared_len(&req);
     let (parts, body) = req.into_parts();
@@ -315,19 +400,15 @@ async fn read_body(st: &AppState, route: &'static str, req: Request, max: usize)
         record_omitted(cap, route, &parts.headers, n);
         return Err(too_large());
     }
-    let mut buf = Vec::new();
-    let mut stream = body.into_data_stream();
-    while let Some(chunk) = stream.next().await {
-        let Ok(chunk) = chunk else {
-            return Err(bad_request());
-        };
-        if buf.len() + chunk.len() > max {
-            record_omitted(cap, route, &parts.headers, (buf.len() + chunk.len()) as u64);
-            return Err(too_large());
+    match read_capped(body, max).await {
+        Ok(bytes) => Ok((parts, bytes)),
+        Err(e) => {
+            if let CapError::TooLarge(n) = e {
+                record_omitted(cap, route, &parts.headers, n);
+            }
+            Err(e.response())
         }
-        buf.extend_from_slice(&chunk);
     }
-    Ok((parts, Bytes::from(buf)))
 }
 
 /// Reads a JSON body of at most `max` bytes (use [`limit`]) and parses it as `T`: `413` over the
@@ -446,6 +527,11 @@ impl NdjsonTx {
     pub fn is_closed(&self) -> bool {
         self.tx.is_closed()
     }
+
+    /// Completes when the tablet has gone: a `tokio::select!` branch that stops the upstream call.
+    pub async fn closed(&self) {
+        self.tx.closed().await;
+    }
 }
 
 /// One `AssistantResponseInfo` line (R§1):
@@ -542,14 +628,14 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
         return captured(st, pattern, too_large()).await;
     }
     let res = match feature {
-        Feature::Lists => lists::handle(st, key, req).await,
-        Feature::Conversations => conversations::handle(st, key, req).await,
-        Feature::Chat => chat::handle(st, key, req).await,
-        Feature::Reading => reading::handle(st, key, req).await,
-        Feature::Translate => translate::handle(st, key, req).await,
-        Feature::BookParse => bookparse::handle(st, key, req).await,
-        Feature::Minutes => minutes::handle(st, key, req).await,
-        Feature::Asr => asr::handle(st, key, req).await,
+        Handler::Lists => lists::handle(st, key, req).await,
+        Handler::Conversations => conversations::handle(st, key, req).await,
+        Handler::Chat => chat::handle(st, key, req).await,
+        Handler::Reading => reading::handle(st, key, req).await,
+        Handler::Translate => translate::handle(st, key, req).await,
+        Handler::BookParse => bookparse::handle(st, key, req).await,
+        Handler::Minutes => minutes::handle(st, key, req).await,
+        Handler::Asr => asr::handle(st, key, req).await,
     };
     captured(st, pattern, res).await
 }
@@ -600,17 +686,17 @@ mod tests {
     #[test]
     fn routes_match_whole_segments() {
         let m = |s: &str| Method::from_bytes(s.as_bytes()).unwrap();
-        assert_eq!(owns(&m("POST"), "/service/sendMessageWithStream"), Some(Feature::Chat));
+        assert_eq!(owns(&m("POST"), "/service/sendMessageWithStream"), Some(Handler::Chat));
         assert_eq!(owns(&m("GET"), "/service/sendMessageWithStream"), None);
         assert_eq!(
             route(&m("DELETE"), "/service/ai/conversation/a/record/b"),
-            Some(("/service/ai/conversation/{id}/record/{id}", Feature::Conversations))
+            Some(("/service/ai/conversation/{id}/record/{id}", Handler::Conversations))
         );
         assert_eq!(owns(&m("DELETE"), "/service/ai/conversation//record/b"), None);
         assert_eq!(owns(&m("GET"), "/service/ai/conversation/a/record/b"), None);
         assert_eq!(owns(&m("GET"), "/service/asr/result/"), None);
         assert_eq!(owns(&m("GET"), "/service/asr/result/x/y"), None);
-        assert_eq!(owns(&m("POST"), FILES), Some(Feature::BookParse));
+        assert_eq!(owns(&m("POST"), FILES), Some(Handler::BookParse));
         assert_eq!(owns(&m("POST"), "/service/ai/meetings/push"), None);
         assert!(open_route("/service/asr/result/{id}") && open_route(FILES) && open_route("/service/ai/modelConfig"));
         assert!(!open_route("/service/ai/conversation"));
@@ -652,6 +738,56 @@ mod tests {
         assert_eq!(image_mime("", b"RIFF\0\0\0\0WEBPVP8 ").as_deref(), Some("image/webp"));
         assert_eq!(image_mime("text/html", b"<html>"), None);
         assert_eq!(image_mime("image/", b"x"), None);
+    }
+
+    fn chunked(sizes: &[usize]) -> Body {
+        let chunks: Vec<Result<Bytes, std::io::Error>> =
+            sizes.iter().map(|n| Ok(Bytes::from(vec![b'x'; *n]))).collect();
+        Body::from_stream(futures_util::stream::iter(chunks))
+    }
+
+    #[tokio::test]
+    async fn read_capped_counts_chunks_without_a_declared_length() {
+        assert_eq!(chunked(&[100, 100]).size_hint().exact(), None);
+        assert_eq!(read_capped(chunked(&[100, 100]), 200).await.unwrap().len(), 200);
+        assert_eq!(read_capped(chunked(&[100, 100, 1]), 200).await, Err(CapError::TooLarge(201)));
+        let (body, flag) = capped(chunked(&[100, 100]), 200);
+        assert_eq!(axum::body::to_bytes(body, usize::MAX).await.unwrap().len(), 200);
+        assert!(!flag.exceeded());
+        let (body, flag) = capped(chunked(&[150, 150]), 200);
+        assert!(axum::body::to_bytes(body, usize::MAX).await.is_err());
+        assert!(flag.exceeded());
+    }
+
+    /// `read_body` (through `read_json`) on a chunked body with no `Content-Length`: `413` past
+    /// the cap, the body below it parsed.
+    #[tokio::test]
+    async fn read_body_caps_a_chunked_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("libreboox.toml");
+        let toml = format!(
+            "public_url = \"https://libreboox.test\"\ndata_dir = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:9\"\n",
+            dir.path().join("data")
+        );
+        std::fs::write(&path, toml).unwrap();
+        let st = AppState::open(crate::config::load(&path).unwrap()).await.unwrap();
+        let req = |body: Body| Request::builder().method(Method::POST).uri("/x").body(body).unwrap();
+        let r = read_json::<Value>(&st, "/x", req(chunked(&[1024, 1024, 1])), 2048).await.unwrap_err();
+        assert_eq!(r.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let small = Body::from_stream(futures_util::stream::iter([
+            Ok::<_, std::io::Error>(Bytes::from_static(b"{\"a\":")),
+            Ok(Bytes::from_static(b"1}")),
+        ]));
+        let (_, v) = read_json::<Value>(&st, "/x", req(small), 2048).await.unwrap();
+        assert_eq!(v, json!({"a": 1}));
+        let broken = Body::from_stream(futures_util::stream::iter([
+            Ok(Bytes::from_static(b"{")),
+            Err(std::io::Error::other("cut")),
+        ]));
+        assert_eq!(
+            read_json::<Value>(&st, "/x", req(broken), 2048).await.unwrap_err().status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 
     #[tokio::test]

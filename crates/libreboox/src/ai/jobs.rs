@@ -5,7 +5,10 @@
 //! the work to [`spawn`]; the tablet polls [`Store::ai_job`]. Jobs run one at a time
 //! (`AiState.jobs`). At start every unfinished job is marked failed
 //! ([`Store::ai_jobs_fail_unfinished`]); jobs and uploaded files older than [`RETENTION`] are
-//! deleted at start and every [`PRUNE_EVERY`] ([`Store::ai_prune`]).
+//! deleted at start and every [`PRUNE_EVERY`] ([`Store::ai_prune`]), by the store's clock.
+//!
+//! A job has no overall deadline of its own: its upstream calls are bounded by `Timings::total`
+//! (600 s each), and a job making several calls (a long book) may take a multiple of that.
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -297,13 +300,18 @@ where
     });
 }
 
-/// Fails unfinished jobs and prunes old ones once (at start), then prunes every [`PRUNE_EVERY`] in
-/// the background.
-pub async fn start(store: &Store) -> Result<(), Error> {
+/// Marks unfinished jobs failed (run in `AppState::open`; no job survives a restart).
+pub async fn fail_unfinished(store: &Store) -> Result<(), Error> {
     let failed = store.ai_jobs_fail_unfinished().await?;
     if failed > 0 {
         tracing::info!("Marked {failed} unfinished AI job(s) failed after the restart");
     }
+    Ok(())
+}
+
+/// Prunes old jobs and files once now, then every [`PRUNE_EVERY`] in the background. Run by
+/// `app::build` with the final store, so the prune follows the store's clock (tests inject one).
+pub async fn start_pruning(store: &Store) {
     prune_now(store).await;
     let store = store.clone();
     tokio::spawn(async move {
@@ -313,7 +321,6 @@ pub async fn start(store: &Store) -> Result<(), Error> {
             prune_now(&store).await;
         }
     });
-    Ok(())
 }
 
 async fn prune_now(store: &Store) {
