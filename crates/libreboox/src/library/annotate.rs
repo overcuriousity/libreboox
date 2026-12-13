@@ -442,8 +442,8 @@ fn load_hidden(bytes: &[u8], mut doc: Document) -> Result<(Document, Option<i64>
         }
         let offset = usize::try_from(offset).map_err(|_| REFUSED)?;
         let (table, dict) = section_dict(buf, offset).ok_or(REFUSED)?;
-        sections.push((offset, table, dict.get(b"XRefStm".as_slice()).map(|e| e.0)));
-        at = dict.get(b"Prev".as_slice()).map(|e| e.0);
+        sections.push((offset, table, dict.get(b"XRefStm".as_slice()).and_then(|e| e.value)));
+        at = dict.get(b"Prev".as_slice()).and_then(|e| e.value);
     }
     let Some(newest) = sections.iter().find_map(|s| s.2) else {
         return Ok((doc, None));
@@ -532,8 +532,18 @@ fn table_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::XrefEnt
     Some(out)
 }
 
-/// A dictionary's top-level integer entries by key: the value, and where the key's `/` is.
-type DictInts = HashMap<Vec<u8>, (i64, usize)>;
+/// A dictionary's top-level keys (decoded): each key's value when it is a plain integer, and where
+/// every occurrence of the key's `/` is. A key given twice takes its last value, as lopdf does.
+type DictInts = HashMap<Vec<u8>, DictKey>;
+
+/// One key of [`DictInts`].
+#[derive(Debug, Default)]
+struct DictKey {
+    /// The last occurrence's value, when a plain integer.
+    value: Option<i64>,
+    /// Every occurrence's `/`, in order.
+    at: Vec<usize>,
+}
 
 /// The cross-reference section at `at`: whether it is a table, and the integer entries of its
 /// dictionary (the `trailer` after a table, or the cross-reference stream's dictionary), each with
@@ -548,7 +558,12 @@ fn section_dict(buf: &[u8], at: usize) -> Option<(bool, DictInts)> {
         rest.windows(3).position(|w| w == b"obj")? + 3
     };
     let (_, dict) = parse_dict(&rest[..rest.len().min(from + DICT_WINDOW)], from, 0)?;
-    Some((table, dict.into_iter().map(|(k, (v, pos))| (k, (v, start + pos))).collect()))
+    Some((
+        table,
+        dict.into_iter()
+            .map(|(k, e)| (k, DictKey { value: e.value, at: e.at.into_iter().map(|p| start + p).collect() }))
+            .collect(),
+    ))
 }
 
 /// Renames, in `bytes` itself, the `/XRefStm` of every `trailer` dictionary in the file to
@@ -614,8 +629,8 @@ fn xrefstm_keys(bytes: &[u8]) -> Result<Vec<usize>, AnnotateError> {
         let window = &bytes[..bytes.len().min(at + DICT_WINDOW)];
         let mut reach = at;
         if let Some((end, dict)) = parse_dict_reach(window, at, 0, &mut reach) {
-            if let Some((_, pos)) = dict.get(b"XRefStm".as_slice()) {
-                renamed.insert(*pos);
+            if let Some(key) = dict.get(b"XRefStm".as_slice()) {
+                renamed.extend(&key.at);
             }
             reach = reach.max(end);
         }
@@ -632,10 +647,10 @@ fn xrefstm_keys(bytes: &[u8]) -> Result<Vec<usize>, AnnotateError> {
             return Err(UNSUPPORTED_XREF);
         }
         let (_, dict) = section_dict(buf, offset).ok_or(UNSUPPORTED_XREF)?;
-        if let Some((_, pos)) = dict.get(b"XRefStm".as_slice()) {
-            renamed.insert(head + pos);
+        if let Some(key) = dict.get(b"XRefStm".as_slice()) {
+            renamed.extend(key.at.iter().map(|p| head + p));
         }
-        at = dict.get(b"Prev".as_slice()).and_then(|(v, _)| usize::try_from(*v).ok());
+        at = dict.get(b"Prev".as_slice()).and_then(|e| e.value).and_then(|v| usize::try_from(v).ok());
     }
     Ok(renamed.into_iter().collect())
 }
@@ -794,9 +809,9 @@ fn parse_dict_reach(b: &[u8], i: usize, depth: usize, reach: &mut usize) -> Opti
         }
         let (end, key) = name(b, i + 1);
         let (next, int) = parse_value(b, end, depth, reach)?;
-        if let Some(v) = int {
-            out.insert(key, (v, i));
-        }
+        let entry: &mut DictKey = out.entry(key).or_default();
+        entry.value = int;
+        entry.at.push(i);
         i = next;
     }
 }
@@ -2227,6 +2242,11 @@ mod tests {
     /// `base` with a third party's update as a cross-reference stream (object 9) whose dictionary
     /// names a hidden stream with `/XRefSt#6d`: `bomb`, written as object 8, else the base's own.
     fn stream_update_escaped(base: &[u8], bomb: Option<Vec<u8>>) -> Vec<u8> {
+        stream_update(base, bomb, "/XRefSt#6d")
+    }
+
+    /// [`stream_update_escaped`] with the key spelled `key`.
+    fn stream_update(base: &[u8], bomb: Option<Vec<u8>>, key: &str) -> Vec<u8> {
         let num = |key: &[u8]| -> usize {
             let at = base.windows(key.len()).rposition(|w| w == key).unwrap() + key.len();
             let d: Vec<u8> =
@@ -2252,7 +2272,7 @@ mod tests {
         entry.extend(u32::try_from(at).unwrap().to_be_bytes());
         entry.extend(0u16.to_be_bytes());
         bytes.extend_from_slice(
-            format!("9 0 obj\n<</Type/XRef/Size 10/W[1 4 2]/Index[9 1]/Root 1 0 R/Prev {prev}/XRefSt#6d {xrefstm}/Length 7>>stream\n")
+            format!("9 0 obj\n<</Type/XRef/Size 10/W[1 4 2]/Index[9 1]/Root 1 0 R/Prev {prev}{key} {xrefstm}/Length 7>>stream\n")
                 .as_bytes(),
         );
         bytes.extend_from_slice(&entry);
@@ -2288,6 +2308,70 @@ mod tests {
             let written = std::fs::read(&out).unwrap();
             assert!(written.starts_with(&bytes), "padded {k}");
             assert!(!written[bytes.len()..].windows(7).any(|w| w == b"XRefSt_"), "padded {k}");
+        }
+    }
+
+    /// `bytes` with a second key `first` (e.g. `/XRefStm` or `/XRefSt#6d`) carrying the same value
+    /// put just before the last `/XRefStm` key.
+    fn duplicate_xrefstm(mut bytes: Vec<u8>, first: &str) -> Vec<u8> {
+        let at = bytes.windows(8).rposition(|w| w == b"/XRefStm").unwrap();
+        let v: Vec<u8> = bytes[at + 8..]
+            .iter()
+            .copied()
+            .skip_while(u8::is_ascii_whitespace)
+            .take_while(u8::is_ascii_digit)
+            .collect();
+        let dup = format!("{first} {}", String::from_utf8(v).unwrap());
+        bytes.splice(at..at, dup.into_bytes());
+        bytes
+    }
+
+    /// Every `/XRefStm` key of a dictionary is hidden, not only the one whose value counts: two
+    /// plain keys, or a plain then an escaped one, or an escaped then a plain one, in a table
+    /// trailer and in a cross-reference stream's dictionary.
+    #[test]
+    fn duplicate_xrefstm_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+        let s = [stroke("d", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+        let make = |form: &str, bomb: bool| {
+            let base = if bomb { hybrid() } else { hybrid_with(Xs::Predicted(12, 1, true)) };
+            match (form, bomb) {
+                ("table", true) => update_with_tail(&base, Some(zero_bomb(512))),
+                ("table", false) => update_with_tail(&base, None),
+                (_, true) => stream_update(&base, Some(zero_bomb(512)), "/XRefStm"),
+                (_, false) => stream_update(&base, None, "/XRefStm"),
+            }
+        };
+        for form in ["table", "stream"] {
+            for bomb in [true, false] {
+                let cases = [
+                    ("plain+plain", duplicate_xrefstm(make(form, bomb), "/XRefStm")),
+                    ("plain+escaped", escaped_xrefstm(duplicate_xrefstm(make(form, bomb), "/XRefStm"))),
+                    ("escaped+plain", duplicate_xrefstm(make(form, bomb), "/XRefSt#6d")),
+                ];
+                for (case, bytes) in cases {
+                    let what = format!("{form} {case} bomb={bomb}");
+                    let _ = std::fs::remove_file(&out);
+                    std::fs::write(&input, &bytes).unwrap();
+                    let started = std::time::Instant::now();
+                    let r = annotate_pdf(&input, &s, &out);
+                    assert!(
+                        started.elapsed() < std::time::Duration::from_secs(1),
+                        "{what} took {:?}",
+                        started.elapsed()
+                    );
+                    if bomb {
+                        assert!(r.is_err(), "{what}");
+                        assert!(!out.exists(), "{what}");
+                    } else {
+                        assert_eq!(r.unwrap().unplaced, 0, "{what}");
+                        let written = std::fs::read(&out).unwrap();
+                        assert!(written.starts_with(&bytes), "{what}");
+                        assert!(!written[bytes.len()..].windows(7).any(|w| w == b"XRefSt_"), "{what}");
+                    }
+                }
+            }
         }
     }
 
