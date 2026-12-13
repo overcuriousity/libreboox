@@ -207,9 +207,10 @@ async fn on_tick(st: &AppState) {
     });
     match removals {
         Ok(r) if r != RemovalReport::default() => tracing::info!(
-            "Library removal: {} book(s) removed, {} kept, {} problem(s)",
+            "Library removal: {} book(s) removed, {} kept, {} kept: not published by libreboox, {} problem(s)",
             r.books_removed,
             r.books_kept,
+            r.books_foreign,
             r.errors
         ),
         Ok(_) => {}
@@ -558,15 +559,28 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
             st.store.upsert_library_file(&row(old.sha256.clone(), old.note.as_deref())).await?;
             let w = if pending {
                 let at = w.written_at.unwrap_or_else(|| now_ms(st));
-                WriteRow { written_at: Some(at), written_sha256: Some(sha.clone()), ..w }
+                Some(WriteRow { written_at: Some(at), written_sha256: Some(sha.clone()), ..w })
+            } else if w.pending_sha256.is_some() {
+                // The last write that landed; the attempt after it did not.
+                Some(WriteRow { written_sig: None, ..w })
+            } else if w.state == WRITTEN {
+                Some(w)
             } else {
-                // The last write that landed; an attempt after it (if any) did not.
-                let sig = if w.pending_sha256.is_some() { None } else { w.written_sig.clone() };
-                WriteRow { written_sig: sig, ..w }
+                // The last write that landed, but a later drawing or upload failed (its signature
+                // was never written): the copy keeps that failure.
+                None
             };
-            let w =
-                WriteRow { state: WRITTEN.into(), error: None, pending_sha256: None, attempts: 0, retry_at: None, ..w };
-            st.store.upsert_library_write(&w).await?;
+            if let Some(w) = w {
+                let w = WriteRow {
+                    state: WRITTEN.into(),
+                    error: None,
+                    pending_sha256: None,
+                    attempts: 0,
+                    retry_at: None,
+                    ..w
+                };
+                st.store.upsert_library_write(&w).await?;
+            }
             tracing::info!("Write-back: {:?} holds libreboox's last write", f.name);
             return Ok(Outcome::Unchanged);
         }

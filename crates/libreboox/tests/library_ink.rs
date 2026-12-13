@@ -323,3 +323,135 @@ async fn note_map_from_changes_feed() {
     assert!(calls[0].contains("since=7"), "{calls:?}");
     assert_eq!(t.st.store.checkpoint("READER_LIBRARY").await.unwrap().unwrap(), "8");
 }
+
+/// A book's map is its newest live record's: a record that is removed (status 1), deleted or loses
+/// its map gives the map back to the next newest; a record changed with the same updatedAt
+/// replaces its map; no live record with a map leaves the book unmapped.
+#[tokio::test]
+async fn note_map_newest_live_record() {
+    let t = setup().await;
+    let map = |n: u32| format!(r#"{{"data":{{"{n}":["p"]}}}}"#);
+    let rec = |updated: i64, m: Option<String>, status: i64| {
+        json!({"modeType": 7, "documentId": "bk1", "status": status, "updatedAt": updated,
+               "readerNotePageNameMap": m})
+    };
+    let got = async || t.st.store.note_map("bk1").await.unwrap().map(|m| m.map_json);
+    t.record("ra", rec(100, Some(map(1)), 0)).await;
+    t.record("rb", rec(200, Some(map(2)), 0)).await;
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(got().await, Some(map(2)));
+
+    // The newest is removed: the next one's map.
+    t.record("rb", rec(300, Some(map(2)), 1)).await;
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(got().await, Some(map(1)));
+
+    // The newest has no map: the next one's.
+    t.record("rb", rec(400, None, 0)).await;
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(got().await, Some(map(1)));
+
+    // Same updatedAt, new body: replaced.
+    t.record("ra", rec(100, Some(map(3)), 0)).await;
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(got().await, Some(map(3)));
+
+    // A live newest again, then deleted.
+    t.record("rb", rec(500, Some(map(4)), 0)).await;
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(got().await, Some(map(4)));
+    // A tombstone still comes through the channel it was in.
+    t.gw.put_raw("rb", json!({"_deleted": true, "dbId": t.channel()}));
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(got().await, Some(map(3)));
+
+    // The last one removed from the channel: unmapped.
+    t.gw.put_raw("ra", json!({"_removed": true, "dbId": t.channel()}));
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(got().await, None);
+}
+
+/// More than one page of changes: each page is asked for from the last one's sequence, the
+/// checkpoint follows, and an empty page stops.
+#[tokio::test]
+async fn changes_feed_pages() {
+    let t = setup().await;
+    for i in 0..449 {
+        t.gw.put_raw(&format!("x{i}"), json!({"user": t.st.store.uid(), "dbId": t.channel(), "modeType": 4}));
+    }
+    let m = r#"{"data":{"1":["p"]}}"#;
+    t.gw.put_raw(
+        "r-last",
+        json!({"user": t.st.store.uid(), "dbId": t.channel(), "modeType": 7,
+        "documentId": "bk1", "updatedAt": 1, "readerNotePageNameMap": m}),
+    );
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(t.st.store.note_map("bk1").await.unwrap().unwrap().map_json, m);
+    assert_eq!(t.st.store.checkpoint("READER_LIBRARY").await.unwrap().unwrap(), "450");
+    let calls: Vec<String> = t.gw.calls().into_iter().filter(|c| c.contains("/_changes")).collect();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(!calls[0].contains("since="));
+    for (c, since) in calls[1..].iter().zip(["since=200", "since=400", "since=450"]) {
+        assert!(c.contains(since) && c.contains("limit=200"), "{c}");
+    }
+}
+
+/// A change that cannot be applied keeps the checkpoint where it was.
+#[tokio::test]
+async fn checkpoint_kept_when_a_change_fails() {
+    let t = setup().await;
+    let rec = json!({"modeType": 7, "documentId": "bk1", "updatedAt": 1, "readerNotePageNameMap": "{}"});
+    t.record("r-1", rec.clone()).await;
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(t.st.store.checkpoint("READER_LIBRARY").await.unwrap().unwrap(), "1");
+    t.record("r-2", rec).await;
+    sqlx::query("DROP TABLE reader_note_map").execute(t.st.store.pool()).await.unwrap();
+    assert!(sync_note_maps(&t.st).await.is_err());
+    assert_eq!(t.st.store.checkpoint("READER_LIBRARY").await.unwrap().unwrap(), "1");
+}
+
+/// A page over the reply limit is asked for again with fewer changes; a single change over it is
+/// stepped over, and the changes after it still count.
+#[tokio::test]
+async fn changes_feed_too_large() {
+    let t = setup().await;
+    let rec = |book: &str, n: u32| {
+        json!({"user": t.st.store.uid(), "dbId": t.channel(), "modeType": 7, "documentId": book,
+               "updatedAt": 1, "readerNotePageNameMap": format!(r#"{{"data":{{"{n}":["p"]}}}}"#)})
+    };
+    t.gw.put_raw("r-1", rec("bk1", 1));
+    let mut huge = rec("bk10", 2);
+    huge["padding"] = json!("x".repeat(17 << 20));
+    t.gw.put_raw("r-2", huge);
+    t.gw.put_raw("r-3", rec("bk2", 3));
+    sync_note_maps(&t.st).await.unwrap();
+    assert!(t.st.store.note_map("bk1").await.unwrap().is_some());
+    assert!(t.st.store.note_map("bk10").await.unwrap().is_none(), "skipped");
+    assert!(t.st.store.note_map("bk2").await.unwrap().is_some());
+    assert_eq!(t.st.store.checkpoint("READER_LIBRARY").await.unwrap().unwrap(), "3");
+    let calls: Vec<String> = t.gw.calls().into_iter().filter(|c| c.contains("/_changes")).collect();
+    assert!(calls.iter().any(|c| c.contains("include_docs=false") && c.contains("limit=1")), "{calls:?}");
+}
+
+/// After a smaller page was read, the next one asks for twice as many again, up to the usual 200.
+#[tokio::test]
+async fn changes_feed_limit_grows_back() {
+    let t = setup().await;
+    let big = |n: u32| json!({"user": t.st.store.uid(), "dbId": t.channel(), "modeType": 4, "n": n, "padding": "x".repeat(9 << 20)});
+    t.gw.put_raw("big-1", big(1));
+    t.gw.put_raw("big-2", big(2));
+    for i in 0..10 {
+        t.gw.put_raw(&format!("s{i}"), json!({"user": t.st.store.uid(), "dbId": t.channel(), "modeType": 4}));
+    }
+    sync_note_maps(&t.st).await.unwrap();
+    assert_eq!(t.st.store.checkpoint("READER_LIBRARY").await.unwrap().unwrap(), "12");
+    let limits: Vec<u32> =
+        t.gw.calls()
+            .into_iter()
+            .filter(|c| c.contains("/_changes"))
+            .map(|c| c.split("limit=").nth(1).unwrap().split('&').next().unwrap().parse().unwrap())
+            .collect();
+    // 200 down to 1 (two 9 MiB records together are too large), then 2, 4, ...
+    let one = limits.iter().position(|l| *l == 1).unwrap();
+    assert_eq!(limits[one + 1..one + 3], [2, 4], "{limits:?}");
+}

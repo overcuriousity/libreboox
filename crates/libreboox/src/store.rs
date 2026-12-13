@@ -12,6 +12,7 @@ use sqlx::SqlitePool;
 use crate::error::Error;
 
 pub mod library;
+mod note_records;
 
 /// A fresh secret: 32 random bytes as base64url without padding (43 characters).
 pub fn token() -> String {

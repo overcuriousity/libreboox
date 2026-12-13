@@ -180,14 +180,20 @@ pub fn child_main(path: &Path, format: &str) -> ExitCode {
 
 /// Limits this process to [`CHILD_MEMORY`] of address space and [`CHILD_CPU_SECS`] of CPU time
 /// (never above the hard limits); `false` if a limit could not be set. The hidden child
-/// subcommands (`extract`, `annotate`) call it first.
+/// subcommand `extract` calls it first.
 pub fn limit_child() -> bool {
+    limit_child_to(CHILD_MEMORY)
+}
+
+/// [`limit_child`] with `memory` bytes of address space instead (the child `annotate`, whose
+/// limit grows with its input).
+pub fn limit_child_to(memory: u64) -> bool {
     let limit = |r: rlimit::Resource, n: u64| {
         let (_, hard) = r.get()?;
         let n = n.min(hard);
         r.set(n, n)
     };
-    limit(rlimit::Resource::AS, CHILD_MEMORY).is_ok() && limit(rlimit::Resource::CPU, CHILD_CPU_SECS).is_ok()
+    limit(rlimit::Resource::AS, memory).is_ok() && limit(rlimit::Resource::CPU, CHILD_CPU_SECS).is_ok()
 }
 
 fn txt(path: &Path) -> Result<String, ExtractError> {

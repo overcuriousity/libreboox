@@ -51,7 +51,8 @@ pub const CHANGED: &str = "Changed on the WebDAV server, not written back.";
 /// libreboox's stored copy of the book is missing or not the original.
 pub const UNREADABLE: &str = "The stored book could not be read.";
 /// A PUT was answered, but the file's new state could not be read; the next mirror pass confirms
-/// it by its bytes. Nothing is uploaded to the copy until then.
+/// it by its bytes. Nothing is uploaded to the copy until then, unless its ETag is still the old one
+/// a whole library interval later: then the write did not land ([`UNFINISHED`]).
 pub const STAT_PENDING: &str = "Written; the next library check confirms it.";
 /// A PUT that was journalled never reached the server.
 pub const UNFINISHED: &str = "The last write did not finish.";
@@ -247,14 +248,22 @@ fn millis(t: Option<time::OffsetDateTime>) -> Option<i64> {
 /// to say the file is ours (someone may have changed it since): only the mirror's download, whose
 /// bytes must match the pending hash, adopts a write. Here one PROPFIND only tells a PUT that never
 /// landed (ETag unchanged): that copy is written as usual. Every other one waits for the mirror.
+/// A PUT that was answered (`STAT_PENDING`) is asked about only once a whole library interval
+/// (`poll_ms`) has passed since: by then the mirror would have adopted a changed file, so an ETag
+/// that is still the old one means it did not land, and the copy cannot wait forever.
 async fn resolve(
     st: &AppState,
     dav: &Webdav,
     file: FileRow,
     w: WriteRow,
+    now: i64,
+    poll_ms: i64,
 ) -> Result<Option<(FileRow, WriteRow)>, Error> {
-    if w.state == ERROR && w.error.as_deref() == Some(STAT_PENDING) {
-        return Ok(None); // the PUT was answered: it landed
+    if w.state == ERROR
+        && w.error.as_deref() == Some(STAT_PENDING)
+        && now.saturating_sub(w.written_at.unwrap_or(now)) < poll_ms
+    {
+        return Ok(None);
     }
     let Ok(after) = dav.stat(&file.path).await else {
         return Ok(None);
@@ -299,6 +308,30 @@ async fn write_book(
     // The signature is taken before drawing: a stroke that arrives later changes it again. Nothing
     // is decoded until the ink has been quiet and some copy still needs it.
     let (listing, sig) = ink_signature(st, book).await?;
+
+    // A PUT whose result was not stored is settled first, whether or not the ink is quiet: this
+    // only reads (one PROPFIND), and a PUT that never landed is found even while the tablet draws.
+    let poll_ms = i64::from(settings.library.poll_minutes).saturating_mul(60_000);
+    let mut waiting = false;
+    let mut settled = Vec::new();
+    for (file, prev) in copies {
+        if prev.as_ref().is_some_and(|w| backing_off(w, &sig, now)) {
+            waiting = true;
+            continue;
+        }
+        let Some(w) = prev.clone().filter(|w| w.pending_sha256.is_some()) else {
+            settled.push((file, prev));
+            continue;
+        };
+        let Ok(dav) = clients.get(st, settings, &file.account).await else {
+            r.errors += 1;
+            continue;
+        };
+        if let Some((f, w)) = resolve(st, &dav, file, w, now, poll_ms).await? {
+            settled.push((f, Some(w)));
+        }
+    }
+
     if ink_state.seen_sig.as_deref() != Some(sig.as_str()) {
         st.store.set_ink_seen(book, &sig, now).await?;
         return Ok(());
@@ -307,25 +340,8 @@ async fn write_book(
         return Ok(());
     }
 
-    let mut waiting = false;
     let mut targets = Vec::new();
-    for (mut file, mut prev) in copies {
-        if prev.as_ref().is_some_and(|w| backing_off(w, &sig, now)) {
-            waiting = true;
-            continue;
-        }
-        if let Some(w) = prev.clone()
-            && w.pending_sha256.is_some()
-        {
-            let Ok(dav) = clients.get(st, settings, &file.account).await else {
-                r.errors += 1;
-                continue;
-            };
-            match resolve(st, &dav, file, w).await? {
-                Some((f, w)) => (file, prev) = (f, Some(w)),
-                None => continue,
-            }
-        }
+    for (file, prev) in settled {
         let Some(etag) = file.etag.clone().filter(|e| strong(e)) else {
             if !prev.as_ref().is_some_and(|w| w.state == ERROR && w.error.as_deref() == Some(NO_ETAG)) {
                 st.store.upsert_library_write(&next(&file, book, prev.as_ref(), ERROR, Some(NO_ETAG))).await?;
@@ -403,9 +419,15 @@ async fn write_book(
         st.store.upsert_library_write(&writing).await?;
         match dav.put_if_match(&c.file.path, &out.0, &c.etag).await {
             Ok(PutOutcome::Written(etag)) => {
+                // Without an ETag in the answer, a PROPFIND is taken only when it lists the
+                // uploaded length; otherwise the mirror's download settles the write by its bytes.
                 let after = match etag {
                     Some(etag) => Ok((Some(etag), len, c.file.modified)),
-                    None => dav.stat(&c.file.path).await.map(|f| (f.etag, f.size, millis(f.modified))),
+                    None => match dav.stat(&c.file.path).await {
+                        Ok(f) if f.size == len => Ok((f.etag, f.size, millis(f.modified))),
+                        Ok(f) => Err(format!("it lists {} bytes, {len} were uploaded", f.size)),
+                        Err(e) => Err(e.to_string()),
+                    },
                 };
                 match after {
                     Ok((etag, size, modified)) => {

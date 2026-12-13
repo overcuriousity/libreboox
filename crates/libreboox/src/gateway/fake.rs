@@ -86,6 +86,20 @@ impl FakeGateway {
         self.state.lock().unwrap().docs.get(id).cloned()
     }
 
+    /// Stores `doc` as document `id` directly (no size limit, no `_rev` check), as the next change.
+    pub fn put_raw(&self, id: &str, mut doc: Value) {
+        let mut s = self.state.lock().unwrap();
+        let rev = format!("{}-fake", s.docs.get(id).map_or(0, |_| 1) + 1);
+        if let Some(o) = doc.as_object_mut() {
+            o.insert("_id".into(), json!(id));
+            o.insert("_rev".into(), json!(rev));
+        }
+        s.docs.insert(id.to_owned(), doc);
+        s.seq += 1;
+        let seq = s.seq;
+        s.seqs.insert(id.to_owned(), seq);
+    }
+
     pub fn calls(&self) -> Vec<String> {
         self.state.lock().unwrap().calls.clone()
     }
