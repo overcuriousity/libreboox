@@ -532,7 +532,7 @@ fn skip_space(b: &[u8], mut i: usize) -> usize {
         if is_space(b[i]) {
             i += 1;
         } else if b[i] == b'%' {
-            while i < b.len() && !matches!(b[i], b'\r' | b'\n') {
+            while b.get(i).is_some_and(|c| !matches!(c, b'\r' | b'\n')) {
                 i += 1;
             }
         } else {
@@ -565,7 +565,7 @@ fn parse_dict(b: &[u8], i: usize, depth: usize) -> Option<(usize, HashMap<Vec<u8
         if b.get(i..)?.starts_with(b">>") {
             return Some((i + 2, out));
         }
-        if b[i] != b'/' {
+        if *b.get(i)? != b'/' {
             return None;
         }
         let end = regular_end(b, i + 1);
@@ -637,33 +637,111 @@ fn parse_value(b: &[u8], i: usize, depth: usize) -> Option<(usize, Option<i64>)>
     }
 }
 
-/// A cross-reference stream's decoded bytes, at most `cap` of them. A Flate stream is inflated with
-/// a bounded reader first, so a stream that inflates past `cap` is refused as soon as it passes it;
-/// lopdf then decodes it (filters and PNG predictor). Other filters are decoded by lopdf and
-/// checked after.
-fn xref_stream_content(stream: &Stream, cap: usize) -> Option<Vec<u8>> {
+/// A cross-reference stream's decoded bytes, at most `cap` of them, decoded here and never by lopdf
+/// (whose decoders are unbounded). Only no filter or a single `/FlateDecode` is read; the inflate
+/// is bounded (a stream that is not zlib is retried as raw deflate after its two header bytes,
+/// bounded too, as lopdf would), then a TIFF (2) or PNG (10 to 15) predictor with one 8-bit colour
+/// and `/Columns` equal to `row` is undone. Anything else is refused.
+fn xref_stream_content(stream: &Stream, cap: usize, row: usize) -> Option<Vec<u8>> {
     use std::io::Read;
-    let flate = match stream.dict.get(b"Filter") {
-        Err(_) => {
-            return (stream.content.len() <= cap).then(|| stream.content.clone());
-        }
-        Ok(Object::Name(n)) => n == b"FlateDecode",
-        Ok(Object::Array(a)) => matches!(a.as_slice(), [Object::Name(n)] if n == b"FlateDecode"),
-        Ok(_) => false,
+    let filter = match stream.dict.get(b"Filter") {
+        Err(_) => None,
+        Ok(Object::Name(n)) => Some(n.as_slice()),
+        Ok(Object::Array(a)) => match a.as_slice() {
+            [Object::Name(n)] => Some(n.as_slice()),
+            _ => return None,
+        },
+        Ok(_) => return None,
     };
-    if flate {
-        let mut inflated = Vec::new();
-        let read = flate2::read::ZlibDecoder::new(stream.content.as_slice())
-            .take(u64::try_from(cap).ok()?.saturating_add(1))
-            .read_to_end(&mut inflated);
-        if read.is_ok() && inflated.len() > cap {
-            return None;
-        }
-        if read.is_ok() && !stream.dict.has(b"DecodeParms") {
-            return Some(inflated);
-        }
+    match filter {
+        None => return (stream.content.len() <= cap).then(|| stream.content.clone()),
+        Some(b"FlateDecode") => {}
+        Some(_) => return None,
     }
-    stream.decompressed_content().ok().filter(|c| c.len() <= cap)
+    let input = stream.content.as_slice();
+    let limit = u64::try_from(cap).ok()?.saturating_add(1);
+    let mut data = Vec::new();
+    if flate2::read::ZlibDecoder::new(input).take(limit).read_to_end(&mut data).is_err()
+        && data.is_empty()
+        && input.len() > 2
+    {
+        let _ = flate2::read::DeflateDecoder::new(&input[2..]).take(limit).read_to_end(&mut data);
+    }
+    if data.len() > cap {
+        return None;
+    }
+    let parms = match stream.dict.get(b"DecodeParms") {
+        Err(_) | Ok(Object::Null) => return Some(data),
+        Ok(Object::Dictionary(d)) => d,
+        Ok(Object::Array(a)) => match a.as_slice() {
+            [Object::Dictionary(d)] => d,
+            [Object::Null] => return Some(data),
+            _ => return None,
+        },
+        Ok(_) => return None,
+    };
+    let int = |key: &[u8], default: i64| match parms.get(key) {
+        Err(_) => Some(default),
+        Ok(o) => o.as_i64().ok(),
+    };
+    if int(b"Colors", 1)? != 1 || int(b"BitsPerComponent", 8)? != 8 {
+        return None;
+    }
+    let predictor = int(b"Predictor", 1)?;
+    if predictor != 1 && usize::try_from(int(b"Columns", 1)?).ok()? != row {
+        return None;
+    }
+    match predictor {
+        1 => Some(data),
+        2 => {
+            for r in data.chunks_exact_mut(row.max(1)) {
+                for i in 1..r.len() {
+                    r[i] = r[i].wrapping_add(r[i - 1]);
+                }
+            }
+            Some(data)
+        }
+        10..=15 => png_unpredict(&data, row),
+        _ => None,
+    }
+}
+
+/// PNG-predicted rows of `row` bytes (each led by its filter type, one byte per pixel) decoded;
+/// a trailing partial row is dropped.
+fn png_unpredict(data: &[u8], row: usize) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::with_capacity(data.len());
+    let mut prev = vec![0u8; row];
+    for chunk in data.chunks_exact(row + 1) {
+        let (kind, line) = chunk.split_first()?;
+        let mut cur = vec![0u8; row];
+        for i in 0..row {
+            let (x, up) = (line[i], prev[i]);
+            let left = if i == 0 { 0 } else { cur[i - 1] };
+            let corner = if i == 0 { 0 } else { prev[i - 1] };
+            cur[i] = x.wrapping_add(match kind {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => u8::try_from((u16::from(left) + u16::from(up)) / 2).ok()?,
+                4 => {
+                    let p = i16::from(left) + i16::from(up) - i16::from(corner);
+                    let (pa, pb, pc) =
+                        ((p - i16::from(left)).abs(), (p - i16::from(up)).abs(), (p - i16::from(corner)).abs());
+                    if pa <= pb && pa <= pc {
+                        left
+                    } else if pb <= pc {
+                        up
+                    } else {
+                        corner
+                    }
+                }
+                _ => return None,
+            });
+        }
+        out.extend_from_slice(&cur);
+        prev = cur;
+    }
+    Some(out)
 }
 
 /// The entries of the cross-reference stream object at `at`.
@@ -716,7 +794,7 @@ fn xref_stream_entries(buf: &[u8], at: usize) -> Option<Vec<(u32, lopdf::xref::X
     }
     let row = w.iter().sum::<usize>();
     let cap = usize::try_from(count).ok()?.checked_mul(row + 1)?.checked_add(XREF_SLACK)?;
-    let content = xref_stream_content(stream, cap)?;
+    let content = xref_stream_content(stream, cap, row)?;
     let field = |b: &[u8]| b.iter().fold(0u64, |v, c| v << 8 | u64::from(*c));
     let mut rows = content.chunks_exact(row.max(1));
     let mut out = Vec::new();
@@ -1332,6 +1410,12 @@ mod tests {
         HugeIndex,
         /// 1 000 bytes of trailing padding after the entries, plain or Flate-compressed.
         Padded(bool),
+        /// Not a zlib stream: two bad header bytes, then raw deflate of 1 MiB.
+        RawBomb,
+        /// Flate inside ASCII85: a filter chain.
+        Chain,
+        /// Flate with a predictor: `(predictor, colors)`.
+        Predicted(i64, i64),
     }
 
     /// [`hybrid`] with another hidden cross-reference stream.
@@ -1368,10 +1452,9 @@ mod tests {
         entries.extend(0u16.to_be_bytes());
         // Compressed: 100 free entries more (objects 7 to 106), so deflating pays.
         let deflate = |entries: Vec<u8>| {
-            let mut st = Stream::new(dictionary! {}, entries);
-            st.compress().unwrap();
-            assert!(st.dict.has(b"Filter"), "compressed");
-            st.content
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            std::io::Write::write_all(&mut z, &entries).unwrap();
+            z.finish().unwrap()
         };
         let (size, filter, index) = match mode {
             Xs::Plain => (7, "", "4 3"),
@@ -1393,6 +1476,36 @@ mod tests {
                 } else {
                     (7, "", "4 3")
                 }
+            }
+            Xs::RawBomb => {
+                let mut raw = flate2::write::DeflateEncoder::new(vec![0u8, 0], flate2::Compression::fast());
+                std::io::Write::write_all(&mut raw, &vec![0u8; 1 << 20]).unwrap();
+                entries = raw.finish().unwrap();
+                (7, "/Filter/FlateDecode", "4 3")
+            }
+            Xs::Chain => {
+                entries = ascii85(&deflate(entries));
+                (7, "/Filter[/ASCII85Decode/FlateDecode]", "4 3")
+            }
+            Xs::Predicted(predictor, colors) => {
+                let rows: Vec<&[u8]> = entries.chunks(7).collect();
+                let mut coded = Vec::new();
+                for (k, r) in rows.iter().enumerate() {
+                    if predictor == 2 {
+                        coded.push(r[0]);
+                        coded.extend(r.windows(2).map(|w| w[1].wrapping_sub(w[0])));
+                    } else {
+                        // PNG Up: each byte minus the one above it.
+                        coded.push(2);
+                        coded.extend(
+                            r.iter().enumerate().map(|(i, c)| c.wrapping_sub(if k == 0 { 0 } else { rows[k - 1][i] })),
+                        );
+                    }
+                }
+                entries = deflate(coded);
+                let parms =
+                    format!("/Filter/FlateDecode/DecodeParms<</Predictor {predictor}/Columns 7/Colors {colors}>>");
+                (7, Box::leak(parms.into_boxed_str()) as &str, "4 3")
             }
             Xs::HugeIndex => {
                 entries.extend([0u8; 7]);
@@ -1536,6 +1649,54 @@ mod tests {
             let s = [stroke("b", &page_key("pdf-3-0"), 2, &[(1.0, 1.0, 1.0)])];
             assert!(annotate_pdf(&input, &s, &out).is_err());
             assert!(!out.exists());
+        }
+    }
+
+    /// ASCII85 of `data`, with its `~>` end marker.
+    fn ascii85(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for group in data.chunks(4) {
+            let mut b = [0u8; 4];
+            b[..group.len()].copy_from_slice(group);
+            let mut v = u32::from_be_bytes(b);
+            let mut c = [0u8; 5];
+            for slot in c.iter_mut().rev() {
+                *slot = u8::try_from(v % 85).unwrap() + b'!';
+                v /= 85;
+            }
+            out.extend_from_slice(&c[..group.len() + 1]);
+        }
+        out.extend_from_slice(b"~>");
+        out
+    }
+
+    /// A hidden stream is decoded only by libreboox, bounded: a raw-deflate bomb behind a bad zlib
+    /// header, a filter chain, or a predictor with more than one colour is refused.
+    #[test]
+    fn hybrid_xrefstm_filters_refused() {
+        for mode in [Xs::RawBomb, Xs::Chain, Xs::Predicted(12, 3)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+            std::fs::write(&input, hybrid_with(mode)).unwrap();
+            let s = [stroke("f", &page_key("pdf-3-0"), 2, &[(1.0, 1.0, 1.0)])];
+            let started = std::time::Instant::now();
+            assert!(annotate_pdf(&input, &s, &out).is_err());
+            assert!(started.elapsed() < std::time::Duration::from_secs(5));
+            assert!(!out.exists());
+        }
+    }
+
+    /// PNG (Up, as predictor 12) and TIFF (2) predictors on a hidden stream are decoded.
+    #[test]
+    fn hybrid_predicted_xrefstm_read() {
+        for predictor in [12, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let (input, out) = (dir.path().join("in.pdf"), dir.path().join("out.pdf"));
+            std::fs::write(&input, hybrid_with(Xs::Predicted(predictor, 1))).unwrap();
+            qpdf_clean(&input);
+            let s = [stroke("p", &page_key("pdf-4-0"), 2, &[(10.0, 10.0, 2000.0), (20.0, 20.0, 2000.0)])];
+            assert_eq!(annotate_pdf(&input, &s, &out).unwrap().unplaced, 0, "predictor {predictor}");
+            assert_eq!(annots(&Document::load(&out).unwrap(), (4, 0)).len(), 1);
         }
     }
 
