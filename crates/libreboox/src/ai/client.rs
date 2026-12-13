@@ -199,10 +199,20 @@ impl Part {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     Text(String),
     Parts(Vec<Part>),
+}
+
+/// Lengths only: prompts never reach a log line through `Debug`.
+impl std::fmt::Debug for Content {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Text(t) => f.debug_tuple("Text").field(&t.len()).finish(),
+            Self::Parts(p) => f.debug_tuple("Parts").field(p).finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,14 +259,14 @@ pub struct Usage {
     pub total_tokens: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ChatReply {
     pub text: String,
     /// Zero when the endpoint reports none.
     pub usage: Usage,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Transcript {
     pub text: String,
     pub language: Option<String>,
@@ -265,14 +275,46 @@ pub struct Transcript {
     pub segments: Vec<Segment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Segment {
     pub start_ms: u64,
     pub end_ms: u64,
     pub text: String,
 }
 
-/// One HTTP client for every call: no redirects, rustls, connect timeout from `Timings`.
+// Answers and transcripts print their text's length only, like prompts.
+impl std::fmt::Debug for ChatReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatReply").field("text_len", &self.text.len()).field("usage", &self.usage).finish()
+    }
+}
+
+impl std::fmt::Debug for Transcript {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Transcript")
+            .field("text_len", &self.text.len())
+            .field("language", &self.language)
+            .field("duration_ms", &self.duration_ms)
+            .field("segments", &self.segments)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for Segment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Segment")
+            .field("start_ms", &self.start_ms)
+            .field("end_ms", &self.end_ms)
+            .field("text_len", &self.text.len())
+            .finish()
+    }
+}
+
+/// One HTTP client for every call: no redirects, no proxy, rustls, connect timeout from `Timings`.
+///
+/// `no_proxy()` is deliberate (PRI-06): libreboox connects only to the endpoint's origin, so a
+/// `HTTP(S)_PROXY`/`ALL_PROXY` in the service's environment never routes the API key through a
+/// third host.
 #[derive(Debug, Clone)]
 pub struct AiClient {
     /// `None` only if the TLS backend failed to start; every call is then `Unreachable`.
@@ -285,6 +327,7 @@ impl AiClient {
         let http = reqwest::Client::builder()
             .connect_timeout(t.connect)
             .redirect(redirect::Policy::none())
+            .no_proxy()
             .user_agent("libreboox")
             .build()
             .ok();
@@ -560,12 +603,12 @@ impl SseLines {
     }
 }
 
-/// One line; `true` at `[DONE]`.
+/// One line; `true` at `[DONE]`. Only `data:` lines are decoded: any other line (a comment, `id:`,
+/// `event:`) is skipped even when it is not valid UTF-8.
 fn line(raw: &[u8], out: &mut Vec<Event>) -> Result<bool, AiError> {
     let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-    let text = std::str::from_utf8(raw).map_err(|_| AiError::Parse)?;
-    let Some(data) = text.strip_prefix("data:") else { return Ok(false) };
-    let data = data.trim();
+    let Some(data) = raw.strip_prefix(b"data:") else { return Ok(false) };
+    let data = std::str::from_utf8(data).map_err(|_| AiError::Parse)?.trim();
     if data == "[DONE]" {
         out.push(Event::Done);
         return Ok(true);
@@ -672,6 +715,46 @@ mod tests {
     fn sse_stops_at_done() {
         let out = parse(&[b"data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\ndata: [DONE]\ndata: junk\n"]);
         assert_eq!(out.unwrap(), [Event::Delta("a".into()), Event::Done]);
+    }
+
+    #[test]
+    fn sse_byte_by_byte_keeps_multibyte_chars() {
+        let input = "event: x\n: c\ndata: {\"choices\":[{\"delta\":{\"content\":\"grün €\"}}]}\r\ndata: [DONE]\n";
+        let mut lines = SseLines::default();
+        let mut out = Vec::new();
+        for b in input.as_bytes() {
+            lines.push(std::slice::from_ref(b), &mut out).unwrap();
+        }
+        lines.finish(&mut out).unwrap();
+        assert_eq!(out, [Event::Delta("grün €".into()), Event::Done]);
+    }
+
+    #[test]
+    fn sse_undecodable_non_data_line_is_skipped() {
+        let out = parse(&[b": \xff\xfe\nid: \xc3\ndata: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n"]);
+        assert_eq!(out.unwrap(), [Event::Delta("a".into())]);
+        assert!(matches!(parse(&[b"data: \xff\n"]), Err(AiError::Parse)));
+    }
+
+    #[test]
+    fn debug_shows_lengths_not_text() {
+        let req = ChatRequest {
+            model: "m".into(),
+            messages: vec![
+                Message { role: Role::User, content: Content::Text("secret prompt".into()) },
+                Message { role: Role::User, content: Content::Parts(vec![Part::Text("secret part".into())]) },
+            ],
+            max_tokens: None,
+        };
+        let reply = ChatReply { text: "secret answer".into(), usage: Usage::default() };
+        let t = Transcript {
+            text: "secret words".into(),
+            language: None,
+            duration_ms: None,
+            segments: vec![Segment { start_ms: 0, end_ms: 1, text: "secret seg".into() }],
+        };
+        let d = format!("{req:?} {reply:?} {t:?}");
+        assert!(!d.contains("secret"), "{d}");
     }
 
     #[test]

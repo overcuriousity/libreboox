@@ -2,9 +2,10 @@
 //!
 //! `FakeAi::start()` (inside a Tokio runtime) serves on a free loopback port; `url` is the base the
 //! owner would enter, ending in `/v1`. Every request, whatever its path or method, is recorded as a
-//! `Call` and answered with the next `Script`: `script` queues one, queued scripts are used in
-//! order, and once the queue is empty the last one used answers again. With nothing scripted the
-//! answer is `500`.
+//! `Call` and answered with the next `Script`: `script` queues one, and queued scripts are consumed
+//! one per request in the order the requests arrive (not by path), so script and call in the same
+//! order. Once the queue is empty the last one used answers again. With nothing scripted the answer
+//! is `500`.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -16,6 +17,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Request};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 /// One scripted answer.
 #[derive(Debug, Clone)]
@@ -39,18 +41,23 @@ pub enum Script {
     Transcription(Value),
     /// `200` with an OpenAI `models` list holding these ids.
     Models(Vec<&'static str>),
+    /// Waits this long, then answers with the inner script (headers and first byte come late).
+    Delay(Duration, Box<Script>),
 }
 
 /// One recorded request.
 #[derive(Debug, Clone)]
 pub struct Call {
+    /// The HTTP method, e.g. `POST`.
+    pub method: String,
     /// The URL path, e.g. `/v1/chat/completions`.
     pub path: String,
     /// The `Authorization` header as sent, e.g. `Bearer k-123`.
     pub auth: Option<String>,
     /// A JSON body as sent; `Null` for an empty body; a string for a non-JSON body. A multipart
     /// body is an object keyed by field name: a text field's value, or for a file
-    /// `{"filename": …, "len": <bytes>}` (a repeated name keeps its last value).
+    /// `{"filename", "len", "sha256" (hex), "content_type"}` (a repeated name keeps its last
+    /// value). A multipart body that cannot be read also holds `"_multipart_error": <message>`.
     pub body: Value,
 }
 
@@ -92,6 +99,7 @@ impl FakeAi {
 }
 
 async fn handle(inner: Arc<Mutex<Inner>>, req: Request) -> Response {
+    let method = req.method().as_str().to_owned();
     let path = req.uri().path().to_owned();
     let auth = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let multipart = req
@@ -102,7 +110,7 @@ async fn handle(inner: Arc<Mutex<Inner>>, req: Request) -> Response {
     let body = if multipart { read_multipart(req).await } else { read_json(req).await };
     let script = {
         let mut g = inner.lock().unwrap();
-        g.calls.push(Call { path, auth, body });
+        g.calls.push(Call { method, path, auth, body });
         if let Some(s) = g.scripts.pop_front() {
             g.last = Some(s);
         }
@@ -124,13 +132,34 @@ async fn read_json(req: Request) -> Value {
 
 async fn read_multipart(req: Request) -> Value {
     let mut out = Map::new();
-    let Ok(mut mp) = Multipart::from_request(req, &()).await else { return Value::Null };
-    while let Ok(Some(field)) = mp.next_field().await {
+    let error = |mut out: Map<String, Value>, e: String| {
+        out.insert("_multipart_error".into(), Value::String(e));
+        Value::Object(out)
+    };
+    let mut mp = match Multipart::from_request(req, &()).await {
+        Ok(mp) => mp,
+        Err(e) => return error(out, e.body_text()),
+    };
+    loop {
+        let field = match mp.next_field().await {
+            Ok(Some(f)) => f,
+            Ok(None) => break,
+            Err(e) => return error(out, e.body_text()),
+        };
         let name = field.name().unwrap_or_default().to_owned();
         let file = field.file_name().map(str::to_owned);
-        let bytes = field.bytes().await.unwrap_or_default();
+        let content_type = field.content_type().map(str::to_owned);
+        let bytes = match field.bytes().await {
+            Ok(b) => b,
+            Err(e) => return error(out, e.body_text()),
+        };
         let v = match file {
-            Some(f) => json!({"filename": f, "len": bytes.len()}),
+            Some(f) => json!({
+                "filename": f,
+                "len": bytes.len(),
+                "sha256": hex::encode(Sha256::digest(&bytes)),
+                "content_type": content_type,
+            }),
             None => Value::String(String::from_utf8_lossy(&bytes).into_owned()),
         };
         out.insert(name, v);
@@ -182,6 +211,10 @@ async fn respond(s: Script) -> Response {
             (code, axum::Json(json!({"error": {"message": "scripted", "code": c}}))).into_response()
         }
         Script::Hang => std::future::pending().await,
+        Script::Delay(d, inner) => {
+            tokio::time::sleep(d).await;
+            Box::pin(respond(*inner)).await
+        }
         Script::Models(ids) => {
             let data: Vec<Value> = ids.iter().map(|id| json!({"id": id, "object": "model"})).collect();
             axum::Json(json!({"object": "list", "data": data})).into_response()

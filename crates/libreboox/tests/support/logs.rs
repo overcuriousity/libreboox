@@ -1,8 +1,10 @@
 //! Log capture: `capture()` installs a `tracing` subscriber (every level, no colours) as the default
 //! for the current thread until the returned `LogCapture` is dropped.
 //!
-//! `#[tokio::test]` runs on one thread, so tasks spawned by the test (servers, clients) log into the
-//! capture too. A multi-thread runtime would miss logs from its worker threads.
+//! Use it only in tests on a current-thread runtime (plain `#[tokio::test]`, the default): there
+//! tasks spawned by the test (servers, clients) run on the test's thread and log into the capture.
+//! Under `flavor = "multi_thread"` events from worker threads are silently missed, so an assertion
+//! that something is *not* logged would pass vacuously.
 //!
 //! Tests run on parallel threads. With only one dispatcher registered, tracing-core computes a
 //! callsite's interest from whichever thread hits it first, so a callsite first reached on a thread

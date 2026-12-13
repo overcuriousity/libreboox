@@ -102,6 +102,13 @@ async fn idle_upstream_times_out() {
     assert_eq!(s.next().await.unwrap().unwrap(), "a");
     assert!(matches!(s.next().await, Some(Err(AiError::Timeout))));
     assert!(s.next().await.is_none());
+    // Slow headers: within `idle` they are waited for, beyond it they time out.
+    let fake = FakeAi::start();
+    fake.script(Script::Delay(Duration::from_millis(100), Box::new(Script::Sse(vec!["ok".into()], Duration::ZERO))));
+    assert_eq!(collect(&client, &up(&fake)).await.unwrap().concat(), "ok");
+    let fake = FakeAi::start();
+    fake.script(Script::Delay(Duration::from_millis(400), Box::new(Script::Sse(vec!["ok".into()], Duration::ZERO))));
+    assert!(matches!(collect(&client, &up(&fake)).await, Err(AiError::Timeout)));
 }
 
 #[tokio::test]
@@ -214,7 +221,17 @@ async fn transcribe_maps_segments_to_ms() {
     assert_eq!(call.body["response_format"], "verbose_json");
     assert_eq!(call.body["timestamp_granularities[]"], "segment");
     assert_eq!(call.body["language"], "en");
-    assert_eq!(call.body["file"], json!({"filename": "note.m4a", "len": 10}));
+    assert_eq!(call.method, "POST");
+    assert_eq!(
+        call.body["file"],
+        json!({
+            "filename": "note.m4a",
+            "len": 10,
+            "content_type": "audio/mp4",
+            // sha256 of ten zero bytes
+            "sha256": "01d448afd928065458cf670b60f5a594d735af0172c8d67f22a81680132681ca"
+        })
+    );
 
     // An endpoint that answers `{text}` only.
     let fake = FakeAi::start();
@@ -231,6 +248,7 @@ async fn models_404_is_none() {
     fake.script(Script::Status(404));
     assert_eq!(client.models(&up(&fake)).await.unwrap(), None);
     assert_eq!(fake.calls()[0].path, "/v1/models");
+    assert_eq!(fake.calls()[0].method, "GET");
     let fake = FakeAi::start();
     fake.script(Script::Models(vec!["m1"]));
     assert_eq!(client.models(&up(&fake)).await.unwrap(), Some(vec!["m1".to_owned()]));
@@ -310,4 +328,19 @@ async fn errors_and_logs_never_hold_the_key() {
     assert!(!text.contains(KEY), "{text}");
     assert!(!text.contains(&fake.url), "{text}");
     assert!(!text.contains(&closed), "{text}");
+}
+
+#[tokio::test]
+async fn fake_records_unreadable_multipart() {
+    let fake = FakeAi::start();
+    fake.script(Script::Status(400));
+    reqwest::Client::new()
+        .post(format!("{}/audio/transcriptions", fake.url))
+        .header("content-type", "multipart/form-data; boundary=xyz")
+        .body("not multipart at all")
+        .send()
+        .await
+        .unwrap();
+    let body = &fake.calls()[0].body;
+    assert!(body["_multipart_error"].as_str().is_some_and(|e| !e.is_empty()), "{body}");
 }
