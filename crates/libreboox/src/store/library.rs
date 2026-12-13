@@ -58,7 +58,10 @@ pub struct InkState {
     pub seen_at: Option<i64>,
 }
 
-/// A copy written back. `state`: written, conflict or error.
+/// A copy written back. `state`: writing (a PUT under way), written, conflict or error. `written_sig`/`written_at`: the
+/// signature last written and when; on an error row whose drawing failed (`annotate::FAILED`, or
+/// the stored original unreadable), `written_sig` is the signature that failed, so the same ink is
+/// not drawn again (see `library::writeback`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteRow {
     pub account: String,
@@ -68,6 +71,10 @@ pub struct WriteRow {
     pub error: Option<String>,
     pub written_sig: Option<String>,
     pub written_at: Option<i64>,
+    /// SHA-256 of the bytes of a PUT that is under way or whose result was not stored yet.
+    pub pending_sha256: Option<String>,
+    /// SHA-256 of the last write known to have landed.
+    pub written_sha256: Option<String>,
 }
 
 /// A book's page-name map as the tablet last stored it (`updated_at` is the tablet's).
@@ -283,6 +290,36 @@ impl Store {
         .map_err(|e| OcError::from(e).into())
     }
 
+    /// Every remote file holding a PDF book's bytes, with that book's id; book by book (oldest
+    /// first), each book's files by account and path. The caller filters by folder mode.
+    pub async fn pdf_copies(&self) -> Result<Vec<(String, FileRow)>, Error> {
+        let rows = sqlx::query!(
+            r#"SELECT b.book_id AS "book_id!", f.account AS "account!", f.path AS "path!", f.size, f.etag, f.modified,
+                      f.sha256, f.note, f.seen_at
+               FROM library_file f JOIN library_book b ON b.sha256 = f.sha256
+               WHERE b.ext = 'pdf' ORDER BY b.created_at, b.book_id, f.account, f.path"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let file = FileRow {
+                    account: r.account,
+                    path: r.path,
+                    size: r.size,
+                    etag: r.etag,
+                    modified: r.modified,
+                    sha256: r.sha256,
+                    note: r.note,
+                    seen_at: r.seen_at,
+                };
+                (r.book_id, file)
+            })
+            .collect())
+    }
+
     /// `None` when there is no such book.
     pub async fn ink_state(&self, book_id: &str) -> Result<Option<InkState>, Error> {
         sqlx::query_as!(
@@ -316,7 +353,8 @@ impl Store {
     pub async fn library_write(&self, account: &str, path: &str) -> Result<Option<WriteRow>, Error> {
         sqlx::query_as!(
             WriteRow,
-            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at
+            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at,
+                      pending_sha256, written_sha256
                FROM library_write WHERE account = ? AND path = ?"#,
             account,
             path
@@ -328,17 +366,21 @@ impl Store {
 
     pub async fn upsert_library_write(&self, w: &WriteRow) -> Result<(), Error> {
         sqlx::query!(
-            "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at, pending_sha256,
+               written_sha256)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account, path) DO UPDATE SET book_id = excluded.book_id, state = excluded.state,
-               error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at",
+               error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at,
+               pending_sha256 = excluded.pending_sha256, written_sha256 = excluded.written_sha256",
             w.account,
             w.path,
             w.book_id,
             w.state,
             w.error,
             w.written_sig,
-            w.written_at
+            w.written_at,
+            w.pending_sha256,
+            w.written_sha256
         )
         .execute(self.pool())
         .await

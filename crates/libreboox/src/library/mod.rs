@@ -4,5 +4,6 @@ pub mod annotate;
 pub mod book;
 pub mod ink;
 pub mod mirror;
+pub mod writeback;
 
 pub use mirror::{Mirror, PassReport, pass, run};

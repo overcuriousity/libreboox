@@ -1,5 +1,6 @@
 //! The library mirror (phase 3c): copies the EPUB and PDF files of the owner's WebDAV directories
-//! into the tablet's cloud library. One way only: libreboox sends PROPFIND and GET, nothing else.
+//! into the tablet's cloud library. The pass sends PROPFIND and GET, nothing else; only write-back
+//! ([`super::writeback`], run by [`run`] every minute under the same lock) sends PUT.
 //!
 //! A pass first resumes books whose publishing stopped half-way, then reads each directory: a new
 //! or changed file is downloaded into `blobs/tmp/` while its SHA-256 is computed; new bytes become a
@@ -26,11 +27,12 @@ use tokio::sync::{Mutex, Notify};
 use super::book::{
     MARKER, commit_doc, ext_of, fingerprint, looks_valid, message_doc, metadata_doc, native_key, new_book_id,
 };
+use super::writeback::{self, CHANGED, CONFLICT, TickReport, WRITEBACK_TICK_SECS, WRITTEN};
 use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
 use crate::settings::{Integrations, LibraryDir};
-use crate::store::library::{BookRow, FileRow};
+use crate::store::library::{BookRow, FileRow, WriteRow};
 use crate::webdav::{RemoteFile, Webdav, WebdavError, secret_id};
 
 /// A larger file is skipped (`too_large`).
@@ -82,9 +84,14 @@ impl Mirror {
         self.0.reschedule.notify_one();
     }
 
-    /// Whether a pass is running.
+    /// Whether a pass (or a write-back tick) is running.
     pub fn running(&self) -> bool {
         self.0.pass.try_lock().is_err()
+    }
+
+    /// The one lock passes and write-back ticks run under.
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.pass.lock().await
     }
 }
 
@@ -100,7 +107,10 @@ pub struct PassReport {
 }
 
 /// Runs a pass, then waits `poll_minutes` (read again each round) or until [`Mirror::check_now`].
+/// While it waits, the write-back tick runs every [`WRITEBACK_TICK_SECS`].
 pub async fn run(st: AppState) {
+    let mut ticks = tokio::time::interval(Duration::from_secs(WRITEBACK_TICK_SECS));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let r = pass(&st).await;
         if r != PassReport::default() {
@@ -113,7 +123,26 @@ pub async fn run(st: AppState) {
         }
         let ended = tokio::time::Instant::now();
         let interval = || Duration::from_secs(u64::from(st.settings.current().library.poll_minutes) * 60);
-        wait(&st.library, ended, interval).await;
+        loop {
+            tokio::select! {
+                () = wait(&st.library, ended, interval) => break,
+                _ = ticks.tick() => on_tick(&st).await,
+            }
+        }
+    }
+}
+
+/// The work of one [`WRITEBACK_TICK_SECS`] tick, under the mirror's lock.
+async fn on_tick(st: &AppState) {
+    let _one = st.library.lock().await;
+    let r = writeback::tick_locked(st).await;
+    if r != TickReport::default() {
+        tracing::info!(
+            "Write-back: {} file(s) written, {} changed on the server, {} problem(s)",
+            r.written,
+            r.conflicts,
+            r.errors
+        );
     }
 }
 
@@ -190,7 +219,7 @@ enum Outcome {
     Unchanged,
 }
 
-async fn client(st: &AppState, settings: &Integrations, account: &str) -> Result<Webdav, String> {
+pub(super) async fn client(st: &AppState, settings: &Integrations, account: &str) -> Result<Webdav, String> {
     let acc = settings
         .nextcloud
         .iter()
@@ -392,13 +421,26 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     };
     let size = i64::try_from(f.size).map_err(|_| Fail::Other("The file is too large.".into()))?;
     let modified = f.modified.and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok());
-    if let Some(old) = st.store.library_file(account, &f.path).await? {
+    // A write-back copy that changed: libreboox's own bytes (a write whose result was not stored,
+    // or one whose PUT answer and listing disagree) or someone else's, decided after the download.
+    let mut ours = None;
+    let old = st.store.library_file(account, &f.path).await?;
+    if let Some(old) = &old {
         let same = match &f.etag {
             Some(e) => old.etag.as_deref() == Some(e.as_str()),
             None => old.modified == modified,
         };
         if old.size == size && same {
             return Ok(Outcome::Unchanged);
+        }
+        if let Some(w) = st.store.library_write(account, &f.path).await?
+            && w.state != CONFLICT
+        {
+            if w.pending_sha256.is_some() || w.written_sha256.is_some() {
+                ours = Some(w);
+            } else if w.written_at.is_some() {
+                conflict(st, w, &f.name).await?;
+            }
         }
     }
     let row = |sha256: Option<String>, note: Option<&str>| FileRow {
@@ -427,6 +469,26 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         }
     };
     let book_size = i64::try_from(len).map_err(|_| Fail::Other("The file is too large.".into()))?;
+    if let (Some(w), Some(old)) = (ours, &old) {
+        let pending = w.pending_sha256.as_deref() == Some(sha.as_str());
+        if pending || w.written_sha256.as_deref() == Some(sha.as_str()) {
+            // libreboox's own write: the row takes the new state and keeps the original's hash.
+            st.store.upsert_library_file(&row(old.sha256.clone(), old.note.as_deref())).await?;
+            let w = if pending {
+                let at = w.written_at.unwrap_or_else(|| now_ms(st));
+                WriteRow { written_at: Some(at), written_sha256: Some(sha.clone()), ..w }
+            } else {
+                // The last write that landed; an attempt after it (if any) did not.
+                let sig = if w.pending_sha256.is_some() { None } else { w.written_sig.clone() };
+                WriteRow { written_sig: sig, ..w }
+            };
+            let w = WriteRow { state: WRITTEN.into(), error: None, pending_sha256: None, ..w };
+            st.store.upsert_library_write(&w).await?;
+            tracing::info!("Write-back: {:?} holds libreboox's last write", f.name);
+            return Ok(Outcome::Unchanged);
+        }
+        conflict(st, w, &f.name).await?;
+    }
     if st.store.book_by_sha(&sha).await?.is_some() {
         st.store.upsert_library_file(&row(Some(sha), None)).await?;
         return Ok(Outcome::Skipped);
@@ -472,6 +534,14 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     st.store.upsert_library_file(&row(Some(sha), None)).await?;
     tracing::info!("Library: added {:?}", f.name);
     Ok(Outcome::New(Box::new(book)))
+}
+
+/// A file libreboox wrote back (or was writing) was changed by someone else: never written again.
+async fn conflict(st: &AppState, w: WriteRow, name: &str) -> Result<(), Error> {
+    let w = WriteRow { state: CONFLICT.into(), error: Some(CHANGED.into()), pending_sha256: None, ..w };
+    st.store.upsert_library_write(&w).await?;
+    tracing::warn!("Write-back: {name:?} changed on the WebDAV server; it is not written again");
+    Ok(())
 }
 
 /// What [`download`] got.
