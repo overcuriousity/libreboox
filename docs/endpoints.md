@@ -139,7 +139,7 @@ All AI in the apps goes through one app (ksync) to the main API. libreboox serve
 | Transcription of recordings | `GET service/asr/languages`, `POST service/asr/createTask`, `POST service/asr/getTask` | Six languages; a job for a recording in libreboox's store; its state and result link. Live dictation: "Live transcription is not available." | done, tablet: pending |
 | Transcription result | `GET` (URL at call time) | libreboox hands out `/api/1/service/asr/result/<id>`: the timed paragraphs, no token, 7 days. | done, tablet: pending |
 
-Not set up (no endpoint, or the feature's model empty): chat, reading, translation, minutes, `bookparse/async` and `createTask` answer code `100004`, "AI is not set up in libreboox."; the other calls answer as before (404 or 501, recorded); conversations and `anonymousId` are always served. A failing endpoint gives code `100008`.
+Not set up (no endpoint, or the feature's model empty): chat, reading, translation, minutes, `bookparse/async` and `createTask` answer code `100004`, "AI is not set up in libreboox."; the other calls answer as before (404 or 501, recorded); conversations and `anonymousId` are always served. A failing endpoint gives code `100008`; a failure inside libreboox (its store or settings) code `-1`, "libreboox could not answer."
 
 The research these rest on is static. "tablet: pending" stays until [the tablet checklist](qualification/phase3-ai-checklist.md) confirms the shapes.
 

@@ -26,7 +26,7 @@ Marks: **inferred** follows from the code's shapes but was never seen; **guess**
 | Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
 |---|---|---|---|---|
 | `POST service/translateViaStream` | Lines are cumulative, the last wins (inferred); how often lines may come (libreboox: at most one per 250 ms, one per finished text, keepalive after 20 s); the error is read from `result_code` and `ResponseMetadata.Error` (inferred). | Reader and dictionary with the Volcengine provider translate a word, a sentence, a paragraph. A failing endpoint shows an error, not a hang. | `/service/translateViaStream` | |
-| `POST service/translate` | `DetectedSourceLanguage` empty when the source is automatic (guess). | As above, where the app does not stream. | `/service/translate` | |
+| `POST service/translate` | `DetectedSourceLanguage` empty when the source is automatic (guess). | As above, where the app does not stream; a long paragraph does not time out (non-streamed, no keepalive). | `/service/translate` | |
 
 ## Conversations, lists, anonymous id
 

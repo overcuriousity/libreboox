@@ -398,7 +398,7 @@ The tablet's AI features run on your own OpenAI-compatible endpoint (any server 
 |---|---|
 | Address | The base URL, ending in `/v1`. libreboox adds `chat/completions`, `audio/transcriptions` and `models`. `http` works only for a host on your own network (private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`), because the key is sent as `Authorization: Bearer`. |
 | API key | Stored, never shown again. Leave it empty for an endpoint without a key. |
-| Chat model | Chat, the reading assistant, follow-up questions. Empty: AI is off. |
+| Chat model | Chat, the reading assistant, follow-up questions. Empty: chat and the reading assistant are off; translation and book summary, which otherwise fall back to it, work only with their own model. |
 | Images model | A vision model: reading questions with a picture of the page. |
 | Other features | Translation and Book summary (empty: same as chat), Meeting minutes (empty: same as images), Transcription (empty: off; needs `audio/transcriptions` with `verbose_json`). |
 | Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). |
