@@ -232,8 +232,8 @@ struct View {
     ntp_default: String,
     blocklist: &'static str,
     blocklist_hosts: &'static str,
-    /// The AI endpoint's state in one word.
-    ai: &'static str,
+    /// The AI endpoints' state, a status badge.
+    ai: Html,
     lib: library::LibraryView,
     errors: Vec<(&'static str, String)>,
 }
@@ -299,7 +299,7 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
         ntp_default: DEFAULT_NTP.join(", "),
         blocklist: super::blocklist::LIST,
         blocklist_hosts: super::blocklist::HOSTS,
-        ai: super::ai::state_word(st),
+        ai: super::ai::state_badge(st),
         errors: d.errors,
     })
 }

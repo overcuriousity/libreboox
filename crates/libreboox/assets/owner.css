@@ -28,3 +28,28 @@
 
 /* While the account form is open, it is the one way to add an account. */
 #integrations:has(#library-picker details[open]) .lb-add-account { display: none; }
+
+/* Page sections: a gap above each heading after the first, so a section's last control does not
+   sit as close to the next heading as to its own. */
+.oc-columns > section + section { margin-top: var(--space-5); }
+
+/* An empty state inside a section is one line of the section, not a page-sized block. */
+section .oc-empty { padding-block: 0; }
+
+/* An open fold: its content starts below the summary and its parts are spaced like a form's. */
+.oc-columns details[open] > summary { margin-bottom: var(--space-3); }
+.oc-columns details > :not(summary) + :not(summary) { margin-top: var(--space-4); }
+.oc-columns details > p + p { margin-top: var(--space-2); }
+
+/* A result holder stays out of the form's spacing until it holds something. */
+.oc-form > div:empty { display: none; }
+
+/* The disclaimer lines up with the page column and keeps clear of the last control. */
+.oc-main > footer {
+  max-width: 46rem;
+  margin: var(--space-6) auto 0;
+  color: var(--color-fg-muted);
+}
+
+/* A status badge followed by text shares that text's baseline (inline-flex takes the icon's). */
+.oc-columns .oc-status { vertical-align: bottom; }

@@ -68,20 +68,20 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/ai/capture/restore/{token}", post(capture_restore))
 }
 
-/// The endpoints' state in one word, for the Integrations page: "Failing" if any endpoint's last
-/// check failed, "Working" if all worked.
-pub(super) fn state_word(st: &AppState) -> &'static str {
+/// The endpoints' state as a badge, for the Integrations page: "Failing" if any endpoint's last
+/// check failed, "Working" if all worked, the same badges as each endpoint's here.
+pub(super) fn state_badge(st: &AppState) -> Html {
     let integ = st.settings.current();
     if integ.ai.endpoints.is_empty() {
-        return "Off";
+        return badge("none", Icon::Info, "Off");
     }
     let health: Vec<Option<Health>> = integ.ai.endpoints.iter().map(|e| st.ai.catalog.health(&e.id)).collect();
     if health.iter().any(|h| matches!(h, Some(Health::Failing { .. }))) {
-        "Failing"
+        badge("danger", Icon::Danger, "Failing")
     } else if health.iter().all(|h| matches!(h, Some(Health::Working { .. }))) {
-        "Working"
+        badge("success", Icon::Success, "Working")
     } else {
-        "Not checked"
+        badge("none", Icon::Info, "Not checked")
     }
 }
 

@@ -4,6 +4,13 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- **Integrations, AI endpoints**: **Models per feature** and **Models on the tablet** each say what they are for: the first answers the features without a model picker on the tablet (and the tablet's chat while no tablet model is listed), the second fills the model picker of the tablet's AI chat, which needs a chat model set.
+- Owner pages: sections are spaced apart, empty notes ("None yet.") no longer leave large gaps, open folds space their content like a form, a status badge sits on the line of the text next to it, and the disclaimer lines up with the page column. Capture explains itself first, then shows its state and files.
+- **Integrations, AI** shows the endpoints' state as the same badge as the AI page.
+- New icon: the logo in white on a blue tile, readable on light and dark browser tabs. Owner pages and the sign-in page link it.
+
 ## [2026.12.8] - 2026-12-13
 
 ### Fixed

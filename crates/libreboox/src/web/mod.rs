@@ -178,6 +178,7 @@ pub(crate) fn everyday(ctx: &Ctx, current: &str, title: &str, body: Html) -> Pag
     let mut page =
         Page::new(title, Profile::Everyday, top, Html::join([banner, body, Html::raw(crate::app::FOOTER)]), ctx.source);
     page.tabbar = Some(TabBar { items: tabs(current) });
+    page.head = Html::raw(crate::app::icon_link());
     let assets = crate::app::assets().0;
     page.extra_css.push(assets.url("owner.css"));
     page.extra_js.push(assets.url("owner.js"));

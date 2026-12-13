@@ -40,6 +40,7 @@
   </section>
   <section class="oc-stack" aria-labelledby="ai-features">
     <h2 class="oc-text-section" id="ai-features">Models per feature</h2>
+    <p class="oc-secondary">Answers the features without a model picker on the tablet: the reading assistant, translation, book summary, meeting minutes and transcription. The chat model is also the tablet's chat while no model is listed under Models on the tablet.</p>
     {%- if endpoints.is_empty() %}
     {%- if let Some(e) = self.err("models") %}{{ e }}{% endif %}
     <div class="oc-empty"><p>Add an endpoint first.</p></div>
@@ -61,6 +62,7 @@
   </section>
   <section class="oc-stack" aria-labelledby="ai-models">
     <h2 class="oc-text-section" id="ai-models">Models on the tablet</h2>
+    <p class="oc-secondary">The choices in the model picker of the tablet's AI chat, each answered by its endpoint model. The default is preselected. The chat works only while a chat model is set.</p>
     {%- if models.is_empty() %}
     <div class="oc-empty"><p>None yet. The tablet shows one model, libreboox.</p></div>
     {%- else %}

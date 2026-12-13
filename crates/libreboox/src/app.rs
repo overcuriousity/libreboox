@@ -152,9 +152,9 @@ async fn unknown(State(st): State<AppState>, method: Method, uri: Uri) -> Status
     StatusCode::NOT_FOUND
 }
 
-/// Browsers ask every site for `/favicon.ico` on their own (the kit's pages link no icon): the logo,
-/// drawn from `assets/logo.svg` at 16, 32 and 48 px. Without it each page load logged a 404 and an
-/// unknown request.
+/// The icon of every owner page and the sign-in page: the logo from `assets/logo.svg` in white on an
+/// accent-coloured tile, at 16, 32 and 48 px, readable on light and dark tabs. Browsers also ask for
+/// `/favicon.ico` on their own; without it each page load logged a 404 and an unknown request.
 async fn favicon() -> impl IntoResponse {
     use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
     ([(CONTENT_TYPE, "image/x-icon"), (CACHE_CONTROL, "public, max-age=86400")], FAVICON)
@@ -162,13 +162,24 @@ async fn favicon() -> impl IntoResponse {
 
 const FAVICON: &[u8] = include_bytes!("../assets/favicon.ico");
 
+/// The `<link>` that names the icon, its address carrying the icon's hash so a browser that cached
+/// an older icon (or the 404 before it) asks again.
+pub fn icon_link() -> &'static str {
+    static LINK: OnceLock<String> = OnceLock::new();
+    LINK.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let hash = hex::encode(Sha256::digest(FAVICON));
+        format!("<link rel=\"icon\" href=\"/favicon.ico?v={}\" sizes=\"16x16 32x32 48x48\">", &hash[..12])
+    })
+}
+
 async fn health(State(st): State<AppState>) -> Result<&'static str, Error> {
     sqlx::query("SELECT 1").execute(st.store.pool()).await.map_err(oc_kit::OcError::from)?;
     Ok("ok")
 }
 
 /// The kit renders its sign-in page itself and has no footer slot for it: the disclaimer is put in
-/// front of `</body>` of the HTML the sign-in routes answer with.
+/// front of `</body>` of the HTML the sign-in routes answer with, and the icon link in front of `</head>`.
 async fn sign_in_footer(req: axum::extract::Request, next: Next) -> axum::response::Response {
     let res = next.run(req).await;
     let html =
@@ -180,7 +191,11 @@ async fn sign_in_footer(req: axum::extract::Request, next: Next) -> axum::respon
     let Ok(bytes) = axum::body::to_bytes(body, 1 << 20).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let page = String::from_utf8_lossy(&bytes).replacen("</body>", &format!("{FOOTER}</body>"), 1);
+    let page = String::from_utf8_lossy(&bytes).replacen("</head>", &format!("{}</head>", icon_link()), 1).replacen(
+        "</body>",
+        &format!("{FOOTER}</body>"),
+        1,
+    );
     parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     axum::response::Response::from_parts(parts, axum::body::Body::from(page))
 }
