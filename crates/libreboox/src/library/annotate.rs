@@ -4,7 +4,8 @@
 //! reader can tell them apart and remove them), with an appearance stream drawn the way Alexandria's
 //! `inkContent` does (`internal/boox/annotated_pdf.go`): round caps, a width that follows pressure,
 //! the polyline split where the width changes, and a marker blended with `/BM /Darken`. Page
-//! content streams and resources are never changed; the page dictionary only gains `/Annots`.
+//! content streams and resources are never changed; the page dictionary only gains `/Annots`. The
+//! result is an incremental update appended to the original's unchanged bytes ([`annotate_pdf`]).
 //!
 //! Pages are found as NeoReader names them (Alexandria's `docs/boox-reader-notes.md`): the page
 //! reference `pdf-<obj>-<gen>` (or `pdf-invalid-<index>`), keyed by the Java `String.hashCode` of
@@ -19,7 +20,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
+use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, StringFormat, dictionary};
 use oc_kit::OcError;
 use tokio::io::AsyncReadExt;
 
@@ -118,7 +119,11 @@ fn geometry(doc: &Document, page: ObjectId) -> Result<Geometry, AnnotateError> {
         .and_then(|o| rectangle(doc, o))
         .or_else(|| inherited(doc, d, b"MediaBox").and_then(|o| rectangle(doc, o)))
         .ok_or(AnnotateError("page has no media box"))?;
-    let rotate = inherited(doc, d, b"Rotate").and_then(|o| o.as_i64().ok()).unwrap_or(0).rem_euclid(360);
+    // `/Rotate` is an integer, but some writers give it as a real (`90.0`).
+    let rotate = inherited(doc, d, b"Rotate")
+        .and_then(|o| o.as_i64().ok().or_else(|| number(doc, o).map(|v| v.round() as i64)))
+        .unwrap_or(0)
+        .rem_euclid(360);
     Ok(Geometry { llx: rect[0], lly: rect[1], urx: rect[2], ury: rect[3], rotate })
 }
 
@@ -255,27 +260,51 @@ fn ink_annotation(doc: &mut Document, page: ObjectId, geo: &Geometry, s: &Stroke
     Some(doc.add_object(annot))
 }
 
-/// Appends `refs` to the page's `/Annots`. An indirect array is copied into the page, never changed
-/// in place (another page might share it).
-fn add_annots(doc: &mut Document, page: ObjectId, refs: Vec<ObjectId>) -> Result<(), AnnotateError> {
-    let existing = doc.get_dictionary(page).ok().and_then(|d| d.get(b"Annots").ok()).cloned();
-    let mut annots = match existing {
-        Some(o) => match doc.dereference(&o) {
-            Ok((_, Object::Array(a))) => a.clone(),
-            _ => Vec::new(),
+/// Whether an `/Annots` entry is an annotation libreboox drew (`/NM (libreboox:…)`).
+fn ours(doc: &Document, entry: &Object) -> bool {
+    doc.dereference(entry)
+        .ok()
+        .and_then(|(_, o)| o.as_dict().ok())
+        .and_then(|d| d.get(b"NM").ok())
+        .and_then(|nm| doc.dereference(nm).ok())
+        .and_then(|(_, nm)| nm.as_str().ok())
+        .is_some_and(|nm| nm.starts_with(b"libreboox:"))
+}
+
+/// The page dictionary to write back with its `/Annots` minus libreboox's own earlier ones (so
+/// drawing onto an already annotated file cannot duplicate them); `None` when `/Annots` is there
+/// but is not an array, so the page is left alone rather than losing its other annotations. An
+/// indirect array is copied into the page, never changed in place (another page might share it).
+fn page_with_annots(doc: &Document, page: ObjectId) -> Option<(Dictionary, Vec<Object>)> {
+    let dict = doc.get_dictionary(page).ok()?.clone();
+    let annots = match dict.get(b"Annots") {
+        Err(_) => Vec::new(),
+        Ok(o) => match doc.dereference(o) {
+            Ok((_, Object::Array(a))) => a.iter().filter(|e| !ours(doc, e)).cloned().collect(),
+            _ => return None,
         },
-        None => Vec::new(),
     };
-    annots.extend(refs.into_iter().map(Object::Reference));
-    doc.get_dictionary_mut(page).map_err(|_| AnnotateError("page is not a dictionary"))?.set("Annots", annots);
-    Ok(())
+    Some((dict, annots))
 }
 
 /// Draws `strokes` into the PDF at `original` and writes the result to `out`, in this process.
-/// Strokes whose page key names no page are counted as unplaced; when nothing is drawn, `out` is a
-/// byte copy of the original. Blocking; the server uses [`annotate`].
+/// `original` must be libreboox's stored original of the book, never a file it wrote back: the
+/// strokes are the book's whole ink, not an increment. (libreboox's own earlier annotations on a
+/// page that gets strokes are dropped first, so a mistake cannot duplicate them.)
+///
+/// The result is an incremental update: the original's bytes unchanged, followed by the new
+/// annotations and appearance streams, the changed page dictionaries, a cross-reference section
+/// of the original's kind (table or stream) and a trailer pointing back to the original's. Object
+/// streams, signatures and everything else of the original stay as they were. Only a file whose
+/// `%PDF-` header is not at its first byte (the offsets of an update would not line up) is
+/// rewritten whole instead.
+///
+/// Strokes whose page key names no page are counted as unplaced, and so are the strokes of a page
+/// whose `/Annots` is not an array; when nothing is drawn, `out` is a byte copy of the original.
+/// Blocking; the server uses [`annotate`].
 pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<AnnotateReport, AnnotateError> {
-    let mut doc = Document::load(original).map_err(|_| AnnotateError("unreadable PDF"))?;
+    let bytes = std::fs::read(original).map_err(|_| AnnotateError("unreadable PDF"))?;
+    let doc = Document::load_mem(&bytes).map_err(|_| AnnotateError("unreadable PDF"))?;
     if doc.is_encrypted() || doc.was_encrypted() {
         return Err(AnnotateError("encrypted PDF"));
     }
@@ -301,26 +330,57 @@ pub fn annotate_pdf(original: &Path, strokes: &[Stroke], out: &Path) -> Result<A
             None => report.unplaced += 1,
         }
     }
+    // Only what is new or changed goes into the update; object numbers continue after the original's.
+    let mut update = Document::new_from_prev(&doc);
     for (i, list) in on_page {
         let page = pages[i];
         let geo = geometry(&doc, page)?;
-        let refs: Vec<ObjectId> = list.iter().filter_map(|s| ink_annotation(&mut doc, page, &geo, s)).collect();
+        let Some((mut dict, mut annots)) = page_with_annots(&doc, page) else {
+            report.unplaced += list.len();
+            continue;
+        };
+        let refs: Vec<ObjectId> = list.iter().filter_map(|s| ink_annotation(&mut update, page, &geo, s)).collect();
         if refs.is_empty() {
             continue;
         }
         report.pages += 1;
         report.strokes += refs.len();
-        add_annots(&mut doc, page, refs)?;
+        annots.extend(refs.into_iter().map(Object::Reference));
+        dict.set("Annots", annots);
+        update.objects.insert(page, Object::Dictionary(dict));
     }
-    let written = if report.strokes == 0 {
-        std::fs::copy(original, out).map(|_| ()).map_err(|_| AnnotateError("cannot write the PDF"))
-    } else {
-        doc.save(out).map(|_| ()).map_err(|_| AnnotateError("cannot write the PDF"))
-    };
+    let written =
+        if report.strokes == 0 { std::fs::copy(original, out).map(|_| ()) } else { save(bytes, doc, update, out) };
     if written.is_err() {
         let _ = std::fs::remove_file(out);
+        return Err(AnnotateError("cannot write the PDF"));
     }
-    written.map(|()| report)
+    Ok(report)
+}
+
+/// Writes `update` after the original's `bytes` as an incremental update, or (header not at the
+/// first byte) the whole document with the update merged in.
+fn save(bytes: Vec<u8>, mut doc: Document, mut update: Document, out: &Path) -> std::io::Result<()> {
+    let mut file = std::io::BufWriter::new(std::fs::File::create(out)?);
+    if !bytes.starts_with(b"%PDF-") {
+        doc.max_id = update.max_id;
+        doc.objects.append(&mut update.objects);
+        doc.save_to(&mut file).map_err(std::io::Error::other)?;
+        return file.flush();
+    }
+    // A fresh trailer: the document's catalog, info and file id, and the previous section.
+    let mut trailer = Dictionary::new();
+    for key in [b"Root".as_slice(), b"Info", b"ID"] {
+        if let Ok(v) = doc.trailer.get(key) {
+            trailer.set(key, v.clone());
+        }
+    }
+    trailer.set("Prev", Object::Integer(i64::try_from(doc.xref_start).map_err(std::io::Error::other)?));
+    update.trailer = trailer;
+    let mut inc = IncrementalDocument::create_from(bytes, doc);
+    inc.new_document = update;
+    inc.save_to(&mut file).map_err(std::io::Error::other)?;
+    file.flush()
 }
 
 /// Draws `strokes` onto the PDF at `original` in the child `libreboox annotate` (limited like
@@ -368,14 +428,16 @@ async fn child(runner: &Runner, original: &Path, strokes: &Path, out: &Path) -> 
         (&mut stdout).take(REPORT_MAX).read_to_end(&mut buf).await?;
         Ok::<_, std::io::Error>((buf, child.wait().await?))
     };
-    match tokio::time::timeout(runner.limit, run).await {
-        Ok(Ok((buf, status))) if status.success() => serde_json::from_slice(&buf).ok(),
-        Ok(_) => None,
-        Err(_) => {
-            let _ = child.kill().await;
-            None
-        }
+    let done = tokio::time::timeout(runner.limit, run).await;
+    if let Ok(Ok((buf, status))) = &done
+        && status.success()
+    {
+        return serde_json::from_slice(buf).ok();
     }
+    // Timed out, or its output could not be read: killed and reaped before the caller removes `out`,
+    // so the child cannot write it afterwards.
+    let _ = child.kill().await;
+    None
 }
 
 /// The hidden `libreboox annotate <input> <strokes.json> <out>` subcommand: limits itself as
@@ -654,5 +716,146 @@ mod tests {
         std::fs::write(b.path(), b"%PDF-1.7\nnot really a pdf").unwrap();
         assert!(annotate_pdf(&b.path(), &[], &b.out()).is_err());
         assert!(!b.out().exists());
+    }
+
+    /// A one-page document in memory (a saved `90.0` would read back as an integer).
+    fn rotated(rotate: Object) -> (Document, ObjectId) {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page", "Parent" => pages_id, "Rotate" => rotate,
+            "CropBox" => vec![50.into(), 100.into(), 550.into(), 700.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+                "MediaBox" => vec![0.into(), 0.into(), 600.into(), 800.into()],
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        (doc, page)
+    }
+
+    #[test]
+    fn geometry_map_per_rotation() {
+        let g = |rotate| Geometry { llx: 50.0, lly: 100.0, urx: 550.0, ury: 700.0, rotate };
+        let p = |x, y| TinyPoint { x, y, pressure: 0.0 };
+        for (rotate, origin, point) in [
+            (0, (50.0, 700.0), (60.0, 680.0)),
+            (90, (50.0, 100.0), (70.0, 110.0)),
+            (180, (550.0, 100.0), (540.0, 120.0)),
+            (270, (550.0, 700.0), (530.0, 690.0)),
+        ] {
+            assert_eq!(g(rotate).map(p(0.0, 0.0)), origin, "rotate {rotate}");
+            assert_eq!(g(rotate).map(p(10.0, 20.0)), point, "rotate {rotate}");
+        }
+    }
+
+    #[test]
+    fn rotate_read_as_integer_or_real() {
+        for (rotate, want) in [(Object::Integer(90), 90), (Object::Real(90.0), 90), (Object::Real(-90.0), 270)] {
+            let (doc, page) = rotated(rotate);
+            let g = geometry(&doc, page).unwrap();
+            assert_eq!(g.rotate, want);
+            assert_eq!((g.llx, g.lly, g.urx, g.ury), (50.0, 100.0, 550.0, 700.0));
+        }
+    }
+
+    /// The original's bytes are a prefix of the result, the update holds little more than the
+    /// annotations, and a reader sees them.
+    #[test]
+    fn incremental_update_keeps_original_bytes() {
+        let b = book();
+        // A classic cross-reference table (lopdf writes a stream by default).
+        let mut doc = Document::load(b.path()).unwrap();
+        doc.reference_table.cross_reference_type = lopdf::xref::XrefType::CrossReferenceTable;
+        doc.save(b.path()).unwrap();
+        let s = [stroke("i1", &b.key(1), 2, &[(10.0, 20.0, 2000.0), (30.0, 40.0, 2000.0)])];
+        let r = annotate_pdf(&b.path(), &s, &b.out()).unwrap();
+        assert_eq!(r.strokes, 1);
+        let (before, after) = (std::fs::read(b.path()).unwrap(), std::fs::read(b.out()).unwrap());
+        assert!(after.starts_with(&before), "the original is a byte-identical prefix");
+        let grown = after.len() - before.len();
+        assert!(grown < 2048, "grew by {grown} bytes");
+        let doc = Document::load(b.out()).unwrap();
+        assert_eq!(annots(&doc, b.pages[0]).len(), 1);
+        assert_eq!(doc.get_pages().len(), 3);
+        let tail = String::from_utf8_lossy(&after[before.len()..]).into_owned();
+        assert!(tail.contains("/Prev") && tail.contains("\nxref\n") && tail.contains("trailer"), "{tail}");
+    }
+
+    /// A PDF whose objects (pages included) sit in object streams, with a cross-reference stream.
+    #[test]
+    fn incremental_update_of_xref_stream_pdf() {
+        let b = book();
+        let mut doc = Document::load(b.path()).unwrap();
+        let mut packed = Vec::new();
+        let opts = lopdf::SaveOptions::builder().use_object_streams(true).use_xref_streams(true).build();
+        doc.save_with_options(&mut packed, opts).unwrap();
+        assert!(String::from_utf8_lossy(&packed).contains("/ObjStm"), "pages packed in an object stream");
+        std::fs::write(b.path(), &packed).unwrap();
+        let s = [
+            stroke("x1", &b.key(2), 2, &[(5.0, 5.0, 2000.0), (25.0, 25.0, 2000.0)]),
+            stroke("x2", &b.key(3), 15, &[(5.0, 5.0, 2000.0), (25.0, 25.0, 2000.0)]),
+        ];
+        let r = annotate_pdf(&b.path(), &s, &b.out()).unwrap();
+        assert_eq!(r, AnnotateReport { pages: 2, strokes: 2, unplaced: 0 });
+        let after = std::fs::read(b.out()).unwrap();
+        assert!(after.starts_with(&packed));
+        assert!(after.len() - packed.len() < 4096, "grew by {}", after.len() - packed.len());
+        assert!(String::from_utf8_lossy(&after[packed.len()..]).contains("/XRef"), "an xref stream follows one");
+        let before = Document::load_mem(&packed).unwrap();
+        let doc = Document::load_mem(&after).unwrap();
+        assert!(annots(&doc, b.pages[0]).is_empty());
+        assert_eq!(annots(&doc, b.pages[1]).len(), 1);
+        assert_eq!(annots(&doc, b.pages[2]).len(), 1);
+        for p in &b.pages {
+            assert_eq!(doc.get_page_content(*p).unwrap(), before.get_page_content(*p).unwrap());
+        }
+    }
+
+    /// Bytes before the `%PDF-` header: the file is rewritten whole, and still read.
+    #[test]
+    fn leading_bytes_rewritten_whole() {
+        let b = book();
+        let mut bytes = b"junk before the header\n".to_vec();
+        bytes.extend(std::fs::read(b.path()).unwrap());
+        std::fs::write(b.path(), &bytes).unwrap();
+        let s = [stroke("j1", &b.key(1), 2, &[(1.0, 1.0, 1.0)])];
+        assert_eq!(annotate_pdf(&b.path(), &s, &b.out()).unwrap().strokes, 1);
+        let after = std::fs::read(b.out()).unwrap();
+        assert!(after.starts_with(b"%PDF-"));
+        assert_eq!(annots(&Document::load_mem(&after).unwrap(), b.pages[0]).len(), 1);
+    }
+
+    /// Drawn again onto a file that already has libreboox's annotations: no duplicates.
+    #[test]
+    fn reannotation_replaces_own_annotations() {
+        let b = book();
+        let k = b.key(1);
+        let s = [stroke("r1", &k, 2, &[(1.0, 1.0, 1.0)]), stroke("r2", &k, 2, &[(9.0, 9.0, 1.0)])];
+        annotate_pdf(&b.path(), &s, &b.out()).unwrap();
+        let again = b.dir.path().join("again.pdf");
+        annotate_pdf(&b.out(), &s, &again).unwrap();
+        let doc = Document::load(&again).unwrap();
+        let names: Vec<Vec<u8>> =
+            annots(&doc, b.pages[0]).iter().map(|a| a.get(b"NM").unwrap().as_str().unwrap().to_vec()).collect();
+        assert_eq!(names, [b"libreboox:r1".to_vec(), b"libreboox:r2".to_vec()]);
+    }
+
+    /// A page whose `/Annots` is not an array is left alone; its strokes count as unplaced.
+    #[test]
+    fn broken_annots_page_refused() {
+        let b = book();
+        let mut doc = Document::load(b.path()).unwrap();
+        doc.get_dictionary_mut(b.pages[0]).unwrap().set("Annots", 5);
+        doc.save(b.path()).unwrap();
+        let s = [stroke("b1", &b.key(1), 2, &[(1.0, 1.0, 1.0)]), stroke("b2", &b.key(2), 2, &[(1.0, 1.0, 1.0)])];
+        let r = annotate_pdf(&b.path(), &s, &b.out()).unwrap();
+        assert_eq!(r, AnnotateReport { pages: 1, strokes: 1, unplaced: 1 });
+        let doc = Document::load(b.out()).unwrap();
+        assert_eq!(doc.get_dictionary(b.pages[0]).unwrap().get(b"Annots").unwrap().as_i64().unwrap(), 5);
     }
 }
