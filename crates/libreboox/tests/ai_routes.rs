@@ -59,8 +59,17 @@ const OWNED: &[(&str, &str, u16, &str)] = &[
 ];
 
 /// Owned routes whose feature is implemented; each feature's own test file covers them.
-const SERVED: &[&str] =
-    &["/api/v2/service/ai/meetings/minutes", "/api/1/service/translateViaStream", "/api/1/service/translate"];
+const SERVED: &[&str] = &[
+    "/api/v2/service/ai/meetings/minutes",
+    "/api/1/service/translateViaStream",
+    "/api/1/service/translate",
+    "/api/v2/service/ai/conversation",
+    "/api/v2/service/ai/conversation/c1",
+    "/api/v2/service/ai/conversation/c1/record",
+    "/api/v2/service/ai/conversation/c1/interrupt",
+    "/api/v2/service/ai/conversation/c1/record/r1",
+    "/api/v2/users/anonymousId",
+];
 
 #[tokio::test]
 async fn stubs_answer_as_today() {
@@ -117,7 +126,7 @@ async fn ai_routes_need_the_device_bearer() {
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     h.bearer = good;
     let (s, _, _) = h.call(Method::GET, "/api/v2/service/ai/conversation", true, None, Body::empty()).await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(s, StatusCode::OK);
     sqlx::query("UPDATE device SET revoked = 1").execute(h.st.store.pool()).await.unwrap();
     let (s, _, _) = h.call(Method::GET, "/api/v2/service/ai/conversation", true, None, Body::empty()).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
@@ -509,7 +518,7 @@ async fn stub_answers_are_captured_without_the_bearer() {
     let to: Vec<&Value> = lines.iter().filter(|l| l["dir"] == "to_tablet").collect();
     assert_eq!(to.len(), 1, "{lines:?}");
     assert_eq!(to[0]["status"], s.as_u16());
-    assert_eq!(to[0]["body"]["code"], -1, "{lines:?}");
+    assert_eq!(to[0]["body"]["code"], 0, "{lines:?}");
     assert!(to[0]["route"].as_str().unwrap().contains("conversation"), "{lines:?}");
     let raw = serde_json::to_string(&lines).unwrap();
     assert!(!raw.contains(&h.bearer), "{raw}");
