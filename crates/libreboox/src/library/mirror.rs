@@ -1,5 +1,6 @@
 //! The library mirror (phase 3c): copies the EPUB and PDF files of the owner's WebDAV directories
-//! into the tablet's cloud library. One way only: libreboox sends PROPFIND and GET, nothing else.
+//! into the tablet's cloud library. The pass sends PROPFIND and GET, nothing else; only write-back
+//! ([`super::writeback`], run by [`run`] every minute under the same lock) sends PUT.
 //!
 //! A pass first resumes books whose publishing stopped half-way, then reads each directory: a new
 //! or changed file is downloaded into `blobs/tmp/` while its SHA-256 is computed; new bytes become a
@@ -26,11 +27,12 @@ use tokio::sync::{Mutex, Notify};
 use super::book::{
     MARKER, commit_doc, ext_of, fingerprint, looks_valid, message_doc, metadata_doc, native_key, new_book_id,
 };
+use super::writeback::{self, CHANGED, CONFLICT, TickReport, WRITEBACK_TICK_SECS};
 use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
 use crate::settings::{Integrations, LibraryDir};
-use crate::store::library::{BookRow, FileRow};
+use crate::store::library::{BookRow, FileRow, WriteRow};
 use crate::webdav::{RemoteFile, Webdav, WebdavError, secret_id};
 
 /// A larger file is skipped (`too_large`).
@@ -82,9 +84,14 @@ impl Mirror {
         self.0.reschedule.notify_one();
     }
 
-    /// Whether a pass is running.
+    /// Whether a pass (or a write-back tick) is running.
     pub fn running(&self) -> bool {
         self.0.pass.try_lock().is_err()
+    }
+
+    /// The one lock passes and write-back ticks run under.
+    pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.pass.lock().await
     }
 }
 
@@ -100,7 +107,10 @@ pub struct PassReport {
 }
 
 /// Runs a pass, then waits `poll_minutes` (read again each round) or until [`Mirror::check_now`].
+/// While it waits, the write-back tick runs every [`WRITEBACK_TICK_SECS`].
 pub async fn run(st: AppState) {
+    let mut ticks = tokio::time::interval(Duration::from_secs(WRITEBACK_TICK_SECS));
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let r = pass(&st).await;
         if r != PassReport::default() {
@@ -113,7 +123,26 @@ pub async fn run(st: AppState) {
         }
         let ended = tokio::time::Instant::now();
         let interval = || Duration::from_secs(u64::from(st.settings.current().library.poll_minutes) * 60);
-        wait(&st.library, ended, interval).await;
+        loop {
+            tokio::select! {
+                () = wait(&st.library, ended, interval) => break,
+                _ = ticks.tick() => on_tick(&st).await,
+            }
+        }
+    }
+}
+
+/// The work of one [`WRITEBACK_TICK_SECS`] tick, under the mirror's lock.
+async fn on_tick(st: &AppState) {
+    let _one = st.library.lock().await;
+    let r = writeback::tick_locked(st).await;
+    if r != TickReport::default() {
+        tracing::info!(
+            "Write-back: {} file(s) written, {} changed on the server, {} problem(s)",
+            r.written,
+            r.conflicts,
+            r.errors
+        );
     }
 }
 
@@ -190,7 +219,7 @@ enum Outcome {
     Unchanged,
 }
 
-async fn client(st: &AppState, settings: &Integrations, account: &str) -> Result<Webdav, String> {
+pub(super) async fn client(st: &AppState, settings: &Integrations, account: &str) -> Result<Webdav, String> {
     let acc = settings
         .nextcloud
         .iter()
@@ -399,6 +428,15 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         };
         if old.size == size && same {
             return Ok(Outcome::Unchanged);
+        }
+        // A file libreboox wrote back was changed by someone else: never written again.
+        if let Some(w) = st.store.library_write(account, &f.path).await?
+            && w.written_at.is_some()
+            && w.state != CONFLICT
+        {
+            let w = WriteRow { state: CONFLICT.into(), error: Some(CHANGED.into()), ..w };
+            st.store.upsert_library_write(&w).await?;
+            tracing::warn!("Write-back: {:?} changed on the WebDAV server; it is not written again", f.name);
         }
     }
     let row = |sha256: Option<String>, note: Option<&str>| FileRow {

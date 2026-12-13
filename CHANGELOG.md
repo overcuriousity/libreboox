@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- Write-back: in a library folder set to write back, handwriting from the tablet is written into the PDF on WebDAV, in place, after 3 quiet minutes (checked every minute). Each pen or marker stroke becomes an ink annotation drawn onto libreboox's stored original. libreboox sends `PUT` only to that PDF's path, always with `If-Match`; a file changed on the server is not written again ("Changed on the WebDAV server, not written back.") and is added as a new book; a server that gives no ETag is never written. EPUBs and read-only folders are never written.
+
 ### Changed
 
 - **Integrations, AI endpoints** takes several endpoints (address, key, optional name). Each lists its models, and every model, per feature and on the tablet, is chosen from a dropdown grouped by endpoint. **Refresh** replaces Test connection. The 2026.12.6 endpoint, key and models carry over unchanged.

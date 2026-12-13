@@ -1,8 +1,11 @@
-//! A small WebDAV client for one Nextcloud account: check, list a folder, stream a file.
+//! A small WebDAV client for one Nextcloud account: check, list a folder, stat a file, stream a
+//! file, and write a file back with `If-Match` (write-back folders only; see `library::writeback`).
 //!
-//! Outbound only to the account's own origin (a redirect elsewhere is an error). Credentials are
-//! passed to reqwest's `basic_auth` and appear in no error text, `Debug` output or log line.
+//! Outbound only to the account's own origin (a redirect elsewhere is an error; a PUT follows no
+//! redirect at all). Credentials are passed to reqwest's `basic_auth` and appear in no error text,
+//! `Debug` output or log line.
 
+use std::path::Path;
 use std::time::Duration;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -46,6 +49,16 @@ pub enum WebdavError {
     Parse,
     #[error("The folder or file name is not valid.")]
     BadPath,
+    #[error("The file to upload could not be read.")]
+    Local,
+}
+
+/// What a [`Webdav::put_if_match`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutOutcome {
+    Written,
+    /// 412: the file is no longer the one with that ETag; nothing was written.
+    PreconditionFailed,
 }
 
 impl From<reqwest::Error> for WebdavError {
@@ -76,6 +89,8 @@ pub struct Webdav {
     short: reqwest::Client,
     /// No total timeout, 30 s idle: file bodies.
     stream: reqwest::Client,
+    /// As `stream`, but follows no redirect: uploads.
+    upload: reqwest::Client,
     base: Url,
     user: String,
     password: String,
@@ -113,28 +128,35 @@ impl Webdav {
             let p = format!("{}/", base.path());
             base.set_path(&p);
         }
-        let build = |total: Option<Duration>, read: Option<Duration>| {
-            let mut b = reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(5))
-                .redirect(policy(base.clone()))
-                .user_agent("libreboox");
-            if let Some(t) = total {
-                b = b.timeout(t);
-            }
-            if let Some(r) = read {
-                b = b.read_timeout(r);
-            }
-            b.build().map_err(|_| WebdavError::Unreachable)
-        };
+        let build = |total: Option<Duration>, read: Option<Duration>| build_with(policy(base.clone()), total, read);
         Ok(Self {
             short: build(Some(Duration::from_secs(30)), None)?,
             stream: build(None, Some(Duration::from_secs(30)))?,
+            upload: build_with(redirect::Policy::none(), None, Some(Duration::from_secs(30)))?,
             base,
             user: account.user.clone(),
             password: password.to_owned(),
         })
     }
+}
 
+fn build_with(
+    redirect: redirect::Policy,
+    total: Option<Duration>,
+    read: Option<Duration>,
+) -> Result<reqwest::Client, WebdavError> {
+    let mut b =
+        reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).redirect(redirect).user_agent("libreboox");
+    if let Some(t) = total {
+        b = b.timeout(t);
+    }
+    if let Some(r) = read {
+        b = b.read_timeout(r);
+    }
+    b.build().map_err(|_| WebdavError::Unreachable)
+}
+
+impl Webdav {
     /// `rel` is relative to the account root and decoded; every segment is escaped.
     fn url_for(&self, rel: &str, dir: bool) -> Result<Url, WebdavError> {
         let mut out = self.base.path().to_owned();
@@ -194,6 +216,51 @@ impl Webdav {
         let text = std::str::from_utf8(&body).map_err(|_| WebdavError::Parse)?;
         let base_path = decode(self.base.path());
         parse_listing(text, &decode(url.path()), &base_path, self.base.host_str())
+    }
+
+    /// One file's listing entry: PROPFIND at Depth 0.
+    pub async fn stat(&self, path: &str) -> Result<RemoteFile, WebdavError> {
+        let url = self.url_for(path, false)?;
+        let parent = path.trim_matches('/').rsplit_once('/').map_or("", |(p, _)| p);
+        let dir = self.url_for(parent, true)?;
+        let mut resp = self.propfind(url, "0")?.body(PROPFIND_BODY).send().await?;
+        Self::status(resp.status())?;
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if body.len() + chunk.len() > MAX_BODY {
+                return Err(WebdavError::Parse);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let text = std::str::from_utf8(&body).map_err(|_| WebdavError::Parse)?;
+        let (files, _) = parse_listing(text, &decode(dir.path()), &decode(self.base.path()), self.base.host_str())?;
+        let want = path.trim_matches('/');
+        files.into_iter().find(|f| f.path == want).ok_or(WebdavError::Parse)
+    }
+
+    /// Replaces the file at `path` with `file`'s bytes (streamed), only if the server's ETag is
+    /// still `etag` (`If-Match`). Follows no redirect.
+    pub async fn put_if_match(&self, path: &str, file: &Path, etag: &str) -> Result<PutOutcome, WebdavError> {
+        let url = self.url_for(path, false)?;
+        let etag = reqwest::header::HeaderValue::from_str(etag).map_err(|_| WebdavError::Parse)?;
+        let f = tokio::fs::File::open(file).await.map_err(|_| WebdavError::Local)?;
+        let len = f.metadata().await.map_err(|_| WebdavError::Local)?.len();
+        let body = reqwest::Body::wrap_stream(tokio_util::io::ReaderStream::new(f));
+        let resp = self
+            .upload
+            .put(url)
+            .basic_auth(&self.user, Some(&self.password))
+            .header(reqwest::header::IF_MATCH, etag)
+            .header(reqwest::header::CONTENT_LENGTH, len)
+            .header(reqwest::header::CONTENT_TYPE, "application/pdf")
+            .body(body)
+            .send()
+            .await?;
+        match resp.status().as_u16() {
+            412 => Ok(PutOutcome::PreconditionFailed),
+            300..=399 => Err(WebdavError::Redirect),
+            _ => Self::status(resp.status()).map(|()| PutOutcome::Written),
+        }
     }
 
     /// A file's bytes, streamed; the caller reads the body.

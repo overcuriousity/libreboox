@@ -58,7 +58,10 @@ pub struct InkState {
     pub seen_at: Option<i64>,
 }
 
-/// A copy written back. `state`: written, conflict or error.
+/// A copy written back. `state`: written, conflict or error. `written_sig`/`written_at`: the
+/// signature last written and when; on an error row whose drawing failed (`annotate::FAILED`, or
+/// the stored original unreadable), `written_sig` is the signature that failed, so the same ink is
+/// not drawn again (see `library::writeback`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteRow {
     pub account: String,
@@ -281,6 +284,36 @@ impl Store {
         .fetch_all(self.pool())
         .await
         .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Every remote file holding a PDF book's bytes, with that book's id; book by book (oldest
+    /// first), each book's files by account and path. The caller filters by folder mode.
+    pub async fn pdf_copies(&self) -> Result<Vec<(String, FileRow)>, Error> {
+        let rows = sqlx::query!(
+            r#"SELECT b.book_id AS "book_id!", f.account AS "account!", f.path AS "path!", f.size, f.etag, f.modified,
+                      f.sha256, f.note, f.seen_at
+               FROM library_file f JOIN library_book b ON b.sha256 = f.sha256
+               WHERE b.ext = 'pdf' ORDER BY b.created_at, b.book_id, f.account, f.path"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let file = FileRow {
+                    account: r.account,
+                    path: r.path,
+                    size: r.size,
+                    etag: r.etag,
+                    modified: r.modified,
+                    sha256: r.sha256,
+                    note: r.note,
+                    seen_at: r.seen_at,
+                };
+                (r.book_id, file)
+            })
+            .collect())
     }
 
     /// `None` when there is no such book.

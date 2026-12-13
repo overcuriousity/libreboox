@@ -748,6 +748,36 @@ pub async fn list_prefix(st: &AppState, prefix: &str, max: usize) -> Result<Vec<
     Ok(out)
 }
 
+/// Copies the stored object `key` into a fresh file in `blobs/tmp/` (see [`tmp_path`]) and returns
+/// it with the copy's SHA-256 (hex). `Ok(None)` for an object that is not stored. The file is opened
+/// under the commit lock and copied after it, so a concurrent replace cannot mix two versions.
+pub async fn copy_to_tmp(st: &AppState, key: &str) -> Result<Option<(PathBuf, String)>, Error> {
+    let blobs = root(&st.cfg.data_dir);
+    let mut file = {
+        let _commit = COMMIT.lock().await;
+        let Some(meta) = st.store.blob_meta(key).await? else {
+            return Ok(None);
+        };
+        tokio::fs::File::open(blobs.join(&meta.file)).await.map_err(OcError::internal)?
+    };
+    let path = tmp_path(st);
+    let mut dest = TmpFile(Some(path.clone()));
+    let mut out = tokio::fs::File::create(&path).await.map_err(OcError::internal)?;
+    let mut sha = Sha256::new();
+    let mut buf = vec![0u8; WRITE_BUFFER];
+    loop {
+        let n = tokio::io::AsyncReadExt::read(&mut file, &mut buf).await.map_err(OcError::internal)?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+        out.write_all(&buf[..n]).await.map_err(OcError::internal)?;
+    }
+    out.sync_all().await.map_err(OcError::internal)?;
+    dest.0 = None;
+    Ok(Some((path, hex::encode(sha.finalize()))))
+}
+
 async fn read_stored(st: &AppState, key: &str, max: u64) -> Result<Option<(Meta, Vec<u8>)>, Error> {
     let blobs = root(&st.cfg.data_dir);
     let (meta, file) = {
