@@ -9,9 +9,10 @@ kit=$(cargo metadata --format-version 1 --locked | grep -o '"manifest_path":"[^"
 [ -n "$kit" ] && [ -d "$kit/assets" ] || { echo "oc-kit's source was not found through cargo metadata." >&2; exit 1; }
 
 cargo about generate --locked about.hbs
-# Headers name each file relative to its crate, so no build path ends up in the file.
+# Headers name each file relative to its crate, so no build path ends up in the file. Hidden folders
+# (.git, .claude/worktrees with their checkout copies) are skipped.
 {
-  find . -path ./target -prune -o -path ./dist -prune -o -type f \
+  find . -path ./target -prune -o -path ./dist -prune -o -path './.*' -prune -o -type f \
     \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' -o -name 'LICENSE-yume-chan-*.txt' \) -print |
     sed 's|^\./|libreboox/|'
   (cd "$kit" && find assets -type f \( -name 'OFL-*.txt' -o -name 'LICENSE-lucide.txt' -o -name 'LICENSE-htmx*.txt' \)) |
