@@ -187,7 +187,8 @@ pub fn ai_key_id(endpoint: &str) -> String {
 
 /// The secret-table id of the single endpoint's key in 2026.12.6 and earlier. [`Settings::load`]
 /// copies it to `ai_key_id(DEFAULT_ENDPOINT)` once per install (unless that exists already) and then
-/// records it did, so a key the owner removes later does not come back; the old row stays.
+/// records it did, so a key the owner removes later does not come back. The old row stays until the
+/// `default` endpoint's key is changed or removed, or the endpoint is removed (`web::ai`).
 pub const AI_KEY: &str = "ai:api-key";
 /// The secret-table id of the key the tablet uploads books with (`/compatible-mode/v1/files`).
 pub const AI_FILES_KEY: &str = "ai:files-key";

@@ -36,7 +36,9 @@ use crate::ai::Removed;
 use crate::ai::capture::{self, State as CaptureState};
 use crate::app::AppState;
 use crate::error::Error;
-use crate::settings::{AiEndpoint, AiSettings, FeatureModels, Field, ModelRef, Prompt, TabletModel, ai_key_id};
+use crate::settings::{
+    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, FeatureModels, Field, ModelRef, Prompt, TabletModel, ai_key_id,
+};
 
 const PAGE: &str = "/integrations/ai";
 /// Longest API key accepted.
@@ -475,8 +477,19 @@ async fn save_key(
         st.store.set_secret(&ai_key_id(&e.id), key).await?;
         "Key saved."
     };
+    forget_legacy_key(&st, &e.id).await?;
     let _ = st.ai.catalog.models(&st, &e.id, true).await;
     answer(&st, Draft::default(), vec![done(text.into())]).await
+}
+
+/// The `default` endpoint's key was replaced or removed, or the endpoint itself: 2026.12.6's key row
+/// (which its key was copied from) goes too, so no old copy of a key the owner took away is kept.
+/// Undo restores the endpoint's own key only.
+async fn forget_legacy_key(st: &AppState, endpoint: &str) -> Result<(), Error> {
+    if endpoint == DEFAULT_ENDPOINT {
+        st.store.delete_secret(AI_KEY).await?;
+    }
+    Ok(())
 }
 
 /// Asks the endpoint for its models now; the outcome shows on the endpoint and in the dropdowns.
@@ -502,6 +515,7 @@ async fn remove_endpoint(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<S
     let key_id = ai_key_id(&id);
     let key = st.store.secret(&key_id).await?;
     st.store.delete_secret(&key_id).await?;
+    forget_legacy_key(&st, &id).await?;
     let label = shown(&e);
     removed(&st, &label, Removed::Endpoint(e, index, key)).await
 }

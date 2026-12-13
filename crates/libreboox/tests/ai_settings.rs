@@ -1081,3 +1081,39 @@ async fn ai_endpoint_in_use_refused() {
     let r = h.st.settings.update(&h.st.store, |i| i.ai.models.vision = Some(ModelRef::new("nope", "v"))).await;
     assert_eq!(refused(r), Field::AiModel);
 }
+
+/// The 2026.12.6 key row goes when the `default` endpoint's key is replaced or removed, or the
+/// endpoint itself is removed: an old release never finds a key the owner took away.
+#[tokio::test]
+async fn legacy_key_deleted_with_default_key() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.st.settings.update(&h.st.store, |i| i.ai.endpoints.push(endpoint(&fake.url))).await.unwrap();
+    let uri = format!("/integrations/ai/endpoints/{DEFAULT_ENDPOINT}/key");
+    for (body, kept) in [("sk-other-2", Some("sk-other-2")), ("", None)] {
+        h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+        h.st.store.set_secret(&key_id(), KEY).await.unwrap();
+        h.fragment(&uri, &form(&[("key", body)])).await;
+        assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), kept);
+        assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None, "key {body:?}");
+    }
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    h.st.store.set_secret(&key_id(), KEY).await.unwrap();
+    let html = h.fragment(&format!("/integrations/ai/endpoints/{DEFAULT_ENDPOINT}/remove"), "").await;
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None, "removed with the endpoint");
+    // Undo brings back the endpoint and its key, not the old row.
+    h.fragment(&restore_uri(&html), "").await;
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None);
+
+    // Another endpoint's key leaves the old row alone.
+    let second = FakeAi::start();
+    second.serve_models(Script::Models(vec!["x"]));
+    h.add(&second.url, KEY, "Other").await;
+    let other = h.ai().endpoints.iter().find(|e| e.id != DEFAULT_ENDPOINT).unwrap().id.clone();
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    h.fragment(&format!("/integrations/ai/endpoints/{other}/key"), &form(&[("key", "")])).await;
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY));
+}
