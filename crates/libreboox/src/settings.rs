@@ -338,6 +338,10 @@ pub enum Field {
     TemplateAccount,
     /// The AI endpoint is not an http or https address.
     AiEndpoint,
+    /// An AI endpoint's id is empty, not a token or repeated (ids are made by libreboox).
+    AiEndpointId,
+    /// An AI endpoint's name is too long or holds control characters.
+    AiEndpointName,
     /// The AI endpoint is plain http outside the local network.
     AiEndpointHttp,
     /// A removed AI endpoint is still chosen for a feature or tablet model; the message lists the
@@ -518,10 +522,13 @@ impl AiSettings {
     fn validate(&self, old: &AiSettings) -> Result<(), Error> {
         for (i, e) in self.endpoints.iter().enumerate() {
             if !is_token(&e.id) || self.endpoints[..i].iter().any(|o| o.id == e.id) {
-                return Err(invalid(Field::AiEndpoint, "An AI endpoint has an empty, bad or repeated id.".into()));
+                return Err(invalid(Field::AiEndpointId, "An AI endpoint has an empty, bad or repeated id.".into()));
             }
             if !plain(&e.name, MAX_NAME) {
-                return Err(invalid(Field::AiEndpoint, "An AI endpoint's name is too long.".into()));
+                return Err(invalid(
+                    Field::AiEndpointName,
+                    "An AI endpoint's name is too long or holds control characters.".into(),
+                ));
             }
             let u = &e.url;
             if !is_http(u) {

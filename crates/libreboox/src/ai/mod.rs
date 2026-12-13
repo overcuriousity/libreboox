@@ -1,6 +1,6 @@
 //! The BOOX AI features, served through the owner's OpenAI-compatible endpoint.
 //!
-//! [`AiState`] is the runtime state (client, limits, the endpoint's last check, running streams);
+//! [`AiState`] is the runtime state (client, limits, the endpoints' model lists, running streams);
 //! [`upstream`] says which endpoint and model serve a feature right now; [`jobs`] runs and stores
 //! background jobs; [`prompt`] renders prompt templates; [`extract`] reads a book's text;
 //! [`cloud_config`] publishes the book-upload settings to the tablet.
@@ -18,10 +18,11 @@ use std::time::Instant;
 
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use crate::app::AppState;
 use crate::error::Error;
-use crate::settings::{Feature, ModelRef, Prompt, TabletModel, ai_key_id};
+use crate::settings::{AiEndpoint, Feature, ModelRef, Prompt, TabletModel, ai_key_id};
 use crate::web::Health;
 use client::{AiClient, Timings, Upstream};
 
@@ -47,11 +48,92 @@ impl Default for Books {
     }
 }
 
-/// A tablet model or prompt removed on the AI page, with its position, kept for Undo.
-#[derive(Debug, Clone)]
+/// An endpoint, tablet model or prompt removed on the AI page, with its position, kept for Undo.
+/// A removed endpoint's key is deleted from the secret table at once and kept here only.
+#[derive(Clone)]
 pub(crate) enum Removed {
+    Endpoint(AiEndpoint, usize, Option<String>),
     Model(TabletModel, usize),
     Prompt(Prompt, usize),
+}
+
+/// A model list is used this long (seconds) before the AI page asks the endpoint again.
+pub const MODELS_FRESH: i64 = 5 * 60;
+
+/// One endpoint's last model listing.
+#[derive(Debug, Clone)]
+struct Listing {
+    /// When it was asked (Unix seconds, the store's clock).
+    at: i64,
+    /// The address it was asked at; another address is not the same list.
+    url: Url,
+    /// The model ids, sorted; or the reason, which names no key or URL.
+    result: Result<Vec<String>, String>,
+}
+
+/// The endpoints' model lists (`GET <url>/models`), in memory by endpoint id, each used for
+/// [`MODELS_FRESH`]. The last listing is also the endpoint's health on the AI page.
+#[derive(Clone, Default)]
+pub struct ModelCatalog {
+    lists: Arc<Mutex<HashMap<String, Listing>>>,
+}
+
+impl ModelCatalog {
+    /// The models endpoint `endpoint_id` offers: the cached list while it is fresh, unless
+    /// `refresh`; otherwise asked now with the endpoint's key. On failure the reason, also kept
+    /// until the next attempt.
+    pub async fn models(&self, st: &AppState, endpoint_id: &str, refresh: bool) -> Result<Vec<String>, String> {
+        let integ = st.settings.current();
+        let Some(e) = integ.ai.endpoint(endpoint_id) else {
+            return Err("No such endpoint.".into());
+        };
+        let now = (st.store.clock)();
+        if !refresh && let Some(l) = self.fresh(e, now) {
+            return l.result;
+        }
+        let result = match st.store.secret(&ai_key_id(&e.id)).await {
+            Ok(key) => match st.ai.client.models(&Upstream::new(e.url.clone(), key)).await {
+                Ok(Some(mut ids)) => {
+                    ids.sort();
+                    ids.dedup();
+                    Ok(ids)
+                }
+                Ok(None) => Err("The endpoint does not list its models.".into()),
+                Err(err) => Err(err.to_string()),
+            },
+            Err(_) => Err("The API key could not be read.".into()),
+        };
+        let listing = Listing { at: (st.store.clock)(), url: e.url.clone(), result: result.clone() };
+        self.lock().insert(e.id.clone(), listing);
+        result
+    }
+
+    /// The cached listing of `e` if it is younger than [`MODELS_FRESH`] at `now`.
+    fn fresh(&self, e: &AiEndpoint, now: i64) -> Option<Listing> {
+        self.lock().get(&e.id).filter(|l| l.url == e.url && (l.at..l.at + MODELS_FRESH).contains(&now)).cloned()
+    }
+
+    /// Whether the page should ask `e` again at `now`.
+    pub fn stale(&self, e: &AiEndpoint, now: i64) -> bool {
+        self.fresh(e, now).is_none()
+    }
+
+    /// The last listing of `e` (fresh or not), without asking.
+    pub fn cached(&self, e: &AiEndpoint) -> Option<Result<Vec<String>, String>> {
+        self.lock().get(&e.id).filter(|l| l.url == e.url).map(|l| l.result.clone())
+    }
+
+    /// The endpoint's last listing as health; `None` before the first since start.
+    pub fn health(&self, endpoint_id: &str) -> Option<Health> {
+        self.lock().get(endpoint_id).map(|l| match &l.result {
+            Ok(_) => Health::Working { at: l.at },
+            Err(why) => Health::Failing { at: l.at, why: why.clone() },
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Listing>> {
+        self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 type Cancels = Arc<Mutex<(u64, HashMap<String, (u64, CancellationToken)>)>>;
@@ -68,8 +150,8 @@ pub struct AiState {
     pub capture: capture::Capture,
     /// Book-summary limits, shared by clones (tests change them after the router is built).
     books: Arc<RwLock<Books>>,
-    /// The endpoint's last check; "Not tested" after a restart.
-    health: Arc<Mutex<Option<Health>>>,
+    /// The endpoints' model lists and last checks; "Not checked" after a restart.
+    pub catalog: ModelCatalog,
     /// Running streams by conversation id, each with the registration's sequence number.
     cancels: Cancels,
     /// Removals still inside their Undo window, by undo token, with the time of removal.
@@ -91,7 +173,7 @@ impl AiState {
             jobs: Arc::new(Semaphore::new(JOBS)),
             capture: capture::Capture::default(),
             books: Arc::new(RwLock::new(Books::default())),
-            health: Arc::new(Mutex::new(None)),
+            catalog: ModelCatalog::default(),
             cancels: Arc::new(Mutex::new((0, HashMap::new()))),
             removed: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -104,25 +186,6 @@ impl AiState {
     /// Replaces the book-summary limits for every clone.
     pub fn set_books(&self, b: Books) {
         *self.books.write().unwrap_or_else(PoisonError::into_inner) = b;
-    }
-
-    /// The endpoint's last check, if any since start (or since the endpoint or key changed).
-    pub fn health(&self) -> Option<Health> {
-        self.health.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// Records a check's outcome at `at` (Unix seconds); `why` must name no key or URL.
-    pub fn record_health(&self, at: i64, r: Result<(), String>) {
-        let h = match r {
-            Ok(()) => Health::Working { at },
-            Err(why) => Health::Failing { at, why },
-        };
-        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(h);
-    }
-
-    /// Forgets the last check (the endpoint or key changed).
-    pub(crate) fn forget_health(&self) {
-        *self.health.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Registers a running stream of `conversation`; [`AiState::interrupt`] cancels its token until
@@ -216,17 +279,5 @@ mod tests {
         drop(old);
         assert!(ai.interrupt("c1"));
         assert!(new.token().is_cancelled());
-    }
-
-    #[test]
-    fn health_is_recorded_and_forgotten() {
-        let ai = AiState::default();
-        assert_eq!(ai.health(), None);
-        ai.record_health(5, Err("The AI endpoint refused the API key.".into()));
-        assert!(matches!(ai.health(), Some(Health::Failing { at: 5, .. })));
-        ai.record_health(6, Ok(()));
-        assert_eq!(ai.health(), Some(Health::Working { at: 6 }));
-        ai.forget_health();
-        assert_eq!(ai.health(), None);
     }
 }

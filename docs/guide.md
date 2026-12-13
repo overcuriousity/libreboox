@@ -392,19 +392,18 @@ To restore, stop both, replace both directories under `/var/lib/private/` from t
 
 The tablet's AI features run on your own OpenAI-compatible endpoint (any server that offers the OpenAI API). libreboox translates between the tablet and that endpoint. Until you set an endpoint, libreboox makes no outbound call. Then it calls only that endpoint's origin, and it follows no redirect and no proxy from the environment.
 
-**Set up:** **Integrations**, **AI endpoint**.
+**Set up:** **Integrations**, **AI endpoints**.
 
 | Field | What to enter |
 |---|---|
-| Address | The base URL, ending in `/v1`. libreboox adds `chat/completions`, `audio/transcriptions` and `models`. `http` works only for a host on your own network (private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`), because the key is sent as `Authorization: Bearer`. |
-| API key | Stored, never shown again. Leave it empty for an endpoint without a key. |
-| Chat model | Chat, the reading assistant, follow-up questions. Empty: chat and the reading assistant are off; translation and book summary, which otherwise fall back to it, work only with their own model. |
+| Endpoints | Add one or more: **Address**, the base URL ending in `/v1` (libreboox adds `chat/completions`, `audio/transcriptions` and `models`; `http` works only for a host on your own network: private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`, because the key is sent as `Authorization: Bearer`), **API key** (stored, never shown again; empty for an endpoint without a key) and an optional **Name** (the address's host otherwise). Each endpoint shows how many models it offers or why it failed, with **Refresh**, **Change key** and **Remove**. An endpoint a feature or tablet model still uses cannot be removed. |
+| Chat model | Chat, the reading assistant, follow-up questions. Off: chat and the reading assistant are off; translation and book summary, which otherwise fall back to it, work only with their own model. |
 | Images model | A vision model: reading questions with a picture of the page. |
-| Other features | Translation and Book summary (empty: same as chat), Meeting minutes (empty: same as images), Transcription (empty: off; needs `audio/transcriptions` with `verbose_json`). |
-| Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). |
+| Other features | Translation and Book summary (default: same as Chat), Meeting minutes (default: same as Images), Transcription (default: off; needs `audio/transcriptions` with `verbose_json`). |
+| Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint's model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). |
 | Prompts | Own prompts by name. The chat uses the prompt whose name the tablet sends, the reading assistant the one named after the scene; otherwise a built-in prompt. Scene (default `conversation`) decides where the prompt list shows it. Placeholders: `{author}`, `{book}`, `{text}`, `{lang}`, `{words}`. |
 
-**Test connection** checks the saved settings: it lists the endpoint's models and names any model set here that the endpoint does not offer.
+Every model is chosen from a list, grouped by endpoint: libreboox asks each endpoint for its models (`GET <address>/models`) when it is added or its key changes, when the page opens and the last list is older than 5 minutes, and on **Refresh**. A saved model the endpoint no longer lists stays chosen and is marked "(not offered now)". An endpoint that does not list its models offers nothing to choose.
 
 **What each feature needs**
 

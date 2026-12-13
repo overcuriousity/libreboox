@@ -6,6 +6,9 @@
 //! one per request in the order the requests arrive (not by path), so script and call in the same
 //! order. Once the queue is empty the last one used answers again. With nothing scripted the answer
 //! is `500`.
+//!
+//! `serve_models` sets a standing answer for `GET …/models`: it is recorded like every call but
+//! consumes no queued script, so pages that list models do not disturb the queue.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -63,6 +66,8 @@ pub struct Call {
 
 #[derive(Default)]
 struct Inner {
+    /// The standing answer for `GET …/models`, if set.
+    models: Option<Script>,
     scripts: VecDeque<Script>,
     last: Option<Script>,
     calls: Vec<Call>,
@@ -92,6 +97,16 @@ impl FakeAi {
         self.inner.lock().unwrap().scripts.push_back(s);
     }
 
+    /// Answers every `GET …/models` with `s` from now on, outside the queue.
+    pub fn serve_models(&self, s: Script) {
+        self.inner.lock().unwrap().models = Some(s);
+    }
+
+    /// The requests to `…/models` so far.
+    pub fn model_calls(&self) -> usize {
+        self.calls().iter().filter(|c| c.path.ends_with("/models")).count()
+    }
+
     /// Every request so far, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.inner.lock().unwrap().calls.clone()
@@ -110,11 +125,16 @@ async fn handle(inner: Arc<Mutex<Inner>>, req: Request) -> Response {
     let body = if multipart { read_multipart(req).await } else { read_json(req).await };
     let script = {
         let mut g = inner.lock().unwrap();
+        let standing = (method == "GET" && path.ends_with("/models")).then(|| g.models.clone()).flatten();
         g.calls.push(Call { method, path, auth, body });
-        if let Some(s) = g.scripts.pop_front() {
-            g.last = Some(s);
+        if standing.is_some() {
+            standing
+        } else if let Some(s) = g.scripts.pop_front() {
+            g.last = Some(s.clone());
+            Some(s)
+        } else {
+            g.last.clone()
         }
-        g.last.clone()
     };
     match script {
         Some(s) => respond(s).await,

@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- **Integrations, AI endpoints** takes several endpoints (address, key, optional name). Each lists its models, and every model, per feature and on the tablet, is chosen from a dropdown grouped by endpoint. **Refresh** replaces Test connection. The 2026.12.6 endpoint, key and models carry over unchanged.
+
 ## [2026.12.6] - 2026-12-13
 
 ### Added

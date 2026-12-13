@@ -124,9 +124,13 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         Field::TemplatePath => ("path", "Enter an absolute path, like /srv/templates."),
         Field::TemplateAccount => ("account", "Choose a WebDAV account."),
         // Refused on the AI page only (`web::ai`).
-        Field::AiEndpoint | Field::AiEndpointHttp | Field::AiEndpointInUse | Field::AiModel | Field::AiPrompt => {
-            ("ai", "Check the AI settings.")
-        }
+        Field::AiEndpoint
+        | Field::AiEndpointId
+        | Field::AiEndpointName
+        | Field::AiEndpointHttp
+        | Field::AiEndpointInUse
+        | Field::AiModel
+        | Field::AiPrompt => ("ai", "Check the AI settings."),
         Field::LibraryDir => {
             ("library-dir", "Choose a WebDAV account and a folder that is not listed yet. Use no \".\" or \"..\" part.")
         }
