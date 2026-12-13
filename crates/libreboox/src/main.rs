@@ -149,6 +149,8 @@ async fn serve(cfg: config::Config) -> Result<(), Error> {
             Err(e) => tracing::warn!("Sync Gateway check failed: {e}"),
         }
     });
+    // Books from the owner's WebDAV directories, now and every `poll_minutes`.
+    tokio::spawn(libreboox::library::run(st.clone()));
     let router = app::build(st.clone()).await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await

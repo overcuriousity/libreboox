@@ -84,6 +84,19 @@ async fn list_returns_files_only_not_subdirs() {
 }
 
 #[tokio::test]
+async fn list_entries_returns_subfolders() {
+    let url = serve("ann", "secret").await;
+    let dav = Webdav::new(&account(&url, "ann"), "secret").unwrap();
+    let (files, dirs) = dav.list_entries("Templates").await.unwrap();
+    let mut names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Grüße #1.pdf", "plain.png"]);
+    // The folder itself and entries deeper down are not listed.
+    assert_eq!(dirs, ["Templates/Sub"]);
+    assert_eq!(dav.list("Templates").await.unwrap(), files);
+}
+
+#[tokio::test]
 async fn list_decodes_percent_encoded_names() {
     let url = serve("ann", "secret").await;
     let dav = Webdav::new(&account(&url, "ann"), "secret").unwrap();

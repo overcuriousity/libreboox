@@ -175,6 +175,12 @@ impl Webdav {
 
     /// Files (not folders) directly in `dir`, which is relative to the account URL.
     pub async fn list(&self, dir: &str) -> Result<Vec<RemoteFile>, WebdavError> {
+        Ok(self.list_entries(dir).await?.0)
+    }
+
+    /// Files directly in `dir`, and the paths of the folders directly in it (relative to the
+    /// account root like [`RemoteFile::path`], no trailing slash).
+    pub async fn list_entries(&self, dir: &str) -> Result<(Vec<RemoteFile>, Vec<String>), WebdavError> {
         let url = self.url_for(dir, true)?;
         let mut resp = self.propfind(url.clone(), "1")?.body(PROPFIND_BODY).send().await?;
         Self::status(resp.status())?;
@@ -210,7 +216,7 @@ fn parse_listing(
     dir_path: &str,
     base_path: &str,
     host: Option<&str>,
-) -> Result<Vec<RemoteFile>, WebdavError> {
+) -> Result<(Vec<RemoteFile>, Vec<String>), WebdavError> {
     const DAV: &str = "DAV:";
     let doc = roxmltree::Document::parse(xml).map_err(|_| WebdavError::Parse)?;
     let is = |n: &roxmltree::Node, name: &str| {
@@ -221,6 +227,7 @@ fn parse_listing(
         return Err(WebdavError::Parse);
     }
     let mut out = Vec::new();
+    let mut dirs = Vec::new();
     for resp in root.children().filter(|n| is(n, "response")) {
         let Some(href) = resp.children().find(|n| is(n, "href")).and_then(|n| n.text()) else { continue };
         let href = href.trim();
@@ -238,6 +245,8 @@ fn parse_listing(
         let Ok(full) = percent_decode_str(&raw_path).decode_utf8() else { continue };
         let full = full.into_owned();
         let Some(name) = full.strip_prefix(dir_path) else { continue };
+        // A folder's href ends in `/`; only a collection may.
+        let (name, slash) = name.strip_suffix('/').map_or((name, false), |n| (n, true));
         if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.chars().any(char::is_control) {
             continue; // the folder itself, or nested deeper
         }
@@ -249,10 +258,14 @@ fn parse_listing(
             }
         }
         let text = |name: &str| props.iter().find(|n| is(n, name)).and_then(|n| n.text()).map(|t| t.trim().to_owned());
+        let rel = full.strip_prefix(base_path).unwrap_or(&full).trim_matches('/').to_owned();
         if props.iter().any(|n| is(n, "resourcetype") && n.children().any(|c| is(&c, "collection"))) {
+            dirs.push(rel);
             continue;
         }
-        let rel = full.strip_prefix(base_path).unwrap_or(&full).trim_start_matches('/').to_owned();
+        if slash {
+            continue;
+        }
         out.push(RemoteFile {
             path: rel,
             name: name.to_owned(),
@@ -263,5 +276,5 @@ fn parse_listing(
                 .map(OffsetDateTime::from),
         });
     }
-    Ok(out)
+    Ok((out, dirs))
 }
