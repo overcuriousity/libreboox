@@ -405,7 +405,7 @@ The tablet's AI features run on your own OpenAI-compatible endpoint (any server 
 
 Every model is chosen from a list, grouped by endpoint: libreboox asks each endpoint for its models (`GET <address>/models`) when it is added or its key changes, when the page opens and the last list is older than 5 minutes, and on **Refresh**. A saved model the endpoint no longer lists stays chosen and is marked "(not offered now)". An endpoint that does not list its models offers nothing to choose.
 
-**Coming from 2026.12.6.** The one endpoint, its key and the model names you had carry over unchanged when the settings load: libreboox keeps them as one endpoint (id `default`, shown by its address's host), copies the key, and leaves the old values in place. The old text fields became dropdowns showing those models.
+**Coming from 2026.12.6.** The one endpoint, its key and the model names you had carry over unchanged when the settings load: libreboox keeps them as one endpoint (id `default`, shown by its address's host) and copies the key. The old text fields became dropdowns showing those models. The AI settings are saved again in the new form, so if you go back to 2026.12.6 it shows its AI settings as defaults (enter them again there). Only the old key stays as it was, until you change or remove that endpoint's key or remove the endpoint; then it is deleted too.
 
 **What each feature needs**
 
@@ -457,7 +457,7 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 - libreboox draws onto its own stored copy of the book, never onto the WebDAV file, so erasing on the tablet removes the strokes at the next write, and erasing everything uploads the clean original.
 - **A write replaces the file on the server.** Nextcloud usually keeps the older version (Versions); a generic WebDAV server may not, so the previous bytes may be gone. libreboox sends only `PUT` to that one file, with the ETag it last saw (`If-Match`); it sends no create, delete, move or copy.
 - Copies of the same book in several write-back folders are all written. A copy in a Read only folder is never touched.
-- If the file was changed on the server since libreboox last saw it (someone edited it), libreboox does not overwrite it: that copy shows "Changed on the WebDAV server, not written back.", and the changed file appears as a new book at the next check. It is not written again. A server that gives no ETag is never written ("This server gives no ETag; libreboox cannot write safely.").
+- If the file was changed on the server since libreboox last saw it (someone edited it), libreboox does not overwrite it: that copy shows "Changed on the WebDAV server, not written back.", and the changed file appears as a new book at the next check. The old version's handwriting is never written over the edited file. Handwriting on the new book is written back to that file as usual. A server that gives no ETag, or only weak ones (`W/"…"`), is never written ("This server gives no usable ETag; libreboox cannot write safely.").
 
 **What is and isn't drawn.**
 - Drawn: pen and marker strokes written on the page itself (marker strokes darken what is under them). Each stroke becomes one ink annotation; the page's own content is not changed.
@@ -468,7 +468,7 @@ EPUB and PDF files in your WebDAV folders appear in the BOOX cloud library on th
 - Identical content is added once, whatever its name or folder.
 - A file with changed content is a new book; the old one stays.
 - A file removed from WebDAV leaves its book in the library.
-- **Remove** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library. **Remove folder and its books** takes them out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations. A book that a folder still listed also holds stays. Nothing is deleted on the WebDAV server; adding the folder again brings the books back as new books, without the old annotations.
+- **Remove** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library. **Remove folder and its books** takes them out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations. A book that a folder still listed also holds stays. Nothing is deleted on the WebDAV server; in a write-back folder the files keep the annotations already written into them. Adding the folder again brings the books back as new books, without the tablet's old handwriting (annotations already written into a file are part of that file).
 - Otherwise libreboox keeps its own copy of every book, even after the book is deleted on the tablet. The server needs disk space for the whole library.
 - A file still being uploaded is skipped and tried again at the next check.
 - libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
@@ -479,7 +479,7 @@ The status under the form lists each folder with its mode and last check, then e
 - "Writing…" while the file is being sent.
 - "Changed on the WebDAV server, not written back." (see above).
 - "Written; the next library check confirms it.": the file was sent but its new state was not read back; the next check settles it, and nothing more is sent to it until then.
-- "Could not write: <reason>", for example "This server gives no ETag; libreboox cannot write safely." or "The stored book could not be read.". A failed upload is tried again at the next minute.
+- "Could not write: <reason>", for example "This server gives no usable ETag; libreboox cannot write safely." or "The stored book could not be read.". When the server refuses the write ("The WebDAV server refused (no write permission).") it is tried again only after the handwriting changes. Any other failed upload is tried again after 1, 5 and 15 minutes, then every hour, and at once (after the quiet time) when the handwriting changes.
 
 While **Removing books…** shows, the removal is running. If it cannot finish, the status says "Waiting to remove books: <reason>." and libreboox tries again every minute. The reason is "Sync Gateway is not answering", or "a step on this server failed, see the log" for any other failing step.
 
