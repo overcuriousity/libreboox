@@ -171,7 +171,11 @@ async fn invalid_values_are_refused_and_change_nothing() {
         assert!(st.settings.update(&st.store, f).await.is_err(), "case {n} was accepted");
     }
     assert_eq!(*st.settings.current(), libreboox::settings::Integrations::default());
-    let rows = sqlx::query_scalar!("SELECT COUNT(*) FROM setting").fetch_one(st.store.pool()).await.unwrap();
+    // Only the load's record that the 2026.12.6 AI key was looked for.
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setting WHERE key <> 'ai_legacy_key_checked'")
+        .fetch_one(st.store.pool())
+        .await
+        .unwrap();
     assert_eq!(rows, 0);
     // A valid Nextcloud source with its account is accepted.
     st.settings

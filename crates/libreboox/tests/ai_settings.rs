@@ -559,6 +559,12 @@ async fn ai_page_passes_oc_check() {
     assert!(h.st.store.secret(&key_id()).await.unwrap().is_none());
 }
 
+/// Makes the database look as 2026.12.6 left it: `AppState::open` has loaded the settings already,
+/// which records that the old key was looked for.
+async fn as_2026_12_6(st: &AppState) {
+    sqlx::query("DELETE FROM setting WHERE key = 'ai_legacy_key_checked'").execute(st.store.pool()).await.unwrap();
+}
+
 /// 2026.12.6 stored one `endpoint`, model names as strings and the key as `ai:api-key`.
 #[tokio::test]
 async fn ai_v1_settings_migrate() {
@@ -566,6 +572,7 @@ async fn ai_v1_settings_migrate() {
     fake.script(Script::Models(vec!["c"]));
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
     let old = serde_json::json!({
         "endpoint": fake.url,
         "models": {"chat": "c", "vision": "v", "translation": "", "summary": "s", "minutes": "", "transcription": ""},
@@ -621,6 +628,7 @@ async fn ai_v1_settings_migrate() {
 async fn ai_v1_without_endpoint_migrates_to_none() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
     let old = r#"{"endpoint":null,"models":{"chat":"c"},"tablet_models":[],"prompts":[],"capture_until":5}"#;
     sqlx::query("INSERT INTO setting (key, value, updated_at) VALUES ('ai', ?, 1)")
         .bind(old)
@@ -642,6 +650,7 @@ async fn ai_v1_without_endpoint_migrates_to_none() {
 async fn legacy_key_without_ai_row_is_copied() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
     let rows: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM setting WHERE key = 'ai'").fetch_one(h.st.store.pool()).await.unwrap();
     assert_eq!(rows, 0);
@@ -651,6 +660,21 @@ async fn legacy_key_without_ai_row_is_copied() {
     h.st.store.set_secret(&key_id(), "sk-new").await.unwrap();
     libreboox::settings::Settings::load(&h.st.store).await.unwrap();
     assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some("sk-new"));
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the old row stays");
+}
+
+/// The copy runs once per install: a key the owner removed later does not come back.
+#[tokio::test]
+async fn removed_key_stays_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), false).await;
+    as_2026_12_6(&h.st).await;
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+    h.st.store.delete_secret(&key_id()).await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap(), None);
     assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the old row stays");
 }
 

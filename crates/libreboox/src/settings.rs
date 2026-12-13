@@ -185,8 +185,9 @@ pub fn ai_key_id(endpoint: &str) -> String {
     format!("ai:key:{endpoint}")
 }
 
-/// The secret-table id of the single endpoint's key in 2026.12.6 and earlier. Read once, by the
-/// migration in [`Settings::load`], which copies it to `ai_key_id(DEFAULT_ENDPOINT)`; the row stays.
+/// The secret-table id of the single endpoint's key in 2026.12.6 and earlier. [`Settings::load`]
+/// copies it to `ai_key_id(DEFAULT_ENDPOINT)` once per install (unless that exists already) and then
+/// records it did, so a key the owner removes later does not come back; the old row stays.
 pub const AI_KEY: &str = "ai:api-key";
 /// The secret-table id of the key the tablet uploads books with (`/compatible-mode/v1/files`).
 pub const AI_FILES_KEY: &str = "ai:files-key";
@@ -306,6 +307,8 @@ const K_CAPTIVE: &str = "captive_portal_url";
 pub const K_NEXTCLOUD: &str = "nextcloud";
 const K_AI: &str = "ai";
 const K_LIBRARY: &str = "library";
+/// Present once [`Settings::load`] has looked for the 2026.12.6 key ([`AI_KEY`]) to copy.
+const K_AI_KEY_CHECKED: &str = "ai_legacy_key_checked";
 
 struct Inner {
     current: RwLock<Arc<Integrations>>,
@@ -674,9 +677,9 @@ impl AiSettingsV1 {
     }
 }
 
-/// Copies the 2026.12.6 key [`AI_KEY`] to `ai_key_id(DEFAULT_ENDPOINT)` whenever the old row exists
-/// and the copy does not (2026.12.6 stored the key with or without an address). Never overwrites
-/// the copy; the old row stays.
+/// Copies the 2026.12.6 key [`AI_KEY`] to `ai_key_id(DEFAULT_ENDPOINT)` when the old row exists and
+/// the copy does not (2026.12.6 stored the key with or without an address). Never overwrites the
+/// copy; the old row stays. Runs once per install ([`K_AI_KEY_CHECKED`]).
 async fn copy_legacy_key(store: &Store) -> Result<(), Error> {
     let new_key = ai_key_id(DEFAULT_ENDPOINT);
     if store.secret(&new_key).await?.is_none()
@@ -691,7 +694,14 @@ async fn copy_legacy_key(store: &Store) -> Result<(), Error> {
 async fn migrate_ai(store: &Store, v1: AiSettingsV1) -> Result<AiSettings, Error> {
     let ai = v1.migrate();
     let value = serde_json::to_string(&ai).map_err(|e| bad(format!("Setting {K_AI:?} cannot be stored: {e}.")))?;
-    let (key, now) = (K_AI, (store.clock)());
+    put_row(store, K_AI, &value).await?;
+    tracing::info!("Moved the stored AI settings to the endpoint list");
+    Ok(ai)
+}
+
+/// Stores one `setting` row outside [`Settings::update`] (migrations at load only).
+async fn put_row(store: &Store, key: &str, value: &str) -> Result<(), Error> {
+    let now = (store.clock)();
     sqlx::query!(
         "INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
@@ -702,8 +712,7 @@ async fn migrate_ai(store: &Store, v1: AiSettingsV1) -> Result<AiSettings, Error
     .execute(store.pool())
     .await
     .map_err(OcError::from)?;
-    tracing::info!("Moved the stored AI settings to the endpoint list");
-    Ok(ai)
+    Ok(())
 }
 
 impl Settings {
@@ -716,7 +725,10 @@ impl Settings {
             .map(|r| (r.key, r.value))
             .collect();
         let mut bad = Vec::new();
-        copy_legacy_key(store).await?;
+        if !rows.iter().any(|(k, _)| k == K_AI_KEY_CHECKED) {
+            copy_legacy_key(store).await?;
+            put_row(store, K_AI_KEY_CHECKED, "1").await?;
+        }
         let ai = match decode::<StoredAi>(&rows, K_AI, &mut bad) {
             None => AiSettings::default(),
             Some(StoredAi::V2(ai)) => ai,
