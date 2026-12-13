@@ -54,9 +54,10 @@ pub enum WebdavError {
 }
 
 /// What a [`Webdav::put_if_match`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PutOutcome {
-    Written,
+    /// Written; the new ETag when the answer carried one (`ETag`, else `OC-ETag`).
+    Written(Option<String>),
     /// 412: the file is no longer the one with that ETag; nothing was written.
     PreconditionFailed,
 }
@@ -145,8 +146,11 @@ fn build_with(
     total: Option<Duration>,
     read: Option<Duration>,
 ) -> Result<reqwest::Client, WebdavError> {
-    let mut b =
-        reqwest::Client::builder().connect_timeout(Duration::from_secs(5)).redirect(redirect).user_agent("libreboox");
+    let mut b = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .redirect(redirect)
+        .no_proxy()
+        .user_agent("libreboox");
     if let Some(t) = total {
         b = b.timeout(t);
     }
@@ -239,7 +243,7 @@ impl Webdav {
     }
 
     /// Replaces the file at `path` with `file`'s bytes (streamed), only if the server's ETag is
-    /// still `etag` (`If-Match`). Follows no redirect.
+    /// still `etag` (`If-Match`). Follows no redirect; gives up after 60 s plus 1 s per MiB.
     pub async fn put_if_match(&self, path: &str, file: &Path, etag: &str) -> Result<PutOutcome, WebdavError> {
         let url = self.url_for(path, false)?;
         let etag = reqwest::header::HeaderValue::from_str(etag).map_err(|_| WebdavError::Parse)?;
@@ -253,13 +257,22 @@ impl Webdav {
             .header(reqwest::header::IF_MATCH, etag)
             .header(reqwest::header::CONTENT_LENGTH, len)
             .header(reqwest::header::CONTENT_TYPE, "application/pdf")
+            .timeout(Duration::from_secs(60 + len / (1 << 20)))
             .body(body)
             .send()
             .await?;
         match resp.status().as_u16() {
             412 => Ok(PutOutcome::PreconditionFailed),
             300..=399 => Err(WebdavError::Redirect),
-            _ => Self::status(resp.status()).map(|()| PutOutcome::Written),
+            _ => {
+                Self::status(resp.status())?;
+                let h = resp.headers();
+                let etag = [reqwest::header::ETAG.as_str(), "oc-etag"]
+                    .iter()
+                    .find_map(|n| h.get(*n).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty()))
+                    .map(str::to_owned);
+                Ok(PutOutcome::Written(etag))
+            }
         }
     }
 

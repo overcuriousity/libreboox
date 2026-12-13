@@ -58,7 +58,7 @@ pub struct InkState {
     pub seen_at: Option<i64>,
 }
 
-/// A copy written back. `state`: written, conflict or error. `written_sig`/`written_at`: the
+/// A copy written back. `state`: writing (a PUT under way), written, conflict or error. `written_sig`/`written_at`: the
 /// signature last written and when; on an error row whose drawing failed (`annotate::FAILED`, or
 /// the stored original unreadable), `written_sig` is the signature that failed, so the same ink is
 /// not drawn again (see `library::writeback`).
@@ -71,6 +71,8 @@ pub struct WriteRow {
     pub error: Option<String>,
     pub written_sig: Option<String>,
     pub written_at: Option<i64>,
+    /// SHA-256 of the bytes of a PUT that is under way or whose result was not stored yet.
+    pub pending_sha256: Option<String>,
 }
 
 /// A book's page-name map as the tablet last stored it (`updated_at` is the tablet's).
@@ -349,7 +351,8 @@ impl Store {
     pub async fn library_write(&self, account: &str, path: &str) -> Result<Option<WriteRow>, Error> {
         sqlx::query_as!(
             WriteRow,
-            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at
+            r#"SELECT account AS "account!", path AS "path!", book_id, state, error, written_sig, written_at,
+                      pending_sha256
                FROM library_write WHERE account = ? AND path = ?"#,
             account,
             path
@@ -361,17 +364,19 @@ impl Store {
 
     pub async fn upsert_library_write(&self, w: &WriteRow) -> Result<(), Error> {
         sqlx::query!(
-            "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO library_write (account, path, book_id, state, error, written_sig, written_at, pending_sha256)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(account, path) DO UPDATE SET book_id = excluded.book_id, state = excluded.state,
-               error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at",
+               error = excluded.error, written_sig = excluded.written_sig, written_at = excluded.written_at,
+               pending_sha256 = excluded.pending_sha256",
             w.account,
             w.path,
             w.book_id,
             w.state,
             w.error,
             w.written_sig,
-            w.written_at
+            w.written_at,
+            w.pending_sha256
         )
         .execute(self.pool())
         .await

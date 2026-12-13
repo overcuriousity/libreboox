@@ -27,7 +27,7 @@ use tokio::sync::{Mutex, Notify};
 use super::book::{
     MARKER, commit_doc, ext_of, fingerprint, looks_valid, message_doc, metadata_doc, native_key, new_book_id,
 };
-use super::writeback::{self, CHANGED, CONFLICT, TickReport, WRITEBACK_TICK_SECS};
+use super::writeback::{self, CHANGED, CONFLICT, TickReport, WRITEBACK_TICK_SECS, WRITTEN};
 use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
@@ -421,7 +421,10 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     };
     let size = i64::try_from(f.size).map_err(|_| Fail::Other("The file is too large.".into()))?;
     let modified = f.modified.and_then(|t| i64::try_from(t.unix_timestamp_nanos() / 1_000_000).ok());
-    if let Some(old) = st.store.library_file(account, &f.path).await? {
+    // A write-back copy whose PUT result was not stored: decided by its bytes after the download.
+    let mut pending = None;
+    let old = st.store.library_file(account, &f.path).await?;
+    if let Some(old) = &old {
         let same = match &f.etag {
             Some(e) => old.etag.as_deref() == Some(e.as_str()),
             None => old.modified == modified,
@@ -429,14 +432,14 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         if old.size == size && same {
             return Ok(Outcome::Unchanged);
         }
-        // A file libreboox wrote back was changed by someone else: never written again.
         if let Some(w) = st.store.library_write(account, &f.path).await?
-            && w.written_at.is_some()
             && w.state != CONFLICT
         {
-            let w = WriteRow { state: CONFLICT.into(), error: Some(CHANGED.into()), ..w };
-            st.store.upsert_library_write(&w).await?;
-            tracing::warn!("Write-back: {:?} changed on the WebDAV server; it is not written again", f.name);
+            if w.pending_sha256.is_some() {
+                pending = Some(w);
+            } else if w.written_at.is_some() {
+                conflict(st, w, &f.name).await?;
+            }
         }
     }
     let row = |sha256: Option<String>, note: Option<&str>| FileRow {
@@ -465,6 +468,18 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
         }
     };
     let book_size = i64::try_from(len).map_err(|_| Fail::Other("The file is too large.".into()))?;
+    if let (Some(w), Some(old)) = (pending, &old) {
+        if w.pending_sha256.as_deref() == Some(sha.as_str()) {
+            // libreboox's own write: the row takes the new state and keeps the original's hash.
+            st.store.upsert_library_file(&row(old.sha256.clone(), old.note.as_deref())).await?;
+            let at = w.written_at.unwrap_or_else(|| now_ms(st));
+            let w = WriteRow { state: WRITTEN.into(), error: None, written_at: Some(at), pending_sha256: None, ..w };
+            st.store.upsert_library_write(&w).await?;
+            tracing::info!("Write-back: {:?} holds libreboox's last write", f.name);
+            return Ok(Outcome::Unchanged);
+        }
+        conflict(st, w, &f.name).await?;
+    }
     if st.store.book_by_sha(&sha).await?.is_some() {
         st.store.upsert_library_file(&row(Some(sha), None)).await?;
         return Ok(Outcome::Skipped);
@@ -510,6 +525,14 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     st.store.upsert_library_file(&row(Some(sha), None)).await?;
     tracing::info!("Library: added {:?}", f.name);
     Ok(Outcome::New(Box::new(book)))
+}
+
+/// A file libreboox wrote back (or was writing) was changed by someone else: never written again.
+async fn conflict(st: &AppState, w: WriteRow, name: &str) -> Result<(), Error> {
+    let w = WriteRow { state: CONFLICT.into(), error: Some(CHANGED.into()), pending_sha256: None, ..w };
+    st.store.upsert_library_write(&w).await?;
+    tracing::warn!("Write-back: {name:?} changed on the WebDAV server; it is not written again");
+    Ok(())
 }
 
 /// What [`download`] got.

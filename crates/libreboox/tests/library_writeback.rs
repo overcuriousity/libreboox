@@ -18,11 +18,13 @@ use fake::FakeGateway;
 use libreboox::app::AppState;
 use libreboox::library::annotate::{FAILED, page_key};
 use libreboox::library::pass;
+use libreboox::library::writeback::STAT_PENDING;
 use libreboox::library::writeback::{CHANGED, NO_ETAG, QUIET_SECS, tick};
 use libreboox::settings::{LibraryDir, LibraryMode, NextcloudAccount};
-use libreboox::store::library::BookRow;
+use libreboox::store::library::{BookRow, WriteRow};
 use lopdf::{Document, Object, Stream, dictionary};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use sha2::Digest;
 
 const ROOT: &str = "/remote.php/dav/files/ann/";
 const NOW: i64 = 1_800_000_000;
@@ -43,6 +45,10 @@ struct Dav {
     /// While set, each PUT is logged, then waits for a permit before it is handled.
     put_gate: Option<Arc<tokio::sync::Semaphore>>,
     next_etag: u64,
+    /// A PUT answers without an `ETag` header.
+    put_no_etag: bool,
+    /// A PROPFIND at Depth 0 answers 500.
+    stat_fails: bool,
 }
 
 type Shared = Arc<Mutex<Dav>>;
@@ -68,6 +74,9 @@ fn multistatus(body: &str) -> Response {
 }
 
 fn propfind(d: &Dav, rel: &str, depth: &str) -> Response {
+    if depth == "0" && d.stat_fails {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     if let Some((bytes, etag)) = d.files.get(rel) {
         return multistatus(&resp(&enc(rel), &file_props(d, bytes, etag)));
     }
@@ -137,8 +146,12 @@ async fn dav_handler(dav: Shared, req: Request) -> Response {
             }
             d.next_etag += 1;
             let etag = format!("w{}", d.next_etag);
+            let header = d.put_no_etag.then_some(()).map_or_else(|| Some(format!("\"{etag}\"")), |()| None);
             d.files.insert(rel, (body, etag));
-            StatusCode::NO_CONTENT.into_response()
+            match header {
+                Some(h) => (StatusCode::NO_CONTENT, [(header::ETAG, h)]).into_response(),
+                None => StatusCode::NO_CONTENT.into_response(),
+            }
         }
         other => {
             dav.lock().unwrap().other.push(other.to_owned());
@@ -714,4 +727,125 @@ async fn render_failure_not_retried_until_new_ink() {
     assert_eq!(t.puts(), ["wb/fails.pdf"]);
     assert_eq!(annotations(&t.file("wb/fails.pdf")), ["libreboox:s1", "libreboox:s2"]);
     assert_eq!(t.write_state("wb/fails.pdf").await, Some(("written".into(), None)));
+}
+
+fn sha(bytes: &[u8]) -> String {
+    hex::encode(sha2::Sha256::digest(bytes))
+}
+
+#[tokio::test]
+async fn stat_failure_after_put_no_duplicate() {
+    let doc = pdf("stat");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/stat.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/stat.pdf").await;
+    {
+        let mut d = t.dav.lock().unwrap();
+        d.put_no_etag = true;
+        d.stat_fails = true;
+    }
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/stat.pdf").await, Some(("error".into(), Some(STAT_PENDING.into()))));
+    // While the state cannot be read, nothing is uploaded again.
+    t.advance(60);
+    tick(&t.st).await;
+    assert_eq!(t.puts().len(), 1);
+
+    // The next tick only reads the state.
+    t.dav.lock().unwrap().stat_fails = false;
+    t.advance(60);
+    tick(&t.st).await;
+    assert_eq!(t.puts().len(), 1);
+    assert_eq!(t.write_state("wb/stat.pdf").await, Some(("written".into(), None)));
+    let row = t.st.store.library_file("nc1", "wb/stat.pdf").await.unwrap().unwrap();
+    assert_eq!(row.etag.as_deref(), Some("\"w1\""));
+    let gets = t.gets().len();
+    assert_eq!(pass(&t.st).await.new_books, 0);
+    assert_eq!(t.gets().len(), gets);
+
+    // Again, but the mirror passes before the state can be read: it knows its own bytes.
+    t.dav.lock().unwrap().stat_fails = true;
+    t.stroke(&book, &key, 2).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 2);
+    assert_eq!(t.write_state("wb/stat.pdf").await, Some(("error".into(), Some(STAT_PENDING.into()))));
+    assert_eq!(pass(&t.st).await.new_books, 0);
+    assert_eq!(t.books().await.len(), 1);
+    assert_eq!(t.write_state("wb/stat.pdf").await, Some(("written".into(), None)));
+    let row = t.st.store.library_file("nc1", "wb/stat.pdf").await.unwrap().unwrap();
+    assert_eq!((row.etag.as_deref(), row.sha256.as_deref()), (Some("\"w2\""), Some(sha(&doc).as_str())));
+    t.advance(60);
+    tick(&t.st).await;
+    assert_eq!(t.puts().len(), 2);
+}
+
+#[tokio::test]
+async fn crash_after_put_adopted_on_next_pass() {
+    let doc = pdf("crash");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/crash.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/crash.pdf").await;
+
+    // libreboox stops after the PUT, before its result is stored: the rows are as journalled.
+    let crash = async |before_file, before_write: Option<WriteRow>| {
+        t.st.store.upsert_library_file(&before_file).await.unwrap();
+        let w = WriteRow {
+            account: "nc1".into(),
+            path: "wb/crash.pdf".into(),
+            book_id: book.clone(),
+            state: "writing".into(),
+            error: None,
+            written_sig: Some("sig".into()),
+            written_at: before_write.as_ref().and_then(|w| w.written_at),
+            pending_sha256: Some(sha(&t.file("wb/crash.pdf"))),
+        };
+        t.st.store.upsert_library_write(&w).await.unwrap();
+    };
+
+    for n in 1..=2 {
+        let before_file = t.st.store.library_file("nc1", "wb/crash.pdf").await.unwrap().unwrap();
+        let before_write = t.st.store.library_write("nc1", "wb/crash.pdf").await.unwrap();
+        assert_eq!(before_write.is_some(), n == 2, "a first write, then a repeated one");
+        t.stroke(&book, &key, n).await;
+        t.settle().await;
+        assert_eq!(t.puts().len(), n as usize);
+        crash(before_file, before_write).await;
+
+        let r = pass(&t.st).await;
+        assert_eq!(r.new_books, 0, "write {n}");
+        assert_eq!(t.books().await.len(), 1);
+        assert_eq!(t.write_state("wb/crash.pdf").await, Some(("written".into(), None)), "write {n}");
+        let row = t.st.store.library_file("nc1", "wb/crash.pdf").await.unwrap().unwrap();
+        assert_eq!(row.etag, Some(format!("\"w{n}\"")));
+        assert_eq!(row.sha256.as_deref(), Some(sha(&doc).as_str()), "the original's hash is kept");
+    }
+    // Still written to, with the adopted ETag.
+    t.stroke(&book, &key, 3).await;
+    t.settle().await;
+    assert_eq!(t.puts().len(), 3);
+    assert_eq!(t.write_state("wb/crash.pdf").await, Some(("written".into(), None)));
+    assert_eq!(annotations(&t.file("wb/crash.pdf")), ["libreboox:s1", "libreboox:s2", "libreboox:s3"]);
+}
+
+#[tokio::test]
+async fn late_copy_written() {
+    let doc = pdf("late");
+    let key = key_of(&doc);
+    let t = setup(&[("wb/a.pdf", doc.clone())], vec![wb("w", "wb")]).await;
+    let book = t.book("wb/a.pdf").await;
+    t.stroke(&book, &key, 1).await;
+    t.settle().await;
+    assert_eq!(t.puts(), ["wb/a.pdf"]);
+    // A copy of the original appears later in the write-back folder.
+    t.set_file("wb/b.pdf", doc.clone(), "b0");
+    assert_eq!(pass(&t.st).await.new_books, 0);
+    t.advance(60);
+    tick(&t.st).await;
+    assert_eq!(t.puts(), ["wb/a.pdf", "wb/b.pdf"]);
+    assert_eq!(annotations(&t.file("wb/b.pdf")), ["libreboox:s1"]);
+    t.advance(60);
+    tick(&t.st).await;
+    assert_eq!(t.puts().len(), 2);
 }

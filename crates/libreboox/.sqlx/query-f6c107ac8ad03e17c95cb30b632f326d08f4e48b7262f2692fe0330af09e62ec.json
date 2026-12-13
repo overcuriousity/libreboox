@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT account AS \"account!\", path AS \"path!\", book_id, state, error, written_sig, written_at\n               FROM library_write WHERE account = ? AND path = ?",
+  "query": "SELECT account AS \"account!\", path AS \"path!\", book_id, state, error, written_sig, written_at,\n                      pending_sha256\n               FROM library_write WHERE account = ? AND path = ?",
   "describe": {
     "columns": [
       {
@@ -79,6 +79,17 @@
             "name": "written_at"
           }
         }
+      },
+      {
+        "name": "pending_sha256",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_write",
+            "name": "pending_sha256"
+          }
+        }
       }
     ],
     "parameters": {
@@ -91,8 +102,9 @@
       false,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "8fe71ad2a560813e2280898d80c6fba2bd1776f2b7d305b5573d02bf97faeea9"
+  "hash": "f6c107ac8ad03e17c95cb30b632f326d08f4e48b7262f2692fe0330af09e62ec"
 }
