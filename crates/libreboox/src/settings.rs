@@ -215,17 +215,6 @@ pub const AI_KEY: &str = "ai:api-key";
 /// The secret-table id of the key the tablet uploads books with (`/compatible-mode/v1/files`).
 pub const AI_FILES_KEY: &str = "ai:files-key";
 
-/// What libreboox may do with a library folder's files.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LibraryMode {
-    /// Listed and read only (PROPFIND and GET).
-    #[default]
-    ReadOnly,
-    /// Handwriting is written back into its PDFs.
-    WriteBack,
-}
-
 /// A WebDAV directory whose books are mirrored into the library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LibraryDir {
@@ -238,9 +227,6 @@ pub struct LibraryDir {
     /// Also read the folders below it.
     #[serde(default)]
     pub subfolders: bool,
-    /// Folders stored before 2026.12.7 have none: read only.
-    #[serde(default)]
-    pub mode: LibraryMode,
 }
 
 /// The library mirror: which directories, and how often to look.

@@ -1,8 +1,8 @@
 //! Removing a library folder together with its books.
 //!
 //! The remove route takes the folder out of the settings and queues a `library_removal` row; the
-//! mirror's minute tick runs [`run_removals`] under the mirror's lock (before write-back), so no
-//! pass or write-back PUT runs at the same time. For each pending row:
+//! mirror's minute tick runs [`run_removals`] under the mirror's lock, so no pass runs at the same
+//! time. For each pending row:
 //!
 //! - The books in scope are those with a `library_file` row inside the removed folder (the
 //!   membership rule of `settings::dir_of`).
@@ -28,7 +28,7 @@ use super::book::{MARKER, removal_commit_doc, removal_message_doc};
 use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
-use crate::settings::{LibraryDir, LibraryMode, LibrarySettings, dir_of};
+use crate::settings::{LibraryDir, LibrarySettings, dir_of};
 use crate::store::library::{BookRow, RemovalRow};
 
 /// What one [`run_removals`] did: books removed, books kept because a folder still listed holds
@@ -85,7 +85,6 @@ async fn remove_folder(st: &AppState, row: &RemovalRow, r: &mut RemovalReport) -
             account: row.account.clone(),
             path: row.path.clone(),
             subfolders: row.subfolders,
-            mode: LibraryMode::ReadOnly,
         }],
         ..LibrarySettings::default()
     };
@@ -111,7 +110,7 @@ async fn remove_folder(st: &AppState, row: &RemovalRow, r: &mut RemovalReport) -
             forget_rows(Some(sha)).await?;
             continue;
         };
-        let copies = st.store.writable_copies(&book.book_id).await?;
+        let copies = st.store.copies_of(&book.book_id).await?;
         if copies.iter().any(|c| listed(&c.account, &c.path)) {
             forget_rows(Some(sha)).await?;
             r.books_kept += 1;

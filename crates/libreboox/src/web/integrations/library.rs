@@ -1,6 +1,6 @@
 //! Integrations, Library: the WebDAV folders whose books the mirror (`crate::library`) copies into
 //! the tablet's library, how often it looks, and what it has done. Same pattern as the accounts:
-//! most changes answer the whole `#integrations` section; a listed folder's mode and subfolders
+//! most changes answer the whole `#integrations` section; a listed folder's subfolders
 //! answer the folder list (`#library-dirs`) and the status out of band, so the picker keeps its
 //! state; "Check now" and the status poll answer only the `#library-status` fragment.
 
@@ -18,22 +18,16 @@ use serde::Deserialize;
 use super::{AddDraft, AddForm, Ctx, Draft, Error, addr, answer, client, create_account, done, new_id, not_found, utc};
 use crate::app::AppState;
 use crate::library::mirror::is_note;
-use crate::library::writeback;
-use crate::settings::{Integrations, LibraryDir, LibraryMode, dir_of, normalize_dir_path};
-use crate::store::library::{InkNote, RemovalRow, WriteRow};
+use crate::settings::{Integrations, LibraryDir, normalize_dir_path};
+use crate::store::library::RemovalRow;
 use crate::webdav::WebdavError;
-
-/// What the owner is told when a folder is switched to write-back.
-const WRITE_BACK_HINT: &str = "The PDFs in this folder get your handwriting as annotations. Others with access see it.";
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
         .route("/integrations/library/browse", get(browse))
         .route("/integrations/library/picker", get(picker))
-        .route("/integrations/library/mode-hint", get(mode_hint))
         .route("/integrations/library/picker/account", post(picker_account))
         .route("/integrations/library/dirs/batch", post(batch))
-        .route("/integrations/library/dirs/{id}/mode", post(mode))
         .route("/integrations/library/dirs/{id}/subfolders", post(subfolders))
         .route("/integrations/library/dirs/{id}/remove", post(remove))
         .route("/integrations/library/interval", post(interval))
@@ -54,7 +48,6 @@ pub(super) struct DirRow {
     pub(super) label: String,
     pub(super) path: Html,
     pub(super) subfolders: bool,
-    pub(super) write_back: bool,
     /// Its last check ([`DirStateView`]).
     pub(super) state: Html,
     /// The dialog that removes it with its books, after its name is typed (INT-02).
@@ -103,16 +96,6 @@ pub(super) struct LibraryView {
     pub(super) status: Html,
 }
 
-/// One copy written back, as the owner reads it.
-struct WriteLine {
-    name: String,
-    text: String,
-    /// Shown as a problem (the write failed); everything else is neutral.
-    danger: bool,
-    /// What was left out of the book (a neutral note).
-    note: Option<String>,
-}
-
 struct BookLine {
     name: String,
     state: String,
@@ -128,46 +111,8 @@ struct StatusView {
     removing: bool,
     /// Why the removal cannot finish now.
     waiting: Option<String>,
-    writes: Vec<WriteLine>,
     books: Vec<BookLine>,
     skipped: Vec<String>,
-}
-
-/// The left-out counts as one neutral sentence; `None` when nothing was left out.
-fn left_out(n: &InkNote) -> Option<String> {
-    let parts: Vec<String> =
-        [(n.side_notes, "on side notes"), (n.other, "typed text or shape"), (n.unplaced, "not on a page")]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, what)| format!("{n} {what}"))
-            .collect();
-    (!parts.is_empty()).then(|| format!("Not drawn: {}.", parts.join(", ")))
-}
-
-/// How one copy written back reads. `now` in Unix ms: a copy waiting to be tried again says when.
-fn write_line(w: &WriteRow, note: Option<&InkNote>, now: i64) -> WriteLine {
-    let (text, danger) = match w.state.as_str() {
-        writeback::WRITTEN => (
-            w.written_at.map_or_else(|| "Written back".to_owned(), |ms| format!("Written back {}", utc(ms / 1000))),
-            false,
-        ),
-        writeback::CONFLICT => (writeback::CHANGED.to_owned(), false),
-        writeback::WRITING => ("Writing…".to_owned(), false),
-        _ => match w.error.as_deref() {
-            Some(writeback::STAT_PENDING) => (writeback::STAT_PENDING.to_owned(), false),
-            Some(e) => match w.retry_at.filter(|t| *t > now) {
-                Some(t) => (format!("Could not write: {e} Next try {}.", utc(t / 1000)), true),
-                None => (format!("Could not write: {e}"), true),
-            },
-            None => ("Could not write.".to_owned(), true),
-        },
-    };
-    WriteLine {
-        name: w.path.rsplit('/').next().unwrap_or(&w.path).to_owned(),
-        text,
-        danger,
-        note: note.and_then(left_out),
-    }
 }
 
 fn path_html(path: &str) -> Html {
@@ -239,22 +184,11 @@ async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, 
         skipped.push(format!("{blocked} record already used on the tablet"));
     }
     let removing = !st.store.removals().await?.is_empty();
-    let notes = st.store.ink_notes().await?;
-    let now = st.store.now().saturating_mul(1000);
-    let writes = st
-        .store
-        .library_writes()
-        .await?
-        .iter()
-        .filter(|w| dir_of(&integ.library, &w.account, &w.path).is_some_and(|d| d.mode == LibraryMode::WriteBack))
-        .map(|w| write_line(w, notes.iter().find(|(b, _)| *b == w.book_id).map(|(_, n)| n), now))
-        .collect();
     let status = Html::render(&StatusView {
         oob: part == Part::Oob,
         checking: checking || st.library.checking(),
         removing,
         waiting: removing.then(|| st.library.removal_wait()).flatten(),
-        writes,
         books,
         skipped,
     });
@@ -303,7 +237,6 @@ async fn dirs_html(st: &AppState, integ: &Integrations) -> Result<Html, Error> {
                 label,
                 path: path_html(&x.path),
                 subfolders: x.subfolders,
-                write_back: x.mode == LibraryMode::WriteBack,
                 state: state.unwrap_or_else(|| Html::raw("")),
             }
         })
@@ -496,31 +429,16 @@ fn whole_section(mut res: Response) -> Response {
     res
 }
 
-/// The hint under a row's mode select, as the select changes.
-async fn mode_hint(_ctx: Ctx, Query(q): Query<Vec<(String, String)>>) -> Html {
-    let write_back = q.iter().any(|(k, v)| k == "mode[]" && v == "write_back");
-    Html::raw(if write_back { WRITE_BACK_HINT.to_owned() } else { String::new() })
-}
-
-fn parse_mode(s: &str) -> Result<LibraryMode, Error> {
-    match s {
-        "read_only" => Ok(LibraryMode::ReadOnly),
-        "write_back" => Ok(LibraryMode::WriteBack),
-        _ => Err(bad_request("Unknown mode.")),
-    }
-}
-
-/// The ticked rows: `path[]` and `mode[]` hold every row, `pick[]` and `subfolders[]` the row
-/// numbers that are ticked.
+/// The ticked rows: `path[]` holds every row, `pick[]` and `subfolders[]` the row numbers that are
+/// ticked.
 async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Response, Error> {
-    let (mut account, mut paths, mut modes) = (String::new(), vec![], vec![]);
+    let (mut account, mut paths) = (String::new(), vec![]);
     let (mut pick, mut subs) = (vec![], vec![]);
     let index = |v: &str| v.parse::<usize>().map_err(|_| bad_request("Not a row number."));
     for (k, v) in url::form_urlencoded::parse(&body) {
         match k.as_ref() {
             "account" => account = v.into_owned(),
             "path[]" => paths.push(v.into_owned()),
-            "mode[]" => modes.push(v.into_owned()),
             "pick[]" => pick.push(index(&v)?),
             "subfolders[]" => subs.push(index(&v)?),
             _ => {}
@@ -531,14 +449,12 @@ async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Res
     for i in pick {
         let raw = paths.get(i).ok_or_else(|| bad_request("Not a row number."))?;
         let path = checked_path(raw)?;
-        let mode = parse_mode(modes.get(i).map_or("read_only", String::as_str))?;
         if !wanted.iter().any(|d| d.path == path) {
             wanted.push(LibraryDir {
                 id: String::new(),
                 account: account.clone(),
                 path,
                 subfolders: subs.contains(&i),
-                mode,
             });
         }
     }
@@ -579,33 +495,7 @@ async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Res
     }
 }
 
-#[derive(Deserialize, Default)]
-struct ModeForm {
-    #[serde(default)]
-    mode: String,
-}
-
-async fn mode(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Path(id): Path<String>,
-    Form(f): Form<ModeForm>,
-) -> Result<Response, Error> {
-    if !st.settings.current().library.dirs.iter().any(|d| d.id == id) {
-        return Err(not_found());
-    }
-    let mode = parse_mode(&f.mode)?;
-    st.settings
-        .update(&st.store, |i| {
-            if let Some(d) = i.library.dirs.iter_mut().find(|d| d.id == id) {
-                d.mode = mode;
-            }
-        })
-        .await?;
-    dirs_answer(&st).await
-}
-
-/// The folder list, and the status out of band (it shows each folder's mode).
+/// The folder list, and the status out of band.
 async fn dirs_answer(st: &AppState) -> Result<Response, Error> {
     let status = status_html(st, false, Part::Oob).await?;
     Ok(Html::join([dirs_html(st, &st.settings.current()).await?, status]).into_response())
@@ -711,9 +601,8 @@ async fn interval(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<IntervalF
     }
 }
 
-/// Runs a pass now. Copies waiting after a failed or refused write are tried at the next minute too.
+/// Runs a pass now.
 async fn check(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    st.store.retry_writes_now(None).await?;
     st.library.check_now();
     Ok(status_html(&st, true, Part::Answer).await?.into_response())
 }

@@ -9,12 +9,8 @@
       {{ d.state }}
       <div class="oc-row lb-wrap">
         <label class="oc-row"><input type="checkbox" id="lib-sub-{{ d.id }}" name="subfolders" aria-describedby="lib-sub-hint-{{ d.id }}"{% if d.subfolders %} checked{% endif %} hx-post="/integrations/library/dirs/{{ d.id }}/subfolders" hx-trigger="change" hx-target="#library-dirs" hx-swap="outerHTML"> Include subfolders</label>
-        <label class="oc-sr-only" for="lib-mode-{{ d.id }}">Mode</label><select class="oc-input" id="lib-mode-{{ d.id }}" name="mode" data-oc-menu hx-post="/integrations/library/dirs/{{ d.id }}/mode" hx-trigger="change" hx-target="#library-dirs" hx-swap="outerHTML"><option value="read_only"{% if !d.write_back %} selected{% endif %}>Read only</option><option value="write_back"{% if d.write_back %} selected{% endif %}>Annotations go into the file</option></select>
       </div>
       <span class="oc-secondary" id="lib-sub-hint-{{ d.id }}">Also read every folder inside it.</span>
-      {%- if d.write_back %}
-      <span class="oc-secondary">The PDFs in this folder get your handwriting as annotations. Others with access see it.</span>
-      {%- endif %}
     </div>
     <span class="oc-row lb-actions"><button type="button" class="oc-btn oc-btn--danger" data-oc-dialog-open="lib-remove-{{ d.id }}">Remove</button></span>
     <dialog id="lib-remove-{{ d.id }}" class="oc-dialog" aria-labelledby="lib-remove-{{ d.id }}-title">

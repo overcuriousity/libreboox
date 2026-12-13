@@ -322,13 +322,7 @@ fn account(id: &str) -> libreboox::settings::NextcloudAccount {
 }
 
 fn dir(id: &str, account: &str, path: &str) -> libreboox::settings::LibraryDir {
-    libreboox::settings::LibraryDir {
-        id: id.into(),
-        account: account.into(),
-        path: path.into(),
-        subfolders: false,
-        mode: libreboox::settings::LibraryMode::ReadOnly,
-    }
+    libreboox::settings::LibraryDir { id: id.into(), account: account.into(), path: path.into(), subfolders: false }
 }
 
 #[tokio::test]
@@ -416,34 +410,36 @@ fn library_paths_are_normalised() {
     assert_eq!(normalize_dir_path(""), "");
 }
 
+/// Folders stored by 2026.12.7 and 2026.12.8 may carry `mode` (`read_only` or `write_back`).
+/// Write-back is gone: they load as plain read-only folders and are saved without `mode`.
 #[test]
-fn library_mode_default_and_old_json() {
-    use libreboox::settings::{LibraryDir, LibraryMode, LibrarySettings};
-    // 2026.12.6 stored folders without `mode`: read only.
-    let old: LibrarySettings =
-        serde_json::from_str(r#"{"dirs":[{"id":"a","account":"x","path":"b","subfolders":true}],"poll_minutes":30}"#)
-            .unwrap();
-    assert_eq!(old.dirs[0].mode, LibraryMode::ReadOnly);
-    assert_eq!(LibraryMode::default(), LibraryMode::ReadOnly);
-    let wb = LibraryDir { mode: LibraryMode::WriteBack, ..old.dirs[0].clone() };
-    let json = serde_json::to_value(&wb).unwrap();
-    assert_eq!(json["mode"], "write_back");
-    assert_eq!(serde_json::to_value(LibraryMode::ReadOnly).unwrap(), "read_only");
-    assert_eq!(serde_json::from_value::<LibraryDir>(json).unwrap(), wb);
+fn old_write_back_folder_loads_read_only() {
+    use libreboox::settings::LibrarySettings;
+    let old: LibrarySettings = serde_json::from_str(
+        r#"{"dirs":[{"id":"d1","account":"a","path":"Books","subfolders":false,"mode":"write_back"},{"id":"d2","account":"a","path":"Other","subfolders":true,"mode":"read_only"}],"poll_minutes":30}"#,
+    )
+    .unwrap();
+    assert_eq!(old.dirs.len(), 2);
+    assert_eq!((old.dirs[0].id.as_str(), old.dirs[0].path.as_str(), old.dirs[0].subfolders), ("d1", "Books", false));
+    assert!(old.dirs[1].subfolders);
+    let json = serde_json::to_value(&old).unwrap();
+    assert!(json["dirs"][0].get("mode").is_none(), "{json}");
+    assert_eq!(serde_json::from_value::<LibrarySettings>(json).unwrap(), old);
 }
 
 #[test]
 fn dir_of_deepest_wins() {
-    use libreboox::settings::{LibraryMode, LibrarySettings, dir_of};
-    let d = |id: &str, account: &str, path: &str, subfolders: bool, mode: LibraryMode| {
-        libreboox::settings::LibraryDir { subfolders, mode, ..dir(id, account, path) }
+    use libreboox::settings::{LibrarySettings, dir_of};
+    let d = |id: &str, account: &str, path: &str, subfolders: bool| libreboox::settings::LibraryDir {
+        subfolders,
+        ..dir(id, account, path)
     };
     let lib = LibrarySettings {
         dirs: vec![
-            d("root", "a", "", true, LibraryMode::ReadOnly),
-            d("books", "a", "Books", true, LibraryMode::WriteBack),
-            d("deep", "a", "Books/Shared/Club", false, LibraryMode::ReadOnly),
-            d("flat", "b", "Flat", false, LibraryMode::WriteBack),
+            d("root", "a", "", true),
+            d("books", "a", "Books", true),
+            d("deep", "a", "Books/Shared/Club", false),
+            d("flat", "b", "Flat", false),
         ],
         poll_minutes: 30,
     };
@@ -453,7 +449,6 @@ fn dir_of_deepest_wins() {
     assert_eq!(id("a", "Books/x.pdf"), Some("books"));
     assert_eq!(id("a", "/Books//Shared/x.pdf"), Some("books"), "paths are normalised");
     assert_eq!(id("a", "Books/Shared/Club/x.pdf"), Some("deep"), "the deepest wins");
-    assert_eq!(dir_of(&lib, "a", "Books/Shared/Club/x.pdf").unwrap().mode, LibraryMode::ReadOnly);
     assert_eq!(id("a", "Books/Shared/Club/Old/x.pdf"), Some("books"), "deep has no subfolders");
     assert_eq!(id("a", "Bookshelf/x.pdf"), Some("root"), "a prefix is not a parent");
     assert_eq!(id("b", "Flat/x.pdf"), Some("flat"));

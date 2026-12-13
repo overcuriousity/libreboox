@@ -436,9 +436,6 @@ async fn replace_password(
     }
     st.store.set_secret(&secret_id(&a.id), &f.password).await?;
     st.accounts.forget(&a.id);
-    // Copies waiting after a failed or refused write are tried with the new password at the next
-    // minute.
-    st.store.retry_writes_now(Some(&a.id)).await?;
     answer(&st, Draft::default(), vec![done(format!("Replaced the password of '{}'", a.label))]).await
 }
 

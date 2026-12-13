@@ -1386,118 +1386,6 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
     }
 }
 
-/// A write-back folder "w" and a read-only folder "r" on one account.
-async fn write_back_folders(h: &Harness) -> String {
-    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
-    let pairs = [
-        ("account", acc.as_str()),
-        ("path[]", "w"),
-        ("mode[]", "write_back"),
-        ("pick[]", "0"),
-        ("path[]", "r"),
-        ("mode[]", "read_only"),
-        ("pick[]", "1"),
-    ];
-    h.fragment("/integrations/library/dirs/batch", &form(&pairs)).await;
-    acc
-}
-
-fn pdf_copy(account: &str, path: &str) -> libreboox::store::library::FileRow {
-    libreboox::store::library::FileRow {
-        account: account.into(),
-        path: path.into(),
-        size: 10,
-        etag: Some("e".into()),
-        modified: None,
-        sha256: Some("sha".into()),
-        note: None,
-        seen_at: 1,
-    }
-}
-
-fn write_row(
-    account: &str,
-    path: &str,
-    book: &str,
-    state: &str,
-    error: Option<&str>,
-    at: Option<i64>,
-) -> libreboox::store::library::WriteRow {
-    libreboox::store::library::WriteRow {
-        account: account.into(),
-        path: path.into(),
-        book_id: book.into(),
-        state: state.into(),
-        error: error.map(str::to_owned),
-        written_sig: None,
-        written_at: at,
-        pending_sha256: None,
-        written_sha256: None,
-        attempts: 0,
-        retry_at: None,
-    }
-}
-
-#[tokio::test]
-async fn writeback_states_rendered() {
-    use libreboox::library::writeback::{CHANGED, NO_ETAG, STAT_PENDING};
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = write_back_folders(&h).await;
-    // Each folder card says its mode.
-    let page = h.page("/integrations").await;
-    assert!(page.contains("<option value=\"write_back\" selected>Annotations go into the file"), "{page}");
-    assert!(page.contains("<option value=\"read_only\" selected>Read only"), "{page}");
-    let html = library_status(&h).await;
-    assert!(!html.contains("Written back"), "{html}");
-    let rows = [
-        ("w/Done.pdf", "written", None, Some(1_800_000_000_000)),
-        ("w/Moved.pdf", "conflict", Some(CHANGED), None),
-        ("w/NoTag.pdf", "error", Some(NO_ETAG), None),
-        ("w/Busy.pdf", "writing", None, None),
-        ("w/Maybe.pdf", "error", Some(STAT_PENDING), Some(1_800_000_000_000)),
-        ("r/Old.pdf", "written", None, Some(1_700_000_000_000)),
-    ];
-    for (i, (path, state, error, at)) in rows.into_iter().enumerate() {
-        h.store.upsert_library_file(&pdf_copy(&acc, path)).await.unwrap();
-        h.store.upsert_library_write(&write_row(&acc, path, &format!("b{i}"), state, error, at)).await.unwrap();
-    }
-    let html = library_status(&h).await;
-    assert!(html.contains("Done.pdf") && html.contains("Written back 2027-01-15"), "{html}");
-    assert!(html.contains("Moved.pdf") && html.contains("Changed on the WebDAV server, not written back."), "{html}");
-    assert!(html.contains("NoTag.pdf") && html.contains("Could not write: This server gives no usable ETag"), "{html}");
-    assert!(html.contains("Busy.pdf") && html.contains("Writing"), "{html}");
-    // A write that landed but is not confirmed yet is not an error.
-    assert!(html.contains("Maybe.pdf") && html.contains(STAT_PENDING), "{html}");
-    assert!(!html.contains("Could not write: Written;"), "{html}");
-    // Only the failure is a danger line; a folder that is read only again shows no write state.
-    assert_eq!(html.matches("oc-status--danger").count(), 1, "{html}");
-    assert!(!html.contains("Old.pdf"), "{html}");
-    assert!(!html.to_lowercase().contains("nextcloud"), "{html}");
-}
-
-#[tokio::test]
-async fn skipped_stroke_counts_note() {
-    use libreboox::store::library::InkNote;
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = write_back_folders(&h).await;
-    for (i, path) in ["w/A.pdf", "w/B.pdf", "w/C.pdf"].into_iter().enumerate() {
-        h.store.upsert_library_file(&pdf_copy(&acc, path)).await.unwrap();
-        let w = write_row(&acc, path, &format!("b{i}"), "written", None, Some(1_800_000_000_000));
-        h.store.upsert_library_write(&w).await.unwrap();
-    }
-    h.store.set_ink_note("b0", &InkNote { side_notes: 2, other: 1, unplaced: 3 }).await.unwrap();
-    h.store.set_ink_note("b1", &InkNote { side_notes: 0, other: 4, unplaced: 0 }).await.unwrap();
-    h.store.set_ink_note("b2", &InkNote::default()).await.unwrap();
-    let html = library_status(&h).await;
-    assert!(html.contains("Not drawn: 2 on side notes, 1 typed text or shape, 3 not on a page."), "{html}");
-    assert!(html.contains("Not drawn: 4 typed text or shape."), "{html}");
-    // Nothing skipped, no note; and a note is neutral, never a danger line.
-    assert_eq!(html.matches("Not drawn").count(), 2, "{html}");
-    assert!(!html.contains("oc-status--danger"), "{html}");
-}
-
 #[tokio::test]
 async fn removal_waits_visibly_when_gateway_down() {
     let dir = tempfile::tempdir().unwrap();
@@ -1636,8 +1524,8 @@ async fn browse_lists_subfolders_sorted_no_hidden() {
     let (a, b, z) = (html.find("alpha").unwrap(), html.find("Books").unwrap(), html.find("Zeta").unwrap());
     assert!(a < b && b < z, "{html}");
     assert!(!html.contains(".hidden") && !html.contains("top.pdf"), "{html}");
-    assert!(html.contains("Include subfolders") && html.contains("Read only"), "{html}");
-    assert!(html.contains("Annotations go into the file"), "{html}");
+    assert!(html.contains("Include subfolders"), "{html}");
+    assert!(!html.contains("Annotations go into the file") && !html.contains("mode[]"), "no mode: {html}");
     assert!(!html.contains(">Up<"), "the root has no Up: {html}");
     // One level down: its own folders and a way back up.
     let html = text(browse(&h, &format!("account={acc}&path=Books")).await).await;
@@ -1709,11 +1597,10 @@ async fn picker_adds_account_inline() {
     assert_eq!(h.settings.current().nextcloud.len(), 2);
 }
 
-fn batch(account: &str, rows: &[(&str, &str)], pick: &[usize], subfolders: &[usize]) -> String {
+fn batch(account: &str, rows: &[&str], pick: &[usize], subfolders: &[usize]) -> String {
     let mut pairs: Vec<(String, String)> = vec![("account".into(), account.into())];
-    for (path, mode) in rows {
+    for path in rows {
         pairs.push(("path[]".into(), (*path).into()));
-        pairs.push(("mode[]".into(), (*mode).into()));
     }
     pairs.extend(pick.iter().map(|i| ("pick[]".to_owned(), i.to_string())));
     pairs.extend(subfolders.iter().map(|i| ("subfolders[]".to_owned(), i.to_string())));
@@ -1722,34 +1609,29 @@ fn batch(account: &str, rows: &[(&str, &str)], pick: &[usize], subfolders: &[usi
 }
 
 #[tokio::test]
-async fn batch_add_with_modes_and_subfolders() {
-    use libreboox::settings::LibraryMode::{ReadOnly, WriteBack};
+async fn batch_add_with_subfolders() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     // Row 1 is not ticked; paths are normalised.
-    let rows = [("/Books//", "read_only"), ("Skipped", "read_only"), ("Notes/Work/", "write_back")];
+    let rows = ["/Books//", "Skipped", "Notes/Work/"];
     let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 2], &[2])).await;
     assert!(html.contains("Added 2 folders."), "{html}");
     let dirs = h.settings.current().library.dirs.clone();
-    let got: Vec<_> = dirs.iter().map(|d| (d.path.as_str(), d.subfolders, d.mode)).collect();
-    assert_eq!(got, [("Books", false, ReadOnly), ("Notes/Work", true, WriteBack)]);
+    let got: Vec<_> = dirs.iter().map(|d| (d.path.as_str(), d.subfolders)).collect();
+    assert_eq!(got, [("Books", false), ("Notes/Work", true)]);
     assert!(dirs.iter().all(|d| d.account == acc && !d.id.is_empty()));
     assert_ne!(dirs[0].id, dirs[1].id);
-    // The listed folders show their mode, and the write-back hint.
+    // No folder offers a mode: WebDAV is read only.
     let page = h.page("/integrations").await;
     let lib = library_section(&page);
-    assert!(lib.contains("Annotations go into the file"), "{lib}");
-    assert!(
-        lib.contains("The PDFs in this folder get your handwriting as annotations. Others with access see it."),
-        "{lib}"
-    );
-    // Nothing ticked, an unknown mode and an index out of range are refused.
+    assert!(!lib.contains("Annotations go into the file"), "{lib}");
+    assert!(!lib.contains("handwriting"), "{lib}");
+    // Nothing ticked and an index out of range are refused.
     let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[], &[])).await;
     assert!(html.contains("Tick at least one folder."), "{html}");
-    for bad in [batch(&acc, &[("X", "sideways")], &[0], &[]), batch(&acc, &[("X", "read_only")], &[3], &[])] {
-        assert_eq!(h.post("/integrations/library/dirs/batch", &bad).await.status(), StatusCode::BAD_REQUEST);
-    }
+    let bad = batch(&acc, &["X"], &[3], &[]);
+    assert_eq!(h.post("/integrations/library/dirs/batch", &bad).await.status(), StatusCode::BAD_REQUEST);
     assert_eq!(h.settings.current().library.dirs.len(), 2);
 }
 
@@ -1760,13 +1642,13 @@ async fn batch_add_skips_existing() {
     let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     let other = h.add_account("Work", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "Books", true).await;
-    let rows = [("Books", "write_back"), ("Comics", "read_only"), ("Comics/", "read_only")];
+    let rows = ["Books", "Comics", "Comics/"];
     let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 1, 2], &[0, 1])).await;
     assert!(html.contains("Added 1 folder."), "{html}");
     let dirs = h.settings.current().library.dirs.clone();
     assert_eq!(dirs.len(), 2);
     // The listed folder keeps its settings.
-    assert!(dirs[0].subfolders && dirs[0].mode == libreboox::settings::LibraryMode::ReadOnly);
+    assert!(dirs[0].subfolders);
     assert_eq!(dirs[1].path, "Comics");
     // The same path on another account is another folder.
     h.add_dir(&other, "Books", false).await;
@@ -1774,40 +1656,6 @@ async fn batch_add_skips_existing() {
     let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 1], &[])).await;
     assert!(html.contains("Already listed."), "{html}");
     assert_eq!(h.settings.current().library.dirs.len(), 3);
-}
-
-#[tokio::test]
-async fn mode_toggle_persists() {
-    use libreboox::settings::LibraryMode::{ReadOnly, WriteBack};
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
-    h.add_dir(&acc, "Books", true).await;
-    let id = h.settings.current().library.dirs[0].id.clone();
-    let uri = format!("/integrations/library/dirs/{id}/mode");
-    let html = h.fragment(&uri, &form(&[("mode", "write_back")])).await;
-    assert_eq!(h.settings.current().library.dirs[0].mode, WriteBack);
-    assert!(html.contains("The PDFs in this folder get your handwriting as annotations."), "{html}");
-    // It survives a reload of the settings, and the other fields are untouched.
-    let d = h.settings.current().library.dirs[0].clone();
-    assert!(d.subfolders && d.path == "Books");
-    let html = h.fragment(&uri, &form(&[("mode", "read_only")])).await;
-    assert_eq!(h.settings.current().library.dirs[0].mode, ReadOnly);
-    assert!(!html.contains("The PDFs in this folder get your handwriting"), "{html}");
-    assert_eq!(h.post(&uri, &form(&[("mode", "sideways")])).await.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        h.post("/integrations/library/dirs/nope/mode", &form(&[("mode", "read_only")])).await.status(),
-        StatusCode::NOT_FOUND
-    );
-    // The hint the picker shows when a row's mode changes.
-    let res = h
-        .send(h.req(Method::GET, "/integrations/library/mode-hint?mode%5B%5D=write_back").body(Body::empty()).unwrap())
-        .await;
-    assert!(text(res).await.contains("Others with access see it."));
-    let res = h
-        .send(h.req(Method::GET, "/integrations/library/mode-hint?mode%5B%5D=read_only").body(Body::empty()).unwrap())
-        .await;
-    assert!(!text(res).await.contains("handwriting"));
 }
 
 // ---- Integrations: one way to add an account, duplicates, retries ----
@@ -1867,75 +1715,6 @@ async fn the_same_webdav_account_is_refused() {
     assert_eq!(secrets, 1);
 }
 
-/// After the owner fixes an account (a new password) or presses Check now, copies that wait after a
-/// failed upload or a refused write are tried at the next minute.
-#[tokio::test]
-async fn a_new_password_or_check_now_retries_waiting_copies() {
-    use libreboox::library::writeback::FORBIDDEN;
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = write_back_folders(&h).await;
-    let other = h.add_account("Work", &dav_down(), APP_PASSWORD).await;
-    let waiting = |account: &str, path: &str, error: &str, retry: Option<i64>| {
-        let mut w = write_row(account, path, "b1", "error", Some(error), None);
-        w.written_sig = Some("sig".into());
-        w.attempts = 3;
-        w.retry_at = retry;
-        w
-    };
-    let later = Some(1_800_000_000_000 + 3_600_000);
-    let rows = [
-        waiting(&acc, "w/Net.pdf", "The WebDAV server could not be reached.", later),
-        waiting(&acc, "w/Denied.pdf", FORBIDDEN, None),
-        waiting(&other, "x/Net.pdf", "The WebDAV server could not be reached.", later),
-        waiting(&other, "x/Denied.pdf", FORBIDDEN, None),
-    ];
-    for w in &rows {
-        h.store.upsert_library_write(w).await.unwrap();
-    }
-    let row = async |account: &str, path: &str| h.store.library_write(account, path).await.unwrap().unwrap();
-    // Waiting for a time: no wait left. Refused: no longer tied to the ink it was refused for.
-    let ready = |w: &libreboox::store::library::WriteRow| {
-        w.attempts == 0 && w.retry_at.is_none() && (w.error.as_deref() != Some(FORBIDDEN) || w.written_sig.is_none())
-    };
-
-    h.fragment("/integrations/webdav/password", &form(&[("id", &acc), ("password", "new-pw")])).await;
-    assert!(ready(&row(&acc, "w/Net.pdf").await));
-    assert!(ready(&row(&acc, "w/Denied.pdf").await));
-    // Another account's copies keep waiting; the reason stays shown until the next try.
-    assert!(!ready(&row(&other, "x/Net.pdf").await));
-    assert!(!ready(&row(&other, "x/Denied.pdf").await));
-    assert_eq!(row(&acc, "w/Net.pdf").await.error.as_deref(), Some("The WebDAV server could not be reached."));
-
-    h.fragment("/integrations/library/check", "").await;
-    assert!(ready(&row(&other, "x/Net.pdf").await));
-    assert!(ready(&row(&other, "x/Denied.pdf").await));
-}
-
-/// A copy waiting after a failed upload says when it is tried next.
-#[tokio::test]
-async fn a_waiting_copy_names_its_next_try() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = write_back_folders(&h).await;
-    h.store.upsert_library_file(&pdf_copy(&acc, "w/Net.pdf")).await.unwrap();
-    let mut w = write_row(&acc, "w/Net.pdf", "b1", "error", Some("The WebDAV server could not be reached."), None);
-    w.attempts = 2;
-    // 1_800_000_000 is 2027-01-15 08:00 UTC; five minutes later.
-    w.retry_at = Some(1_800_000_300_000);
-    h.store.upsert_library_write(&w).await.unwrap();
-    let html = library_status(&h).await;
-    assert!(
-        html.contains("Could not write: The WebDAV server could not be reached. Next try 2027-01-15 08:05 UTC."),
-        "{html}"
-    );
-    // Once that time has passed, no time in the past is shown.
-    h.now.fetch_add(600, Ordering::SeqCst);
-    let html = library_status(&h).await;
-    assert!(html.contains("Could not write: The WebDAV server could not be reached."), "{html}");
-    assert!(!html.contains("Next try"), "{html}");
-}
-
 /// A folder the settings refuse is reported inside the picker.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_folder_shows_in_the_picker() {
@@ -1960,14 +1739,13 @@ async fn a_refused_folder_shows_in_the_picker() {
         });
     })
     .await;
-    let html =
-        h.fragment("/integrations/library/dirs/batch", &batch("acc", &[("Books", "read_only")], &[0], &[])).await;
+    let html = h.fragment("/integrations/library/dirs/batch", &batch("acc", &["Books"], &[0], &[])).await;
     let picker = &html[html.find("id=\"library-picker\"").expect(&html)..];
     let picker = &picker[..picker.find("id=\"library-checks\"").unwrap_or(picker.len())];
     assert!(picker.contains("Choose a WebDAV account and a folder that is not listed yet."), "{html}");
 }
 
-/// Changing a listed folder's mode or subfolders answers the folder list and the status only, so a
+/// Changing a listed folder's subfolders answers the folder list and the status only, so a
 /// half-chosen browse in the picker stays.
 #[tokio::test]
 async fn changing_a_listed_folder_keeps_the_picker() {
@@ -1977,19 +1755,16 @@ async fn changing_a_listed_folder_keeps_the_picker() {
     h.add_dir(&acc, "Books", false).await;
     let id = h.settings.current().library.dirs[0].id.clone();
     let page = h.page("/integrations").await;
-    assert!(page.contains(&format!("hx-post=\"/integrations/library/dirs/{id}/mode\"")), "{page}");
     assert!(page.contains("hx-target=\"#library-dirs\""), "{page}");
-    for (uri, body) in [
-        (format!("/integrations/library/dirs/{id}/mode"), form(&[("mode", "write_back")])),
-        (format!("/integrations/library/dirs/{id}/subfolders"), form(&[("subfolders", "on")])),
-    ] {
+    for (uri, body) in [(format!("/integrations/library/dirs/{id}/subfolders"), form(&[("subfolders", "on")]))] {
         let html = h.fragment(&uri, &body).await;
         assert!(html.trim_start().starts_with("<ul id=\"library-dirs\""), "{html}");
         assert!(!html.contains("id=\"library-picker\"") && !html.contains("id=\"integrations\""), "{html}");
         assert!(html.contains("id=\"library-status\"") && html.contains("hx-swap-oob=\"true\""), "{html}");
     }
-    let html = h.fragment(&format!("/integrations/library/dirs/{id}/mode"), &form(&[("mode", "read_only")])).await;
-    assert!(html.contains("<option value=\"read_only\" selected>"), "the list follows: {html}");
+    // The mode route is gone: WebDAV is read only.
+    let res = h.post(&format!("/integrations/library/dirs/{id}/mode"), &form(&[("mode", "write_back")])).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
 
 /// Each block of the Library section has its heading; the picker names what Include subfolders

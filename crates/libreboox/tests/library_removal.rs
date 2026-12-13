@@ -21,8 +21,8 @@ use libreboox::boox::oss;
 use libreboox::library::book::{native_key, removal_commit_doc, removal_message_doc};
 use libreboox::library::pass;
 use libreboox::library::removal::run_removals;
-use libreboox::settings::{LibraryDir, LibraryMode, NextcloudAccount};
-use libreboox::store::library::{BookRow, RemovalRow, WriteRow};
+use libreboox::settings::{LibraryDir, NextcloudAccount};
+use libreboox::store::library::{BookRow, RemovalRow};
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::{Value, json};
 
@@ -139,7 +139,7 @@ struct T {
 }
 
 fn dir(id: &str, path: &str, subfolders: bool) -> LibraryDir {
-    LibraryDir { id: id.into(), account: "nc1".into(), path: path.into(), subfolders, mode: LibraryMode::ReadOnly }
+    LibraryDir { id: id.into(), account: "nc1".into(), path: path.into(), subfolders }
 }
 
 async fn setup(files: &[(&str, Vec<u8>)], dirs: Vec<LibraryDir>) -> T {
@@ -244,25 +244,10 @@ async fn remove_books_unpublishes_and_deletes() {
         t.book("deep.epub").await.unwrap(),
         t.book("two.epub").await.unwrap(),
     );
-    // Handwriting, a thumbnail, write-back and page-map rows of the book.
+    // Handwriting and a thumbnail of the book.
     let id = one.book_id.clone();
     t.store_blob(&format!("{uid}/reader/{id}/shape/s1.zip"), b"shape").await;
     t.store_blob(&format!("{uid}/reader/{id}/thumbnail/t.png"), b"thumb").await;
-    t.st.store.upsert_note_map(&id, "{}", 1).await.unwrap();
-    let w = WriteRow {
-        account: "nc1".into(),
-        path: "a/one.epub".into(),
-        book_id: id.clone(),
-        state: "written".into(),
-        error: None,
-        written_sig: Some("s".into()),
-        written_at: Some(1),
-        pending_sha256: None,
-        written_sha256: None,
-        attempts: 0,
-        retry_at: None,
-    };
-    t.st.store.upsert_library_write(&w).await.unwrap();
     assert_eq!(t.blobs(&id).await.len(), 3);
 
     t.remove_with_books("da").await;
@@ -286,13 +271,11 @@ async fn remove_books_unpublishes_and_deletes() {
         assert_eq!(t.doc(&mid), msg);
         assert!(t.blobs(&b.book_id).await.is_empty(), "no blob under reader/<book>/ remains");
         assert!(t.st.store.book_by_sha(&b.sha256).await.unwrap().is_none());
-        assert!(t.st.store.note_map(&b.book_id).await.unwrap().is_none());
     }
     assert_eq!(t.puts().len(), 6, "{:?}", t.puts());
     for p in ["a/one.epub", "a/sub/deep.epub"] {
         assert!(t.st.store.library_file("nc1", p).await.unwrap().is_none(), "{p}");
     }
-    assert!(t.st.store.library_write("nc1", "a/one.epub").await.unwrap().is_none());
     assert!(t.st.store.removals().await.unwrap().is_empty());
     assert!(t.dav_log().is_empty(), "nothing goes to WebDAV: {:?}", t.dav_log());
 

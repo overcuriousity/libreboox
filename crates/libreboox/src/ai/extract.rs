@@ -182,12 +182,7 @@ pub fn child_main(path: &Path, format: &str) -> ExitCode {
 /// (never above the hard limits); `false` if a limit could not be set. The hidden child
 /// subcommand `extract` calls it first.
 pub fn limit_child() -> bool {
-    limit_child_to(CHILD_MEMORY)
-}
-
-/// [`limit_child`] with `memory` bytes of address space instead (the child `annotate`, whose
-/// limit grows with its input).
-pub fn limit_child_to(memory: u64) -> bool {
+    let memory = CHILD_MEMORY;
     let limit = |r: rlimit::Resource, n: u64| {
         let (_, hard) = r.get()?;
         let n = n.min(hard);

@@ -14,9 +14,7 @@
           <span class="oc-list__title lb-break"><label class="oc-row"><input type="checkbox" name="pick[]" value="{{ r.index }}"{% if r.listed %} disabled{% endif %}> {{ r.name }}</label>{% if r.listed %} <span class="oc-secondary">Listed</span>{% endif %}</span>
           <div class="oc-row lb-wrap">
             <label class="oc-row"><input type="checkbox" name="subfolders[]" value="{{ r.index }}" aria-describedby="pick-sub-hint"{% if r.listed %} disabled{% endif %}> Include subfolders</label>
-            <label class="oc-sr-only" for="pick-mode-{{ r.index }}">Mode</label><select class="oc-input" id="pick-mode-{{ r.index }}" name="mode[]" data-oc-menu hx-get="/integrations/library/mode-hint" hx-trigger="change" hx-target="#pick-hint-{{ r.index }}" hx-swap="innerHTML"><option value="read_only" selected>Read only</option><option value="write_back">Annotations go into the file</option></select>
           </div>
-          <span class="oc-secondary" id="pick-hint-{{ r.index }}"></span>
         </div>
         {%- if let Some(href) = r.open %}
         <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-get="{{ href }}" hx-target="#library-picker" hx-swap="outerHTML">Open</button></span>
