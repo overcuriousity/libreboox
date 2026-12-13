@@ -1,11 +1,12 @@
 //! Transcription of recordings (R§9b): `service/asr/languages|createTask|getTask` and the result URL
 //! `GET service/asr/result/{id}` (no bearer).
 //!
-//! `createTask` takes an `AliBigModelTaskBean`. A recording named by `Input.FileUrl` is read from
-//! libreboox's own store (`oss::read_own`, at most the `audio` limit; any other URL is refused and
-//! nothing is fetched) and transcribed by a background job (`ai::jobs`) through the owner's
-//! `audio/transcriptions`. Without `FileUrl` the tablet asks for live dictation, which is not
-//! available. `getTask` reports the job as `ONGOING`, `COMPLETED` or `FAILED`; when completed, its
+//! `createTask` takes an `AliBigModelTaskBean`. A recording named by `Input.FileUrl` must be in
+//! libreboox's own store and at most the `audio` limit (`oss::own_meta`; any other URL is refused
+//! at once and nothing is fetched). A background job (`ai::jobs`) reads it (`oss::read_own`) only
+//! once it holds an upstream permit, and transcribes it through the owner's `audio/transcriptions`;
+//! at most [`QUEUE_MAX`] transcription jobs wait or run, so queued tasks hold no audio in memory.
+//! Without `FileUrl` the tablet asks for live dictation, which is not available. `getTask` reports the job as `ONGOING`, `COMPLETED` or `FAILED`; when completed, its
 //! `result.transcription` is the result URL.
 //!
 //! The result URL takes no device bearer (the tablet fetches it as a plain URL): it answers only a
@@ -143,24 +144,49 @@ fn url_extension(url: &str) -> Option<String> {
     extension(last.rsplit_once('.')?.1)
 }
 
-/// 16-bit mono little-endian PCM in a WAV (RIFF) header at `rate` samples per second.
-fn wav(pcm: &[u8], rate: u32) -> Vec<u8> {
+/// 16-bit mono little-endian PCM wrapped in place in a WAV (RIFF) header at `rate` samples per
+/// second (the samples are moved, not copied into a second buffer).
+fn wav(mut pcm: Vec<u8>, rate: u32) -> Vec<u8> {
     let len = u32::try_from(pcm.len()).unwrap_or(u32::MAX - 36);
-    let mut out = Vec::with_capacity(44 + pcm.len());
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + len).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1u16.to_le_bytes()); // mono
-    out.extend_from_slice(&rate.to_le_bytes());
-    out.extend_from_slice(&(rate * 2).to_le_bytes()); // bytes per second
-    out.extend_from_slice(&2u16.to_le_bytes()); // block align
-    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(pcm);
-    out
+    let mut header = Vec::with_capacity(44);
+    header.extend_from_slice(b"RIFF");
+    header.extend_from_slice(&(36 + len).to_le_bytes());
+    header.extend_from_slice(b"WAVEfmt ");
+    header.extend_from_slice(&16u32.to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    header.extend_from_slice(&1u16.to_le_bytes()); // mono
+    header.extend_from_slice(&rate.to_le_bytes());
+    header.extend_from_slice(&(rate * 2).to_le_bytes()); // bytes per second
+    header.extend_from_slice(&2u16.to_le_bytes()); // block align
+    header.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    header.extend_from_slice(b"data");
+    header.extend_from_slice(&len.to_le_bytes());
+    pcm.reserve_exact(header.len());
+    pcm.splice(0..0, header);
+    pcm
+}
+
+/// At most this many transcription jobs wait or run at once; another `createTask` is refused.
+const QUEUE_MAX: i64 = 3;
+const MSG_BUSY: &str = "Too many transcriptions are waiting. Try again later.";
+
+/// Held while a `createTask` counts the queue and adds its job, so two cannot both pass the cap.
+static ENQUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How many transcription jobs are waiting or running.
+async fn queued(st: &AppState) -> Result<i64, crate::error::Error> {
+    let n = sqlx::query_scalar!(
+        r#"SELECT COUNT(*) AS "n!: i64" FROM ai_job WHERE kind = 'asr' AND status IN ('waiting', 'running')"#
+    )
+    .fetch_one(st.store.pool())
+    .await
+    .map_err(oc_kit::OcError::from)?;
+    Ok(n)
+}
+
+fn unavailable(what: &'static str, e: &crate::error::Error) -> Response {
+    tracing::warn!(error = %e, "AI transcription: {what}");
+    http_fail(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")
 }
 
 async fn create(st: &AppState, req: Request) -> Response {
@@ -178,49 +204,53 @@ async fn create(st: &AppState, req: Request) -> Response {
     let Some(url) = input.file_url.filter(|u| !u.trim().is_empty()) else {
         return fail(OTHER, MSG_NO_LIVE);
     };
-    // Only the own store is read (PRI-06); any other URL is refused here, nothing is fetched.
-    let blob = match oss::read_own(st, &url, limit("audio") as u64).await {
-        Ok(Some(b)) => b,
+    // Only the own store is read (PRI-06); any other URL is refused here, nothing is fetched. The
+    // recording itself is read by the job, once it holds an upstream permit.
+    match oss::own_meta(st, &url, limit("audio") as u64).await {
+        Ok(Some(_)) => {}
         Ok(None) => return fail(OTHER, MSG_UNREADABLE),
-        Err(e) => {
-            tracing::warn!(error = %e, "AI transcription: an own recording could not be read");
-            return fail(OTHER, MSG_UNREADABLE);
-        }
-    };
+        Err(e) => return unavailable("an own recording could not be looked up", &e),
+    }
     let format = input.format.as_deref().and_then(extension).or_else(|| url_extension(&url));
-    let rate = sample_rate(input.sample_rate.as_ref());
+    let rate = sample_rate(input.sample_rate.as_ref()).unwrap_or(DEFAULT_RATE);
     let source = input.source_language.unwrap_or_default();
-    let size = blob.bytes.len();
-    let pcm = format.as_deref() == Some("pcm");
-    let pcm_ms = |r: u32| u64::try_from(size).unwrap_or(u64::MAX) / 2 * 1000 / u64::from(r);
-    let (audio, name, pcm_duration) = if pcm {
-        let r = rate.unwrap_or(DEFAULT_RATE);
-        (wav(&blob.bytes, r), "recording.wav".to_owned(), Some(pcm_ms(r)))
-    } else {
-        let name = format.map_or_else(|| "recording".to_owned(), |f| format!("recording.{f}"));
-        (blob.bytes, name, None)
-    };
     let task_key = plain(input.task_key.as_ref());
-    let stored = json!({
-        "taskKey": task_key,
-        "language": source,
-        "sampleRate": rate.unwrap_or(DEFAULT_RATE),
-        "size": size,
-    });
-    let id = match st.store.ai_job_create(JobKind::Asr, &stored).await {
-        Ok(id) => id,
-        Err(e) => {
-            tracing::warn!(error = %e, "AI transcription: the job could not be stored");
-            return http_fail(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable");
+    let stored = json!({"taskKey": task_key, "language": source, "sampleRate": rate});
+    let id = {
+        let _enqueue = ENQUEUE.lock().await;
+        match queued(st).await {
+            Ok(n) if n >= QUEUE_MAX => return fail(OTHER, MSG_BUSY),
+            Ok(_) => {}
+            Err(e) => return unavailable("the queue could not be read", &e),
+        }
+        match st.store.ai_job_create(JobKind::Asr, &stored).await {
+            Ok(id) => id,
+            Err(e) => return unavailable("the job could not be stored", &e),
         }
     };
     let language = upstream_language(&source);
-    let info = AudioInfo { language: source, sample_rate: rate.unwrap_or(DEFAULT_RATE), size, pcm_duration };
-    let (client, permits) = (st.ai.client.clone(), st.ai.upstream.clone());
-    let job_id = id.clone();
+    let (st2, job_id) = (st.clone(), id.clone());
     jobs::spawn(st, id.clone(), async move {
-        let _permit = permits.acquire_owned().await.map_err(|_| super::MSG_NO_ANSWER.to_owned())?;
-        match client.transcribe(&up, &model, audio, &name, language).await {
+        let st = st2;
+        let _permit = st.ai.upstream.clone().acquire_owned().await.map_err(|_| super::MSG_NO_ANSWER.to_owned())?;
+        let bytes = match oss::read_own(&st, &url, limit("audio") as u64).await {
+            Ok(Some(b)) => b.bytes,
+            Ok(None) => return Err(MSG_UNREADABLE.to_owned()),
+            Err(e) => {
+                tracing::warn!(error = %e, "AI transcription: an own recording could not be read");
+                return Err(MSG_UNREADABLE.to_owned());
+            }
+        };
+        let size = bytes.len();
+        let (audio, name, pcm_duration) = if format.as_deref() == Some("pcm") {
+            let ms = u64::try_from(size).unwrap_or(u64::MAX) / 2 * 1000 / u64::from(rate);
+            (wav(bytes, rate), "recording.wav".to_owned(), Some(ms))
+        } else {
+            let name = format.map_or_else(|| "recording".to_owned(), |f| format!("recording.{f}"));
+            (bytes, name, None)
+        };
+        let info = AudioInfo { language: source, sample_rate: rate, size, pcm_duration };
+        match st.ai.client.transcribe(&up, &model, audio, &name, language).await {
             Ok(t) => Ok(result_doc(&job_id, &info, &t)),
             Err(e) => Err(super::upstream_failure(&e).1.to_owned()),
         }
@@ -358,7 +388,7 @@ mod tests {
 
     #[test]
     fn wav_header_is_16_bit_mono() {
-        let w = wav(&[1, 2, 3, 4], 8000);
+        let w = wav(vec![1, 2, 3, 4], 8000);
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(u32::from_le_bytes(w[4..8].try_into().unwrap()), 40);
         assert_eq!(&w[8..16], b"WAVEfmt ");

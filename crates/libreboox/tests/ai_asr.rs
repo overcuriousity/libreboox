@@ -347,3 +347,53 @@ async fn asr_never_logs_secrets() {
     }
     assert!(!log.contains("secret-name") && !log.contains("evil.test"), "no URL in the log: {log}");
 }
+
+#[tokio::test]
+async fn fourth_queued_task_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    fake.script(Script::Hang);
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let url = h.put_blob("rec.mp3", "audio/mpeg", &audio(100)).await;
+    for _ in 0..3 {
+        let v = create(&h, json!({"FileUrl": url, "Format": "mp3"})).await;
+        assert_eq!(v["data"]["taskStatus"], "ONGOING", "{v}");
+    }
+    let v = create(&h, json!({"FileUrl": url, "Format": "mp3"})).await;
+    assert_eq!(v["code"], -1, "{v}");
+    assert_eq!(v["message"], "Too many transcriptions are waiting. Try again later.");
+    assert_eq!(h.st.store.ai_jobs(JobKind::Asr, 1, 10).await.unwrap().0, 3);
+}
+
+/// The recording is read when the job runs: gone by then, the task fails without an upstream call.
+#[tokio::test]
+async fn recording_gone_before_the_job_runs_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    fake.script(Script::Transcription(transcription()));
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let url = h.put_blob("rec.mp3", "audio/mpeg", &audio(100)).await;
+    let held = h.st.ai.jobs.clone().acquire_owned().await.unwrap();
+    let v = create(&h, json!({"FileUrl": url, "Format": "mp3"})).await;
+    let id = v["data"]["taskId"].as_str().unwrap().to_owned();
+    // Every stored object's file goes (the blob rows stay).
+    let mut dirs = vec![h.data.join("blobs")];
+    let mut removed = 0;
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else {
+                std::fs::remove_file(p).unwrap();
+                removed += 1;
+            }
+        }
+    }
+    assert!(removed > 0);
+    drop(held);
+    assert_eq!(finished(&h, &id).await["data"]["taskStatus"], "FAILED");
+    let job = h.st.store.ai_job(&id).await.unwrap().unwrap();
+    assert_eq!(job.error.as_deref(), Some("The recording could not be read."));
+    assert!(fake.calls().is_empty());
+}
