@@ -11,12 +11,12 @@
 //! the stream's own handler ends it and stores status 5.
 
 use axum::extract::Request;
-use axum::http::{Method, StatusCode};
+use axum::http::Method;
 use axum::response::Response;
 use serde_json::{Value, json};
 
 use super::store::ConversationIn;
-use super::{http_fail, limit, ok, read_json, route, segment, today};
+use super::{limit, ok, read_json, route, segment, today};
 use crate::app::AppState;
 
 /// The page size when the tablet sends none (or junk).
@@ -56,9 +56,8 @@ fn list(count: i64, list: Vec<Value>) -> Response {
     ok(json!({"count": count, "list": list}))
 }
 
-fn storage_failed() -> Response {
-    tracing::warn!("AI: conversation storage failed");
-    http_fail(StatusCode::INTERNAL_SERVER_ERROR, "The request could not be stored.")
+fn storage_failed(pattern: &str, e: &crate::error::Error) -> Response {
+    super::internal(pattern, super::error_kind(e))
 }
 
 /// Records of `id` newest first after the cursor, the ones whose content contains `query`
@@ -119,7 +118,7 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
             };
             match st.store.ai_conversation_put(None, &c).await {
                 Ok(m) => ok(m),
-                Err(_) => storage_failed(),
+                Err(e) => storage_failed(pattern, &e),
             }
         }
         (Method::PUT, "/service/ai/conversation/{id}") => {
@@ -130,32 +129,32 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
             };
             match st.store.ai_conversation_put(Some(&id), &c).await {
                 Ok(_) => ok(json!("ok")),
-                Err(_) => storage_failed(),
+                Err(e) => storage_failed(pattern, &e),
             }
         }
         (Method::GET, "/service/ai/conversation") => {
             let q = ListQuery::of(&req);
             match st.store.ai_conversations(q.cursor.as_deref(), q.size, &q.query).await {
                 Ok((n, rows)) => list(n, rows),
-                Err(_) => storage_failed(),
+                Err(e) => storage_failed(pattern, &e),
             }
         }
         (Method::DELETE, "/service/ai/conversation") => match st.store.ai_conversation_delete(None).await {
             Ok(()) => ok(json!("ok")),
-            Err(_) => storage_failed(),
+            Err(e) => storage_failed(pattern, &e),
         },
         (Method::DELETE, "/service/ai/conversation/{id}") => {
             let Some(id) = segment(key, 3) else { return today(st, req.method(), req.uri().path()).await };
             match st.store.ai_conversation_delete(Some(&id)).await {
                 Ok(()) => ok(json!("ok")),
-                Err(_) => storage_failed(),
+                Err(e) => storage_failed(pattern, &e),
             }
         }
         (Method::GET, "/service/ai/conversation/{id}/record") => {
             let Some(id) = segment(key, 3) else { return today(st, req.method(), req.uri().path()).await };
             match records(st, &id, &ListQuery::of(&req)).await {
                 Ok((n, rows)) => list(n, rows),
-                Err(_) => storage_failed(),
+                Err(e) => storage_failed(pattern, &e),
             }
         }
         (Method::POST, "/service/ai/conversation/{id}/interrupt") => {
@@ -169,7 +168,7 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
             };
             match st.store.ai_record_delete(&cid, &rid).await {
                 Ok(()) => ok(json!("ok")),
-                Err(_) => storage_failed(),
+                Err(e) => storage_failed(pattern, &e),
             }
         }
         _ => today(st, req.method(), req.uri().path()).await,

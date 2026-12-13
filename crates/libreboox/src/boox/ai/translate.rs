@@ -11,7 +11,8 @@
 //! line wins): a line per upstream chunk but at most one per [`LINE_EVERY`], a line when an item
 //! is done (the last one is the complete answer), and the same line again after a keepalive
 //! period of silence. A failure (or "not set up") sets `result_code` and
-//! `data.ResponseMetadata.Error = {"Code","Message"}` and keeps the finished items.
+//! `data.ResponseMetadata.Error = {"Code","Message"}` and keeps the finished items; a failure inside
+//! libreboox is code `-1` with `super::MSG_INTERNAL` in that shape.
 //! `DetectedSourceLanguage` is the request's `SourceLanguage`, or `""` for auto.
 
 use std::pin::pin;
@@ -25,7 +26,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::{Instant, sleep_until};
 
-use super::{MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, http_fail, limit, read_json, upstream_failure};
+use super::{
+    MSG_INTERNAL, MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, OTHER, http_fail, limit, read_json, upstream_failure,
+};
 use crate::ai::client::{ChatRequest, Content, Message, Role};
 use crate::app::AppState;
 use crate::settings::Feature;
@@ -104,7 +107,10 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
     let (up, model) = match crate::ai::upstream(st, Feature::Translation).await {
         Ok(Some(v)) => v,
         Ok(None) => return failed(st, route, stream, &job, NOT_SET_UP, MSG_NOT_SET_UP),
-        Err(_) => return http_fail(StatusCode::INTERNAL_SERVER_ERROR, "The request could not be answered."),
+        Err(e) => {
+            super::log_internal(route, super::error_kind(&e));
+            return failed(st, route, stream, &job, OTHER, MSG_INTERNAL);
+        }
     };
     if !stream {
         return plain(st, &job, &up, &model).await;
@@ -134,7 +140,8 @@ async fn plain(st: &AppState, job: &Job, up: &crate::ai::client::Upstream, model
             continue;
         }
         let Ok(_permit) = st.ai.upstream.acquire().await else {
-            return http_fail(StatusCode::INTERNAL_SERVER_ERROR, "The request could not be answered.");
+            super::log_internal(PLAIN, "permit");
+            return axum::Json(job.answer(done.iter().map(String::as_str), OTHER, MSG_INTERNAL)).into_response();
         };
         match st.ai.client.chat(up, &job.request(model, text)).await {
             Ok(r) => done.push(r.text),

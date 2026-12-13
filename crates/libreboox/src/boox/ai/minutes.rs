@@ -14,7 +14,7 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MSG_NO_ANSWER, MSG_NOT_SET_UP, OTHER, fail, images, limit, ok, read_json, route, today};
+use super::{MSG_NO_ANSWER, MSG_NOT_SET_UP, images, limit, ok, read_json, route, today};
 use crate::ai::client::{ChatRequest, Content, Message, Part, Role};
 use crate::ai::jobs::{self, JobKind, JobStatus};
 use crate::ai::upstream;
@@ -106,10 +106,7 @@ async fn query(st: &AppState, ticket: String) -> Response {
     let ticket = ticket.as_str();
     let job = match st.store.ai_job(ticket).await {
         Ok(j) => j.filter(|j| j.kind == JobKind::Minutes),
-        Err(e) => {
-            tracing::warn!(error = %e, "AI: cannot read a minutes job");
-            return fail(OTHER, "The minutes could not be read.");
-        }
+        Err(e) => return super::internal("/service/ai/meetings/queryMinutes", super::error_kind(&e)),
     };
     let Some(job) = job else {
         return status(ticket, -1, "");
@@ -136,10 +133,7 @@ async fn create(st: &AppState, pattern: &'static str, req: Request) -> Response 
     });
     let id = match st.store.ai_job_create(JobKind::Minutes, &stored).await {
         Ok(id) => id,
-        Err(e) => {
-            tracing::warn!(error = %e, "AI: cannot store a minutes job");
-            return fail(OTHER, "The minutes could not be started.");
-        }
+        Err(e) => return super::internal(pattern, super::error_kind(&e)),
     };
     let work = run(st.clone(), stored);
     jobs::spawn(st, id.clone(), work);
@@ -161,7 +155,10 @@ async fn run(st: AppState, input: Value) -> Result<Value, String> {
     let (up, model) = match upstream(&st, Feature::Minutes).await {
         Ok(Some(u)) => u,
         Ok(None) => return Err(MSG_NOT_SET_UP.to_owned()),
-        Err(_) => return Err(MSG_NO_ANSWER.to_owned()),
+        Err(e) => {
+            super::log_internal("/service/ai/meetings/minutes", super::error_kind(&e));
+            return Err(super::MSG_INTERNAL.to_owned());
+        }
     };
     let mut parts = Vec::new();
     if !content.trim().is_empty() {

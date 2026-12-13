@@ -23,7 +23,9 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MSG_NO_LIVE, OTHER, fail, http_fail, limit, not_set_up, ok, read_form, read_json, segment, today};
+use super::{
+    MSG_NO_LIVE, OTHER, error_kind, fail, internal, limit, not_set_up, ok, read_form, read_json, segment, today,
+};
 use crate::ai::client::Transcript;
 use crate::ai::jobs::{self, JobKind, JobStatus};
 use crate::app::AppState;
@@ -44,6 +46,8 @@ const LANGUAGES: &[(&str, &str)] = &[
 const DEFAULT_RATE: u32 = 16_000;
 
 const MSG_UNREADABLE: &str = "The recording could not be read.";
+/// The transcription result route (no device bearer).
+const RESULT: &str = "/service/asr/result/{id}";
 const MSG_UNKNOWN_TASK: &str = "The transcription task is not known.";
 
 /// Every route of this feature (see `super::ROUTES`); `key` is the API-relative path.
@@ -58,15 +62,12 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
 }
 
 /// Whether transcription is set up; `Err` with the answer when it cannot be told.
-async fn set_up(st: &AppState) -> Result<Option<(crate::ai::client::Upstream, String)>, Response> {
-    crate::ai::upstream(st, Feature::Transcription).await.map_err(|e| {
-        tracing::warn!(error = %e, "AI transcription: settings could not be read");
-        http_fail(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")
-    })
+async fn set_up(st: &AppState, route: &str) -> Result<Option<(crate::ai::client::Upstream, String)>, Response> {
+    crate::ai::upstream(st, Feature::Transcription).await.map_err(|e| internal(route, error_kind(&e)))
 }
 
 async fn languages(st: &AppState, path: &str) -> Response {
-    match set_up(st).await {
+    match set_up(st, "/service/asr/languages").await {
         Ok(Some(_)) => {}
         Ok(None) => return today(st, &Method::GET, path).await,
         Err(res) => return res,
@@ -184,18 +185,13 @@ async fn queued(st: &AppState) -> Result<i64, crate::error::Error> {
     Ok(n)
 }
 
-fn unavailable(what: &'static str, e: &crate::error::Error) -> Response {
-    tracing::warn!(error = %e, "AI transcription: {what}");
-    http_fail(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable")
-}
-
 async fn create(st: &AppState, req: Request) -> Response {
     let route = "/service/asr/createTask";
     let (_, bean) = match read_json::<TaskBean>(st, route, req, limit("asr")).await {
         Ok(v) => v,
         Err(res) => return res,
     };
-    let (up, model) = match set_up(st).await {
+    let (up, model) = match set_up(st, route).await {
         Ok(Some(u)) => u,
         Ok(None) => return not_set_up(),
         Err(res) => return res,
@@ -209,7 +205,7 @@ async fn create(st: &AppState, req: Request) -> Response {
     match oss::own_meta(st, &url, limit("audio") as u64).await {
         Ok(Some(_)) => {}
         Ok(None) => return fail(OTHER, MSG_UNREADABLE),
-        Err(e) => return unavailable("an own recording could not be looked up", &e),
+        Err(e) => return internal(route, error_kind(&e)),
     }
     let format = input.format.as_deref().and_then(extension).or_else(|| url_extension(&url));
     let rate = sample_rate(input.sample_rate.as_ref()).unwrap_or(DEFAULT_RATE);
@@ -221,11 +217,11 @@ async fn create(st: &AppState, req: Request) -> Response {
         match queued(st).await {
             Ok(n) if n >= QUEUE_MAX => return fail(OTHER, MSG_BUSY),
             Ok(_) => {}
-            Err(e) => return unavailable("the queue could not be read", &e),
+            Err(e) => return internal(route, error_kind(&e)),
         }
         match st.store.ai_job_create(JobKind::Asr, &stored).await {
             Ok(id) => id,
-            Err(e) => return unavailable("the job could not be stored", &e),
+            Err(e) => return internal(route, error_kind(&e)),
         }
     };
     let language = upstream_language(&source);
@@ -237,7 +233,7 @@ async fn create(st: &AppState, req: Request) -> Response {
             Ok(Some(b)) => b.bytes,
             Ok(None) => return Err(MSG_UNREADABLE.to_owned()),
             Err(e) => {
-                tracing::warn!(error = %e, "AI transcription: an own recording could not be read");
+                tracing::warn!(kind = error_kind(&e), "AI transcription: an own recording could not be read");
                 return Err(MSG_UNREADABLE.to_owned());
             }
         };
@@ -311,16 +307,13 @@ fn job_id(s: &str) -> bool {
 }
 
 /// The transcription job `id` names, if any (other kinds of job are not this route's).
-async fn asr_job(st: &AppState, id: &str) -> Result<Option<jobs::Job>, Response> {
+async fn asr_job(st: &AppState, route: &str, id: &str) -> Result<Option<jobs::Job>, Response> {
     if !job_id(id) {
         return Ok(None);
     }
     match st.store.ai_job(id).await {
         Ok(j) => Ok(j.filter(|j| j.kind == JobKind::Asr)),
-        Err(e) => {
-            tracing::warn!(error = %e, "AI transcription: the job could not be read");
-            Err(http_fail(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"))
-        }
+        Err(e) => Err(internal(route, error_kind(&e))),
     }
 }
 
@@ -331,7 +324,7 @@ fn result_url(st: &AppState, id: &str) -> String {
 
 async fn get(st: &AppState, req: Request) -> Response {
     let route = "/service/asr/getTask";
-    match set_up(st).await {
+    match set_up(st, route).await {
         Ok(Some(_)) => {}
         Ok(None) => {
             let path = req.uri().path().to_owned();
@@ -344,7 +337,7 @@ async fn get(st: &AppState, req: Request) -> Response {
         Err(res) => return res,
     };
     let id = fields.iter().find(|(k, _)| k == "taskId").map(|(_, v)| v.trim().to_owned()).unwrap_or_default();
-    let job = match asr_job(st, &id).await {
+    let job = match asr_job(st, route, &id).await {
         Ok(Some(j)) => j,
         Ok(None) => return fail(OTHER, MSG_UNKNOWN_TASK),
         Err(res) => return res,
@@ -362,13 +355,13 @@ async fn get(st: &AppState, req: Request) -> Response {
 
 /// The result URL: not enveloped, no bearer; `404` unless a finished transcription job.
 async fn result(st: &AppState, key: &str, path: &str) -> Response {
-    match set_up(st).await {
+    match set_up(st, RESULT).await {
         Ok(Some(_)) => {}
         Ok(None) => return today(st, &Method::GET, path).await,
         Err(res) => return res,
     }
     let id = segment(key, 3).unwrap_or_default();
-    let job = match asr_job(st, &id).await {
+    let job = match asr_job(st, RESULT, &id).await {
         Ok(j) => j,
         Err(res) => return res,
     };

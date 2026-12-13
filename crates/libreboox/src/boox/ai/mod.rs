@@ -24,7 +24,8 @@
 //! The AI envelope is `{"code":c,"result_code":c,"message":m,"data":…}` ([`ok`], [`fail`],
 //! [`not_set_up`]; HTTP errors: [`http_fail`]). Codes (R§0): [`NOT_SET_UP`] `100004`,
 //! [`UPSTREAM_FAILED`] `100008` (map an [`AiError`] with [`upstream_failure`]), anything else
-//! [`OTHER`] `-1`. Streams are NDJSON ([`Ndjson`], lines from [`stream_line`]). Images the tablet
+//! [`OTHER`] `-1`; a failure inside libreboox is [`internal`] (`200`, `-1`, [`MSG_INTERNAL`]) on
+//! every route, or a final line with that code and message on a stream. Streams are NDJSON ([`Ndjson`], lines from [`stream_line`]). Images the tablet
 //! names by URL are read from the own store only ([`images`], `oss::read_own`).
 //!
 //! # Capture
@@ -228,6 +229,37 @@ pub const MSG_NOT_SET_UP: &str = "AI is not set up in libreboox.";
 pub const MSG_NO_ANSWER: &str = "The AI endpoint did not answer.";
 pub const MSG_REFUSED: &str = "The AI endpoint refused the request.";
 pub const MSG_NO_LIVE: &str = "Live transcription is not available.";
+/// libreboox itself failed (its store, its settings): the same sentence on every AI route.
+pub const MSG_INTERNAL: &str = "libreboox could not answer.";
+
+/// What failed inside libreboox, for a log line: the error's kind, never its text (which may name
+/// a path or a value).
+pub fn error_kind(e: &crate::error::Error) -> &'static str {
+    use crate::error::Error;
+    use oc_kit::OcError;
+    match e {
+        Error::Config(_) => "config",
+        Error::Gateway(_) => "gateway",
+        Error::Invalid { .. } => "invalid",
+        Error::Kit(OcError::Internal(_)) => "store",
+        Error::Kit(OcError::Config(_)) => "config",
+        Error::Kit(_) => "request",
+    }
+}
+
+/// Logs an internal failure of `route` by its kind only (see [`error_kind`]). For a stream, which
+/// answers [`MSG_INTERNAL`] in its own line shape, with code [`OTHER`].
+pub fn log_internal(route: &str, kind: &str) {
+    tracing::warn!(route, kind, "AI: libreboox failed to answer");
+}
+
+/// libreboox failed (store, settings, a closed permit): `200`, code `-1`, [`MSG_INTERNAL`]; logged
+/// by route and kind only. Every AI route answers an internal failure this way (NDJSON routes send
+/// a final line with the same code and message instead).
+pub fn internal(route: &str, kind: &str) -> Response {
+    log_internal(route, kind);
+    fail(OTHER, MSG_INTERNAL)
+}
 
 /// The code and message the tablet gets for an upstream failure: `100008`, and "refused" when the
 /// endpoint turned the call down (key, request, rate limit, redirect), else "did not answer".
@@ -620,7 +652,7 @@ pub async fn images(st: &AppState, urls: &[String]) -> Vec<Part> {
             },
             Ok(None) => dropped += 1,
             Err(e) => {
-                tracing::warn!(error = %e, "AI: an own image could not be read");
+                tracing::warn!(kind = error_kind(&e), "AI: an own image could not be read");
                 dropped += 1;
             }
         }
@@ -697,6 +729,17 @@ async fn captured(st: &AppState, route: &'static str, res: Response) -> Response
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn internal_is_one_answer() {
+        let res = internal("/service/ai/reading", "store");
+        assert_eq!(res.status(), StatusCode::OK);
+        let b = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        let v: Value = serde_json::from_slice(&b).unwrap();
+        assert_eq!(v, json!({"code": -1, "result_code": -1, "message": MSG_INTERNAL, "data": null}));
+        let e = crate::error::Error::Kit(oc_kit::OcError::Internal("database at /secret/path".into()));
+        assert_eq!(error_kind(&e), "store");
+    }
 
     #[test]
     fn routes_match_whole_segments() {

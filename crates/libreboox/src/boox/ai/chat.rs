@@ -23,13 +23,15 @@
 //! line; after some text the text so far ends the answer as usual. An interrupt (or the tablet
 //! hanging up) stops the upstream call and marks the AI record interrupted; the AI record always
 //! gets the text the tablet saw.
+//!
+//! Not set up, or a failure inside libreboox before the records exist: one final line with an
+//! empty `resList` and record ids, code `100004` or `-1` (as `service/ai/reading`).
 
 use std::future::Future;
 use std::pin::pin;
 use std::time::Duration;
 
 use axum::extract::Request;
-use axum::http::StatusCode;
 use axum::response::Response;
 use futures_util::StreamExt;
 use serde::{Deserialize, Deserializer};
@@ -38,7 +40,7 @@ use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::store::{STATUS_DONE, STATUS_INTERRUPTED};
-use super::{Ndjson, NdjsonTx, stream_line, upstream_failure};
+use super::{MSG_INTERNAL, MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, OTHER, stream_line, upstream_failure};
 use crate::ai::client::{AiError, ChatRequest, Content, Message, Role, Upstream};
 use crate::ai::jobs::new_id;
 use crate::ai::prompt::{self, Vars};
@@ -183,10 +185,10 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
     };
     let (up, chat_model) = match crate::ai::upstream(st, Feature::Chat).await {
         Ok(Some(u)) => u,
-        Ok(None) => return super::not_set_up(),
+        Ok(None) => return last_line(st, NOT_SET_UP, MSG_NOT_SET_UP),
         Err(e) => {
-            tracing::warn!(route = ROUTE, error = %e, "AI chat: the settings could not be read");
-            return super::http_fail(StatusCode::SERVICE_UNAVAILABLE, "The request could not be served.");
+            super::log_internal(ROUTE, super::error_kind(&e));
+            return last_line(st, OTHER, MSG_INTERNAL);
         }
     };
     let plan = plan(&st.settings.current().ai, &body, chat_model);
@@ -194,8 +196,8 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
     let ids = match records(st, &conversation, &body, &plan.question).await {
         Ok(ids) => ids,
         Err(e) => {
-            tracing::warn!(route = ROUTE, error = %e, "AI chat: the records could not be stored");
-            return super::http_fail(StatusCode::SERVICE_UNAVAILABLE, "The request could not be served.");
+            super::log_internal(ROUTE, super::error_kind(&e));
+            return last_line(st, OTHER, MSG_INTERNAL);
         }
     };
     let guard = st.ai.register(&conversation);
@@ -206,10 +208,18 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
         let end = s.run(&st, &up, &plan.request, guard.token()).await;
         let status = s.finish(end);
         if let Err(e) = st.store.ai_record_finish(&s.ids.ai, &s.text, status, &[]).await {
-            tracing::warn!(route = ROUTE, error = %e, "AI chat: the answer could not be stored");
+            tracing::warn!(route = ROUTE, kind = super::error_kind(&e), "AI chat: the answer could not be stored");
         }
         drop(guard);
     });
+    res
+}
+
+/// The answer before any record exists: one final line with `code` and `message` (the tablet
+/// reads this route line by line, as `service/ai/reading`).
+fn last_line(st: &AppState, code: i64, message: &str) -> Response {
+    let (tx, res) = Ndjson::response(st, ROUTE);
+    tx.line(&stream_line(code, message, true, false, Vec::new(), 0, "", ""));
     res
 }
 

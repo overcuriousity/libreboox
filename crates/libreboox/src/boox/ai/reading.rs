@@ -108,10 +108,7 @@ async fn init(st: &AppState, params: &Value) -> Response {
     match upstream(st, Feature::Chat).await {
         Ok(Some(_)) => {}
         Ok(None) => return not_set_up(),
-        Err(e) => {
-            tracing::warn!(error = %e, "AI reading: settings could not be read");
-            return super::fail(super::OTHER, "The request could not be served.");
-        }
+        Err(e) => return super::internal(ROUTE, super::error_kind(&e)),
     }
     let (a, book) = (author(params), text(params, "BookName"));
     let s = prompt::render(prompt::builtin("reading"), &Vars { author: &a, book: &book, ..Vars::default() });
@@ -263,8 +260,8 @@ async fn ask(st: &AppState, body: &Value, params: &Value) -> Response {
             return res;
         }
         Err(e) => {
-            tracing::warn!(error = %e, "AI reading: settings could not be read");
-            tx.line(&stream_line(super::OTHER, "The request could not be served.", true, false, vec![], 0, "", ""));
+            super::log_internal(ROUTE, super::error_kind(&e));
+            tx.line(&stream_line(super::OTHER, super::MSG_INTERNAL, true, false, vec![], 0, "", ""));
             return res;
         }
     };
@@ -314,7 +311,7 @@ async fn records(st: &AppState, q: &Question) -> (String, String) {
     match stored.await {
         Ok(ids) => ids,
         Err(e) => {
-            tracing::warn!(error = %e, "AI reading: the records could not be stored");
+            tracing::warn!(route = ROUTE, kind = super::error_kind(&e), "AI reading: the records could not be stored");
             (String::new(), String::new())
         }
     }
@@ -420,7 +417,7 @@ async fn answer(st: AppState, tx: NdjsonTx, up: crate::ai::client::Upstream, req
     if !ai_id.is_empty()
         && let Err(e) = st.store.ai_record_finish(&ai_id, &full, status, &follow_ups).await
     {
-        tracing::warn!(error = %e, "AI reading: the answer could not be stored");
+        tracing::warn!(route = ROUTE, kind = super::error_kind(&e), "AI reading: the answer could not be stored");
     }
     if !failed {
         tx.line(&line(0, "", true, false, vec![], total));

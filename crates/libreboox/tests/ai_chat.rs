@@ -304,9 +304,14 @@ async fn not_set_up_is_100004() {
     let h = AiHarness::new(dir.path(), None).await;
     let (s, ct, lines) = chat(&h, &reading("c-off", vec![])).await;
     assert_eq!(s, StatusCode::OK);
-    assert!(ct.starts_with("application/json"), "{ct}");
-    assert_eq!(lines[0]["code"], 100_004);
-    assert_eq!(lines[0]["message"], "AI is not set up in libreboox.");
+    // The tablet reads this route line by line: one final line, as `service/ai/reading` answers.
+    assert!(ct.starts_with("text/plain"), "{ct}");
+    assert_eq!(
+        lines,
+        vec![json!({"result_code": 100_004, "message": "AI is not set up in libreboox.", "final": true,
+                    "follow_up_start": false,
+                    "data": {"resList": [], "totalWord": 0, "userRecordId": "", "aiRecordId": ""}})]
+    );
     assert!(records(&h, "c-off").await.is_empty());
     let (s, _, _) = h.call(Method::POST, URI, true, Some("application/json"), "not json").await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
@@ -521,4 +526,21 @@ async fn tablet_hang_up_stops_the_upstream_and_marks_interrupted() {
         tokio::time::sleep(ms(20)).await;
     }
     assert!(!h.st.ai.interrupt("c-gone"), "unregistered");
+}
+
+#[tokio::test]
+async fn store_failure_is_one_final_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    sqlx::query("DROP TABLE ai_record").execute(h.st.store.pool()).await.unwrap();
+    let (s, ct, lines) = chat(&h, &reading("c-broken", vec![])).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(ct.starts_with("text/plain"), "{ct}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(
+        (lines[0]["result_code"].clone(), lines[0]["message"].clone(), lines[0]["final"].clone()),
+        (json!(-1), json!("libreboox could not answer."), json!(true))
+    );
+    assert!(fake.calls().is_empty());
 }

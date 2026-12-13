@@ -27,7 +27,7 @@ use oc_kit::OcError;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
-use super::{CapError, CapFlag, FILES, MSG_NOT_SET_UP, OTHER, UPSTREAM_FAILED, fail, limit, ok, read_json};
+use super::{CapError, CapFlag, FILES, MSG_NOT_SET_UP, NOT_SET_UP, OTHER, UPSTREAM_FAILED, fail, limit, ok, read_json};
 use crate::ai::capture::{self, Dir, Entry};
 use crate::ai::client::{ChatRequest, Content, Message, Role, Usage};
 use crate::ai::jobs::{self, JobKind, JobStatus, files_dir, new_id};
@@ -64,17 +64,34 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
         FILES => upload(st, req).await,
         "/bookparse/usageInfo" => ok(usage_info(st)),
         "/bookparse/activate" => ok(json!("ok")),
-        "/bookparse/query" => query(st, &query_params(&req)).await.unwrap_or_else(internal),
-        "/bookparse/log" => log(st, &query_params(&req)).await.unwrap_or_else(internal),
-        "/bookparse/record/{id}" => record(st, key).await.unwrap_or_else(internal),
+        "/bookparse/query" => query(st, &query_params(&req)).await.unwrap_or_else(|e| internal(pattern, &e)),
+        "/bookparse/log" => log(st, &query_params(&req)).await.unwrap_or_else(|e| internal(pattern, &e)),
+        "/bookparse/record/{id}" => record(st, key).await.unwrap_or_else(|e| internal(pattern, &e)),
         "/bookparse/async" => start(st, req).await,
         _ => super::today(st, req.method(), req.uri().path()).await,
     }
 }
 
-fn internal(e: Error) -> Response {
-    tracing::warn!(error = %e, "book summary: the store failed");
-    fail(OTHER, "libreboox could not answer.")
+fn internal(route: &str, e: &Error) -> Response {
+    super::internal(route, super::error_kind(e))
+}
+
+/// A failure inside libreboox during the upload: `500`, OpenAI-style (the upload's protocol).
+fn upload_internal(e: &Error) -> Response {
+    super::log_internal(FILES, super::error_kind(e));
+    let body = json!({"error": {"message": super::MSG_INTERNAL}});
+    (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(body)).into_response()
+}
+
+/// The `errorCode` of a failed job, from its message (the job keeps one sentence): `100004` not set
+/// up, `100008` the endpoint did not answer or refused, `-1` anything else (too long, unreadable,
+/// restarted, a failure inside libreboox).
+fn error_code(message: &str) -> i64 {
+    match message {
+        MSG_NOT_SET_UP => NOT_SET_UP,
+        super::MSG_NO_ANSWER | super::MSG_REFUSED => UPSTREAM_FAILED,
+        _ => OTHER,
+    }
 }
 
 fn query_params(req: &Request) -> Vec<(String, String)> {
@@ -254,7 +271,7 @@ fn bean(id: &str, status: i64, content: &str, error: Option<&str>, usage: &Value
         "status": status,
         "content": content,
         "message": "",
-        "errorCode": if error.is_some() { UPSTREAM_FAILED } else { 0 },
+        "errorCode": error.map_or(0, error_code),
         "errorMessage": error.unwrap_or(""),
         "usage": usage,
     })
@@ -295,7 +312,7 @@ async fn start(st: &AppState, req: Request) -> Response {
     let file = match st.store.ai_file(&file_id).await {
         Ok(Some(f)) => f,
         Ok(None) => return fail(OTHER, NOT_STORED),
-        Err(e) => return internal(e),
+        Err(e) => return internal("/bookparse/async", &e),
     };
     let name = match text_of(&body["name"]) {
         n if n.is_empty() => file.name.clone(),
@@ -316,7 +333,7 @@ async fn start(st: &AppState, req: Request) -> Response {
     });
     let id = match st.store.ai_job_create(JobKind::BookParse, &input).await {
         Ok(id) => id,
-        Err(e) => return internal(e),
+        Err(e) => return internal("/bookparse/async", &e),
     };
     let path = files_dir(st.store.data_dir()).join(&file.file);
     let work_st = st.clone();
@@ -353,11 +370,11 @@ async fn upload(st: &AppState, req: Request) -> Response {
     match cloud_config::key_matches(st, presented).await {
         Ok(true) => {}
         Ok(false) => return invalid_key(),
-        Err(e) => return internal(e),
+        Err(e) => return upload_internal(&e),
     }
     let room = match st.store.ai_files_bytes().await {
         Ok(used) => st.ai.books().files_max.saturating_sub(used),
-        Err(e) => return internal(e),
+        Err(e) => return upload_internal(&e),
     };
     if room == 0 {
         return no_room();
@@ -505,7 +522,7 @@ async fn receive(st: &AppState, mp: Result<Multipart, MultipartRejection>, flag:
     };
     if let Err(e) = st.store.ai_file_add(&f).await {
         let _ = tokio::fs::remove_file(dir.join(&r.hex)).await;
-        return internal(e);
+        return upload_internal(&e);
     }
     axum::Json(json!({
         "id": id,
@@ -596,7 +613,11 @@ async fn call(
     max_tokens: Option<u32>,
     usage: &mut Usage,
 ) -> Result<String, String> {
-    let Some((up, model)) = crate::ai::upstream(st, Feature::Summary).await.map_err(|_| UNREADABLE.to_owned())? else {
+    let settings = crate::ai::upstream(st, Feature::Summary).await.map_err(|e| {
+        super::log_internal("/bookparse/async", super::error_kind(&e));
+        super::MSG_INTERNAL.to_owned()
+    });
+    let Some((up, model)) = settings? else {
         return Err(MSG_NOT_SET_UP.to_owned());
     };
     let req = ChatRequest {
@@ -675,6 +696,16 @@ fn content(answer: &str) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_jobs_keep_their_code() {
+        assert_eq!(error_code(MSG_NOT_SET_UP), 100_004);
+        assert_eq!(error_code(super::super::MSG_NO_ANSWER), 100_008);
+        assert_eq!(error_code(super::super::MSG_REFUSED), 100_008);
+        for other in [TOO_LONG, UNREADABLE, crate::ai::jobs::RESTARTED, super::super::MSG_INTERNAL] {
+            assert_eq!(error_code(other), -1, "{other}");
+        }
+    }
 
     fn analysis(content_: &str) -> (Value, Value) {
         let c: Value = serde_json::from_str(content_).unwrap();

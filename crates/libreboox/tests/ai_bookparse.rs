@@ -11,6 +11,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libreboox::ai::cloud_config;
 use libreboox::ai::extract::Runner;
+use libreboox::ai::jobs::JobKind;
 use libreboox::devices::{Revoker, revoke};
 use libreboox::settings::AI_FILES_KEY;
 use md5::{Digest, Md5};
@@ -305,8 +306,8 @@ async fn long_book_maps_then_reduces() {
     let f = upload(&h, "huge.txt", "x".repeat(48_000 * 40 + 1).as_bytes()).await;
     let d = finished(&h, &start(&h, &f, "txt").await).await;
     assert_eq!(
-        (d["status"].clone(), d["errorMessage"].clone()),
-        (json!(2), json!("This book is too long to summarise."))
+        (d["status"].clone(), d["errorCode"].clone(), d["errorMessage"].clone()),
+        (json!(2), json!(-1), json!("This book is too long to summarise."))
     );
     assert_eq!(fake.calls().len(), 4);
 }
@@ -319,10 +320,7 @@ async fn unreadable_format_fails_job() {
     let f = upload(&h, "book.mobi", b"MOBI data").await;
     let d = finished(&h, &start(&h, &f, "mobi").await).await;
     assert_eq!(d["status"], 2);
-    assert_eq!(
-        (d["errorCode"].clone(), d["errorMessage"].clone()),
-        (json!(100_008), json!("This format cannot be read."))
-    );
+    assert_eq!((d["errorCode"].clone(), d["errorMessage"].clone()), (json!(-1), json!("This format cannot be read.")));
     assert_eq!(d["content"], "");
     let f = upload(&h, "empty.txt", b" \n ").await;
     let d = finished(&h, &start(&h, &f, "txt").await).await;
@@ -349,7 +347,10 @@ async fn upstream_failure_fails_job_with_100008() {
     );
     fake.script(Script::Status(401));
     let d = finished(&h, &start(&h, &f, "pdf").await).await;
-    assert_eq!(d["errorMessage"], "The AI endpoint refused the request.");
+    assert_eq!(
+        (d["errorCode"].clone(), d["errorMessage"].clone()),
+        (json!(100_008), json!("The AI endpoint refused the request."))
+    );
     // The PDF's text reached the endpoint.
     let user = fake.calls()[0].body["messages"][1]["content"].as_str().unwrap().to_owned();
     assert!(user.contains("The lighthouse keeper wrote in his log."), "{user}");
@@ -456,7 +457,11 @@ async fn broken_pdf_and_epub_fail_the_job_cleanly() {
         let f = upload(&h, name, &bytes).await;
         let d = finished(&h, &start(&h, &f, format).await).await;
         assert_eq!(d["status"], 2, "{name}");
-        assert_eq!(d["errorMessage"], "This file could not be read.", "{name}");
+        assert_eq!(
+            (d["errorCode"].clone(), d["errorMessage"].clone()),
+            (json!(-1), json!("This file could not be read.")),
+            "{name}"
+        );
     }
     assert!(fake.calls().is_empty());
     // The server is still there.
@@ -579,4 +584,31 @@ async fn a_child_killed_by_a_signal_is_unreadable() {
         );
     }
     assert!(fake.calls().is_empty());
+}
+
+#[tokio::test]
+async fn failed_jobs_keep_their_code() {
+    let fake = FakeAi::start();
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &fake).await;
+    let code = |id: String| {
+        let h = &h;
+        async move {
+            let (_, v) = h.json(Method::GET, &format!("/api/v2/bookparse/record/{id}"), &Value::Null).await;
+            (v["data"]["status"].clone(), v["data"]["errorCode"].clone(), v["data"]["errorMessage"].clone())
+        }
+    };
+    // A job whose endpoint was removed while it waited: not set up.
+    let off = h.st.store.ai_job_create(JobKind::BookParse, &json!({"name": "a"})).await.unwrap();
+    sqlx::query("UPDATE ai_job SET status = 'failed', error = ?1 WHERE id = ?2")
+        .bind("AI is not set up in libreboox.")
+        .bind(&off)
+        .execute(h.st.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(code(off).await, (json!(2), json!(100_004), json!("AI is not set up in libreboox.")));
+    // A job cut short by a restart: anything else.
+    let cut = h.st.store.ai_job_create(JobKind::BookParse, &json!({"name": "b"})).await.unwrap();
+    h.st.store.ai_jobs_fail_unfinished().await.unwrap();
+    assert_eq!(code(cut).await, (json!(2), json!(-1), json!("libreboox restarted.")));
 }

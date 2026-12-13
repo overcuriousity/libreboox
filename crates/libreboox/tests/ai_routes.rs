@@ -5,6 +5,7 @@
 
 mod support;
 
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
 use axum::body::Body;
@@ -12,7 +13,7 @@ use axum::http::{Method, StatusCode};
 use libreboox::ai::jobs::{self, JobKind, JobStatus};
 use libreboox::ai::prompt::{self, Vars};
 use libreboox::app::AppState;
-use libreboox::boox::ai::store::ConversationIn;
+use libreboox::boox::ai::{self as ai, store::ConversationIn};
 use libreboox::boox::oss::read_own;
 use serde_json::{Value, json};
 use support::fake_ai::FakeAi;
@@ -102,15 +103,36 @@ async fn stubs_answer_as_today() {
     }
 }
 
+/// The `boox::ai::ROUTES` row an `OWNED` path is answered by: (method, pattern, open).
+fn owned_route(m: &str, path: &str) -> (String, &'static str, bool) {
+    let key = ["/api/1", "/api/v2"].iter().find_map(|p| path.strip_prefix(p)).unwrap_or(path);
+    let method = Method::from_bytes(m.as_bytes()).unwrap();
+    let (pattern, _) = ai::route(&method, key).unwrap_or_else(|| panic!("{m} {path} is no AI route"));
+    (m.to_owned(), pattern, ai::open_route(pattern))
+}
+
+#[test]
+fn owned_lists_every_route() {
+    let owned: BTreeSet<(String, &str)> =
+        OWNED.iter().map(|(m, p, _, _)| owned_route(m, p)).map(|(m, p, _)| (m, p)).collect();
+    let routes: BTreeSet<(String, &str)> = ai::ROUTES.iter().map(|(m, p, _)| ((*m).to_owned(), *p)).collect();
+    assert_eq!(owned, routes, "OWNED and boox::ai::ROUTES differ");
+    assert_eq!(OWNED.len(), ai::ROUTES.len(), "one OWNED row per route");
+}
+
 #[tokio::test]
 async fn ai_routes_need_the_device_bearer() {
     let dir = tempfile::tempdir().unwrap();
     let h = AiHarness::new(dir.path(), None).await;
-    let open = ["/api/v2/service/ai/modelConfig", "/compatible-mode/v1/files", "/api/1/service/asr/result/5e3a91c0aa"];
+    let opened: Vec<&str> = OWNED.iter().filter(|(m, p, _, _)| owned_route(m, p).2).map(|(_, p, _, _)| *p).collect();
+    assert_eq!(
+        opened,
+        ["/api/v2/service/ai/modelConfig", "/compatible-mode/v1/files", "/api/1/service/asr/result/5e3a91c0aa"]
+    );
     for (m, path, _, _) in OWNED {
         let method = Method::from_bytes(m.as_bytes()).unwrap();
         let (s, _, b) = h.call(method, path, false, None, Body::empty()).await;
-        if open.contains(path) {
+        if owned_route(m, path).2 {
             assert_ne!(s, StatusCode::UNAUTHORIZED, "{m} {path}");
         } else {
             assert_eq!(s, StatusCode::UNAUTHORIZED, "{m} {path}");
@@ -526,4 +548,21 @@ async fn stub_answers_are_captured_without_the_bearer() {
     assert!(to[0]["route"].as_str().unwrap().contains("conversation"), "{lines:?}");
     let raw = serde_json::to_string(&lines).unwrap();
     assert!(!raw.contains(&h.bearer), "{raw}");
+}
+
+#[tokio::test]
+async fn store_failures_answer_one_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = AiHarness::new(dir.path(), None).await;
+    sqlx::query("DROP TABLE ai_record").execute(h.st.store.pool()).await.unwrap();
+    sqlx::query("DROP TABLE ai_conversation").execute(h.st.store.pool()).await.unwrap();
+    let internal = json!({"code": -1, "result_code": -1, "message": "libreboox could not answer.", "data": null});
+    for (m, path) in [
+        (Method::GET, "/api/v2/service/ai/conversation"),
+        (Method::DELETE, "/api/v2/service/ai/conversation/c1"),
+        (Method::GET, "/api/v2/service/ai/conversation/c1/record"),
+    ] {
+        let (s, _, b) = h.call(m.clone(), path, true, None, Body::empty()).await;
+        assert_eq!((s, body(&b)), (StatusCode::OK, internal.clone()), "{m} {path}");
+    }
 }
