@@ -456,6 +456,26 @@ impl Store {
         Ok(())
     }
 
+    /// Copies of `account` (every account when `None`) that wait after a failed upload or a refused
+    /// write are tried again at the next write-back tick: the owner changed the account or asked
+    /// for a check. Their error stays shown until then.
+    pub async fn retry_writes_now(&self, account: Option<&str>) -> Result<(), Error> {
+        let forbidden = crate::library::writeback::FORBIDDEN;
+        sqlx::query!(
+            "UPDATE library_write SET attempts = 0, retry_at = NULL,
+               written_sig = CASE WHEN error = ? THEN NULL ELSE written_sig END
+             WHERE state = 'error' AND (retry_at IS NOT NULL OR error = ?) AND (? IS NULL OR account = ?)",
+            forbidden,
+            forbidden,
+            account,
+            account
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
     pub async fn note_map(&self, book_id: &str) -> Result<Option<NoteMap>, Error> {
         sqlx::query_as!(NoteMap, "SELECT map_json, updated_at FROM reader_note_map WHERE book_id = ?", book_id)
             .fetch_optional(self.pool())
