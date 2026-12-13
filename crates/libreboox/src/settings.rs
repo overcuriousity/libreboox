@@ -149,12 +149,20 @@ impl Default for LibrarySettings {
     }
 }
 
+/// A folder path as stored: no leading or trailing `/`, repeated `/` collapsed.
+pub fn normalize_dir_path(path: &str) -> String {
+    path.trim().split('/').filter(|seg| !seg.is_empty()).collect::<Vec<_>>().join("/")
+}
+
 impl LibrarySettings {
     fn validate(&self, accounts: &[NextcloudAccount]) -> Result<(), Error> {
         if !(5..=1440).contains(&self.poll_minutes) {
             return Err(invalid(Field::LibraryInterval, "The interval must be 5 to 1440 minutes.".into()));
         }
         for (i, d) in self.dirs.iter().enumerate() {
+            if d.id.is_empty() || self.dirs[..i].iter().any(|o| o.id == d.id) {
+                return Err(invalid(Field::LibraryDir, "A library folder has an empty or repeated id.".into()));
+            }
             if !accounts.iter().any(|a| a.id == d.account) {
                 return Err(invalid(
                     Field::LibraryDir,

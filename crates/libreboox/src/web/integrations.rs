@@ -27,8 +27,11 @@ use crate::error::Error;
 use crate::settings::{Field, NextcloudAccount, TemplateSource};
 use crate::webdav::{Webdav, secret_id};
 
+mod library;
+
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(library::routes())
         .route("/integrations", get(page))
         .route("/integrations/webdav", post(add))
         .route("/integrations/webdav/password", post(replace_password))
@@ -108,6 +111,7 @@ impl Accounts {
 
 pub(crate) const NO_PASSWORD: &str = "No password is stored. Replace it.";
 const USED_FOR_TEMPLATES: &str = "Used for templates. Change the template source first.";
+const USED_FOR_LIBRARY: &str = "This account is used by a library folder. Remove the folder first.";
 const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 
 /// The input a refused value belongs to, and what the owner should do.
@@ -123,8 +127,10 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         Field::AiEndpoint | Field::AiEndpointHttp | Field::AiModel | Field::AiPrompt => {
             ("ai", "Check the AI settings.")
         }
-        Field::LibraryDir => ("library", "Check the library folders."),
-        Field::LibraryInterval => ("library", "Enter 5 to 1440 minutes."),
+        Field::LibraryDir => {
+            ("library-dir", "Choose a WebDAV account and a folder that is not listed yet. Use no \"..\" part.")
+        }
+        Field::LibraryInterval => ("library-interval", "Enter 5 to 1440 minutes."),
     }
 }
 
@@ -172,6 +178,7 @@ struct Draft {
     add: AddDraft,
     templates: Option<TemplatesForm>,
     tablet: Option<TabletForm>,
+    library: library::LibraryDraft,
     /// Input name → message.
     errors: Vec<(&'static str, String)>,
 }
@@ -219,6 +226,7 @@ struct View {
     blocklist_hosts: &'static str,
     /// The AI endpoint's state in one word.
     ai: &'static str,
+    lib: library::LibraryView,
     errors: Vec<(&'static str, String)>,
 }
 
@@ -232,7 +240,7 @@ fn select(name: &str, label: &str, options: Vec<(String, String)>, selected: &st
     Select { name: name.into(), label: label.into(), options, selected: selected.into(), attrs: HxAttrs::new() }
 }
 
-fn view(st: &AppState, d: Draft) -> View {
+async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     let integ = st.settings.current();
     let accounts = integ
         .nextcloud
@@ -264,7 +272,9 @@ fn view(st: &AppState, d: Draft) -> View {
     let sources = [("none", "None"), ("local", "Folder on this server"), ("webdav", "WebDAV folder")]
         .map(|(v, t)| (v.to_owned(), t.to_owned()))
         .to_vec();
-    View {
+    let library = library::view(st, d.library).await?;
+    Ok(View {
+        lib: library,
         password_account: (!options.is_empty()).then(|| select("id", "Account", options.clone(), "")),
         template_account: (!options.is_empty())
             .then(|| select("account", "WebDAV account", options, tpl.account.as_deref().unwrap_or(""))),
@@ -282,14 +292,14 @@ fn view(st: &AppState, d: Draft) -> View {
         blocklist_hosts: super::blocklist::HOSTS,
         ai: super::ai::state_word(st),
         errors: d.errors,
-    }
+    })
 }
 
 /// The whole section, plus any out-of-band notices.
-fn answer(st: &AppState, d: Draft, notices: Vec<Notice>) -> Response {
-    let mut parts = vec![Html::render(&view(st, d))];
+async fn answer(st: &AppState, d: Draft, notices: Vec<Notice>) -> Result<Response, Error> {
+    let mut parts = vec![Html::render(&view(st, d).await?)];
     parts.extend(notices.into_iter().map(Notice::oob));
-    Html::join(parts).into_response()
+    Ok(Html::join(parts).into_response())
 }
 
 pub(super) fn done(text: String) -> Notice {
@@ -312,9 +322,9 @@ async fn client(st: &AppState, a: &NextcloudAccount) -> Result<Result<Webdav, St
     Ok(Webdav::new(a, &pw).map_err(|e| e.to_string()))
 }
 
-async fn page(State(st): State<AppState>, ctx: Ctx) -> Response {
-    let body = Html::render(&view(&st, Draft::default()));
-    everyday(&ctx, "/integrations", "Integrations", body).into_response()
+async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
+    let body = Html::render(&view(&st, Draft::default()).await?);
+    Ok(everyday(&ctx, "/integrations", "Integrations", body).into_response())
 }
 
 #[derive(Deserialize)]
@@ -370,7 +380,7 @@ async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> R
         d.errors.push((name, msg.into()));
     }
     let Some(mut url) = url.filter(|_| d.errors.is_empty()) else {
-        return Ok(answer(&st, d, vec![]));
+        return answer(&st, d, vec![]).await;
     };
     // User info in the address would be a second, visible copy of the credentials.
     let _ = url.set_username("");
@@ -382,9 +392,9 @@ async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> R
     if let Err(e) = st.settings.update(&st.store, move |i| i.nextcloud.push(pushed)).await {
         st.store.delete_secret(&secret).await?;
         let d = d.refused(e)?;
-        return Ok(answer(&st, d, vec![]));
+        return answer(&st, d, vec![]).await;
     }
-    Ok(answer(&st, Draft::default(), vec![done(format!("Added '{label}'"))]))
+    answer(&st, Draft::default(), vec![done(format!("Added '{label}'"))]).await
 }
 
 #[derive(Deserialize)]
@@ -400,11 +410,11 @@ async fn replace_password(
 ) -> Result<Response, Error> {
     let a = account(&st, &f.id)?;
     if f.password.is_empty() {
-        return Ok(answer(&st, Draft::error("new-password", "Enter the password."), vec![]));
+        return answer(&st, Draft::error("new-password", "Enter the password."), vec![]).await;
     }
     st.store.set_secret(&secret_id(&a.id), &f.password).await?;
     st.accounts.forget(&a.id);
-    Ok(answer(&st, Draft::default(), vec![done(format!("Replaced the password of '{}'", a.label))]))
+    answer(&st, Draft::default(), vec![done(format!("Replaced the password of '{}'", a.label))]).await
 }
 
 async fn test(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
@@ -414,7 +424,7 @@ async fn test(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> 
         Err(why) => Err(why),
     };
     st.accounts.record(&id, (st.store.clock)(), outcome);
-    Ok(answer(&st, Draft::default(), vec![]))
+    answer(&st, Draft::default(), vec![]).await
 }
 
 async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
@@ -423,14 +433,18 @@ async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -
     let a = integ.nextcloud[index].clone();
     let used = |t: &TemplateSource| matches!(t, TemplateSource::Nextcloud { account, .. } if *account == id);
     if used(&integ.templates) {
-        return Ok(answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]));
+        return answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]).await;
     }
     let mut removed = st.accounts.0.removed.lock().await;
     match st.settings.update(&st.store, |i| i.nextcloud.retain(|x| x.id != id)).await {
         Ok(()) => {}
         // The template source was pointed at it in the meantime.
         Err(Error::Invalid { field: Field::TemplateAccount, .. }) => {
-            return Ok(answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]));
+            return answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]).await;
+        }
+        // A library folder uses it.
+        Err(Error::Invalid { field: Field::LibraryDir, .. }) => {
+            return answer(&st, Draft::error("remove", USED_FOR_LIBRARY), vec![]).await;
         }
         Err(e) => return Err(e),
     }
@@ -453,7 +467,7 @@ async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -
     let undo = Button::default("Undo")
         .attrs(HxAttrs::post(format!("/integrations/webdav/{id}/restore")).target("#integrations").swap("outerHTML"));
     let notice = Notice::success(format!("Removed '{}'", a.label)).action(undo).autohide(oc_kit::trash::UNDO_MS);
-    Ok(answer(&st, Draft::default(), vec![notice]))
+    answer(&st, Draft::default(), vec![notice]).await
 }
 
 async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
@@ -461,9 +475,9 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) 
     let Some(r) = removed.1.remove(&id) else {
         drop(removed);
         if st.settings.current().nextcloud.iter().any(|a| a.id == id) {
-            return Ok(answer(&st, Draft::default(), vec![]));
+            return answer(&st, Draft::default(), vec![]).await;
         }
-        return Ok(answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]));
+        return answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]).await;
     };
     let back = r.account.clone();
     let at = r.index;
@@ -480,7 +494,7 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) 
         removed.1.insert(id, r);
         return Err(e);
     }
-    Ok(answer(&st, Draft::default(), vec![]))
+    answer(&st, Draft::default(), vec![]).await
 }
 
 #[derive(Deserialize, Default)]
@@ -539,14 +553,14 @@ async fn save_templates(
         Ok(s) => s,
         Err((name, msg)) => {
             let d = Draft { templates: Some(f), errors: vec![(name, msg.into())], ..Draft::default() };
-            return Ok(answer(&st, d, vec![]));
+            return answer(&st, d, vec![]).await;
         }
     };
     if let Err(e) = st.settings.update(&st.store, |i| i.templates = source).await {
         let d = Draft { templates: Some(f), ..Draft::default() }.refused(e)?;
-        return Ok(answer(&st, d, vec![]));
+        return answer(&st, d, vec![]).await;
     }
-    Ok(answer(&st, Draft::default(), vec![done("Saved.".into())]))
+    answer(&st, Draft::default(), vec![done("Saved.".into())]).await
 }
 
 fn found(n: usize) -> Notice {
@@ -612,7 +626,7 @@ async fn save_tablet(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<Tablet
             Err(_) => {
                 let (name, msg) = field_message(Field::CaptivePortal);
                 let d = Draft { tablet: Some(f), errors: vec![(name, msg.into())], ..Draft::default() };
-                return Ok(answer(&st, d, vec![]));
+                return answer(&st, d, vec![]).await;
             }
         },
     };
@@ -626,7 +640,7 @@ async fn save_tablet(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<Tablet
         .await;
     if let Err(e) = result {
         let d = Draft { tablet: Some(f), ..Draft::default() }.refused(e)?;
-        return Ok(answer(&st, d, vec![]));
+        return answer(&st, d, vec![]).await;
     }
-    Ok(answer(&st, Draft::default(), vec![done("Saved.".into())]))
+    answer(&st, Draft::default(), vec![done("Saved.".into())]).await
 }

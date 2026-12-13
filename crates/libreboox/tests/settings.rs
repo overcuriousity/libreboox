@@ -365,6 +365,18 @@ async fn library_dir_validation() {
         ),
         Field::LibraryDir
     );
+    assert_eq!(field(upd(Box::new(|i| i.library.dirs.push(dir("", "acc", "a")))).await), Field::LibraryDir, "empty id");
+    assert_eq!(
+        field(
+            upd(Box::new(|i| {
+                i.library.dirs.push(dir("1", "acc", "a"));
+                i.library.dirs.push(dir("1", "acc", "b"));
+            }))
+            .await
+        ),
+        Field::LibraryDir,
+        "repeated id"
+    );
     for n in [4, 1441] {
         assert_eq!(field(upd(Box::new(move |i| i.library.poll_minutes = n)).await), Field::LibraryInterval);
     }
@@ -379,4 +391,15 @@ async fn library_dir_validation() {
     let again = Settings::load(&st.store).await.unwrap();
     assert_eq!(again.current().library.dirs.len(), 1);
     assert_eq!(again.current().library.poll_minutes, 5);
+}
+
+#[test]
+fn library_paths_are_normalised() {
+    use libreboox::settings::normalize_dir_path;
+    for p in ["books", "/books/", "books//", " //books/ "] {
+        assert_eq!(normalize_dir_path(p), "books", "{p:?}");
+    }
+    assert_eq!(normalize_dir_path("a//b///c/"), "a/b/c");
+    assert_eq!(normalize_dir_path("/"), "");
+    assert_eq!(normalize_dir_path(""), "");
 }
