@@ -632,7 +632,26 @@ async fn ai_v1_without_endpoint_migrates_to_none() {
     let ai = s.current().ai.clone();
     assert!(ai.endpoints.is_empty() && ai.models == FeatureModels::default());
     assert_eq!(ai.capture_until, Some(5));
-    assert_eq!(h.st.store.secret(&key_id()).await.unwrap(), None);
+    // 2026.12.6 kept the key without an address too: it is copied, for the endpoint saved later.
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+}
+
+/// A key saved in 2026.12.6 before any AI setting was saved: no `ai` row, the key is still copied
+/// (once; an existing copy is never overwritten).
+#[tokio::test]
+async fn legacy_key_without_ai_row_is_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), false).await;
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM setting WHERE key = 'ai'").fetch_one(h.st.store.pool()).await.unwrap();
+    assert_eq!(rows, 0);
+    h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some(KEY));
+    h.st.store.set_secret(&key_id(), "sk-new").await.unwrap();
+    libreboox::settings::Settings::load(&h.st.store).await.unwrap();
+    assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), Some("sk-new"));
+    assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY), "the old row stays");
 }
 
 #[tokio::test]

@@ -674,18 +674,22 @@ impl AiSettingsV1 {
     }
 }
 
-/// Moves a 2026.12.6 `ai` row to V2: copies the key [`AI_KEY`] to `ai_key_id(DEFAULT_ENDPOINT)`
-/// unless that exists already (the old row stays), then stores the V2 settings, once.
-async fn migrate_ai(store: &Store, v1: AiSettingsV1) -> Result<AiSettings, Error> {
-    let had_endpoint = v1.endpoint.is_some();
-    let ai = v1.migrate();
+/// Copies the 2026.12.6 key [`AI_KEY`] to `ai_key_id(DEFAULT_ENDPOINT)` whenever the old row exists
+/// and the copy does not (2026.12.6 stored the key with or without an address). Never overwrites
+/// the copy; the old row stays.
+async fn copy_legacy_key(store: &Store) -> Result<(), Error> {
     let new_key = ai_key_id(DEFAULT_ENDPOINT);
-    if had_endpoint
-        && store.secret(&new_key).await?.is_none()
+    if store.secret(&new_key).await?.is_none()
         && let Some(k) = store.secret(AI_KEY).await?
     {
         store.set_secret(&new_key, &k).await?;
     }
+    Ok(())
+}
+
+/// Moves a 2026.12.6 `ai` row to V2 and stores it, once.
+async fn migrate_ai(store: &Store, v1: AiSettingsV1) -> Result<AiSettings, Error> {
+    let ai = v1.migrate();
     let value = serde_json::to_string(&ai).map_err(|e| bad(format!("Setting {K_AI:?} cannot be stored: {e}.")))?;
     let (key, now) = (K_AI, (store.clock)());
     sqlx::query!(
@@ -712,6 +716,7 @@ impl Settings {
             .map(|r| (r.key, r.value))
             .collect();
         let mut bad = Vec::new();
+        copy_legacy_key(store).await?;
         let ai = match decode::<StoredAi>(&rows, K_AI, &mut bad) {
             None => AiSettings::default(),
             Some(StoredAi::V2(ai)) => ai,
