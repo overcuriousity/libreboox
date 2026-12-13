@@ -59,7 +59,8 @@ const OWNED: &[(&str, &str, u16, &str)] = &[
 ];
 
 /// Owned routes whose feature is implemented; each feature's own test file covers them.
-const SERVED: &[&str] = &["/api/v2/service/ai/meetings/minutes"];
+const SERVED: &[&str] =
+    &["/api/v2/service/ai/meetings/minutes", "/api/1/service/translateViaStream", "/api/1/service/translate"];
 
 #[tokio::test]
 async fn stubs_answer_as_today() {
