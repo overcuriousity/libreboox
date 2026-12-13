@@ -17,7 +17,7 @@ const ATTRS: usize = 4;
 const COORD_MAX: f32 = 1e7;
 
 /// One sample of a stroke: page units, and the pen's raw pressure.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TinyPoint {
     pub x: f32,
     pub y: f32,
