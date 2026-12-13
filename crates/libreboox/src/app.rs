@@ -47,6 +47,8 @@ pub struct AppState {
     pub companion_apk: crate::bundled::BundledCompanion,
     /// The AI features' runtime state: client, limits, the endpoint's last check, running streams.
     pub ai: crate::ai::AiState,
+    /// The library mirror: "check now" and the one-pass-at-a-time lock.
+    pub library: crate::library::Mirror,
 }
 
 impl AppState {
@@ -85,7 +87,19 @@ impl AppState {
         ai.capture = crate::ai::capture::Capture::new(&cfg.data_dir, settings.clone());
         // No job survives a restart: a poll reads "failed", never "generating" forever.
         crate::ai::jobs::fail_unfinished(&store).await?;
-        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, template_cache, companion_apk, ai })
+        let library = crate::library::Mirror::default();
+        Ok(Self {
+            cfg: Arc::new(cfg),
+            store,
+            auth,
+            gateway,
+            settings,
+            accounts,
+            template_cache,
+            companion_apk,
+            ai,
+            library,
+        })
     }
 }
 
