@@ -360,6 +360,15 @@ pub(super) fn without_userinfo(s: &str) -> String {
 }
 
 async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> Result<Response, Error> {
+    match create_account(&st, f).await? {
+        Ok(a) => answer(&st, Draft::default(), vec![done(format!("Added '{}'", a.label))]).await,
+        Err(d) => answer(&st, d, vec![]).await,
+    }
+}
+
+/// Validates the form, stores the app password and the account. A refusal comes back as the draft
+/// the form is shown with again (never the password).
+async fn create_account(st: &AppState, f: AddForm) -> Result<Result<NextcloudAccount, Draft>, Error> {
     let (label, user) = (f.label.trim().to_owned(), f.user.trim().to_owned());
     let mut d = Draft {
         add: AddDraft { label: label.clone(), url: without_userinfo(&f.url), user: user.clone() },
@@ -380,21 +389,20 @@ async fn add(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<AddForm>) -> R
         d.errors.push((name, msg.into()));
     }
     let Some(mut url) = url.filter(|_| d.errors.is_empty()) else {
-        return answer(&st, d, vec![]).await;
+        return Ok(Err(d));
     };
     // User info in the address would be a second, visible copy of the credentials.
     let _ = url.set_username("");
     let _ = url.set_password(None);
-    let account = NextcloudAccount { id: new_id(), label: label.clone(), url, user };
+    let account = NextcloudAccount { id: new_id(), label, url, user };
     let secret = secret_id(&account.id);
     st.store.set_secret(&secret, &f.password).await?;
     let pushed = account.clone();
     if let Err(e) = st.settings.update(&st.store, move |i| i.nextcloud.push(pushed)).await {
         st.store.delete_secret(&secret).await?;
-        let d = d.refused(e)?;
-        return answer(&st, d, vec![]).await;
+        return Ok(Err(d.refused(e)?));
     }
-    answer(&st, Draft::default(), vec![done(format!("Added '{label}'"))]).await
+    Ok(Ok(account))
 }
 
 #[derive(Deserialize)]

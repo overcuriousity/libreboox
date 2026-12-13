@@ -1,0 +1,51 @@
+<div id="library-picker" class="oc-stack">
+{%- if let Some(b) = browse %}
+  <p>{{ b.label }} · <span class="oc-mono">{{ b.path }}</span></p>
+  {%- if let Some(e) = b.error %}{{ e }}{% endif %}
+  <form class="oc-form" hx-post="/integrations/library/dirs/batch" hx-target="#integrations" hx-swap="outerHTML">
+    <input type="hidden" name="account" value="{{ b.account }}">
+    <div class="oc-table-wrap">
+    <table class="oc-table">
+    <thead><tr><th scope="col">Folder</th><th scope="col">Include subfolders</th><th scope="col">Mode</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
+    <tbody>
+    {%- for r in b.rows %}
+    <tr>
+    <td><input type="hidden" name="path[]" value="{{ r.path }}"><label><input type="checkbox" name="pick[]" value="{{ r.index }}"{% if r.listed %} disabled{% endif %}> {{ r.name }}</label>{% if r.listed %} <span class="oc-secondary">Listed</span>{% endif %}</td>
+    <td><input type="checkbox" name="subfolders[]" value="{{ r.index }}" aria-label="Include subfolders"{% if r.listed %} disabled{% endif %}></td>
+    <td><select class="oc-input" name="mode[]" aria-label="Mode" data-oc-menu hx-get="/integrations/library/mode-hint" hx-trigger="change" hx-target="#pick-hint-{{ r.index }}" hx-swap="innerHTML"><option value="read_only" selected>Read only</option><option value="write_back">Annotations go into the file</option></select><span class="oc-secondary" id="pick-hint-{{ r.index }}"></span></td>
+    <td class="oc-col-actions">{% if let Some(href) = r.open %}<button type="button" class="oc-btn" hx-get="{{ href }}" hx-target="#library-picker" hx-swap="outerHTML">Open</button>{% endif %}</td>
+    </tr>
+    {%- endfor %}
+    </tbody>
+    </table>
+    </div>
+    <div class="oc-form__actions">{% if let Some(href) = b.up %}<button type="button" class="oc-btn" hx-get="{{ href }}" hx-target="#library-picker" hx-swap="outerHTML">Up</button>{% endif %}<button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add folders</span></button></div>
+  </form>
+{%- else %}
+  {%- if !accounts.is_empty() %}
+  <div class="oc-form">
+    <div class="oc-field"><label for="pick-account">WebDAV account</label><select class="oc-input" id="pick-account" name="account" data-oc-menu>
+    {%- for (id, label) in accounts %}
+      <option value="{{ id }}">{{ label }}</option>
+    {%- endfor %}
+    </select></div>
+    {%- if let Some(e) = self.err("library-dir") %}{{ e }}{% endif %}
+    <div class="oc-form__actions"><button type="button" class="oc-btn" hx-get="/integrations/library/browse" hx-include="#pick-account" hx-target="#library-picker" hx-swap="outerHTML">Choose folders</button></div>
+  </div>
+  {%- endif %}
+  <details{% if !errors.is_empty() || accounts.is_empty() %} open{% endif %}>
+    <summary>New WebDAV account</summary>
+    <form class="oc-form" hx-post="/integrations/library/picker/account" hx-target="#library-picker" hx-swap="outerHTML">
+      <div class="oc-field"><label for="pk-label">Label</label><input class="oc-input" id="pk-label" name="label" value="{{ form.label }}" maxlength="80" required autocomplete="off"></div>
+      {%- if let Some(e) = self.err("label") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="pk-url">WebDAV address</label><input class="oc-input oc-mono" id="pk-url" name="url" type="url" inputmode="url" value="{{ form_url }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      {%- if let Some(e) = self.err("url") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="pk-user">User</label><input class="oc-input" id="pk-user" name="user" value="{{ form.user }}" required autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      {%- if let Some(e) = self.err("user") %}{{ e }}{% endif %}
+      <div class="oc-field"><label for="pk-password">Password</label><input class="oc-input" id="pk-password" name="password" type="password" required autocomplete="new-password" aria-describedby="pk-password-hint"><span class="oc-secondary" id="pk-password-hint">Use an app password if your server offers one.</span></div>
+      {%- if let Some(e) = self.err("password") %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
+    </form>
+  </details>
+{%- endif %}
+</div>
