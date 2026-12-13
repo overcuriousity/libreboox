@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.8] - 2026-12-13
+
 ### Fixed
 
 - The tablet's AI assistant turned every question down with "Insufficient remaining quota": the tablet asks for the prompt list without a sign-in token, libreboox refused it, and the tablet then had no permission to use the AI. The prompt list is now answered without a token, like the model list (it holds only the prompts' names and titles).
