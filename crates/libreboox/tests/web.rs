@@ -37,6 +37,15 @@ struct Harness {
     password: String,
 }
 
+/// A WebDAV address on a closed loopback port: every request is refused at once, so no test
+/// reaches outside the machine. Each call gives another address (the counter), so two accounts
+/// are never the same one.
+fn dav_down() -> String {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}/remote.php/dav/files/ann{n}/", closed_port())
+}
+
 fn closed_port() -> String {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
@@ -866,7 +875,7 @@ async fn remove_then_undo_keeps_secret() {
         st.accounts = libreboox::web::Accounts::new(Duration::from_millis(400));
     })
     .await;
-    let id = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let id = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     let secret = libreboox::webdav::secret_id(&id);
 
     let html = h.fragment(&format!("/integrations/webdav/{id}/remove"), "").await;
@@ -893,7 +902,7 @@ async fn remove_then_undo_keeps_secret() {
 async fn removing_the_template_account_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let id = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let id = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.fragment("/integrations/templates", &form(&[("source", "webdav"), ("account", &id), ("dir", "Templates")])).await;
     let html = h.fragment(&format!("/integrations/webdav/{id}/remove"), "").await;
     assert!(html.contains("Used for templates. Change the template source first."), "{html}");
@@ -907,8 +916,8 @@ async fn removing_the_template_account_is_refused() {
 async fn a_restart_during_the_undo_window_leaves_no_orphan_secret() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let keep = h.add_account("Keep", "https://a.example/", APP_PASSWORD).await;
-    let gone = h.add_account("Gone", "https://b.example/", APP_PASSWORD).await;
+    let keep = h.add_account("Keep", &dav_down(), APP_PASSWORD).await;
+    let gone = h.add_account("Gone", &dav_down(), APP_PASSWORD).await;
     h.fragment(&format!("/integrations/webdav/{gone}/remove"), "").await;
     // "Restart": the window's task never ran; the next start cleans up.
     let cfg = libreboox::config::load(&dir.path().join("libreboox.toml")).unwrap();
@@ -975,9 +984,10 @@ async fn invalid_values_are_shown_at_their_field() {
     let page = h.page("/integrations").await;
     assert!(page.contains("ntp.example.org") && page.contains("ptbtime1.ptb.de"), "{page}");
     // An address with user info is stored without it.
-    h.add_account("Info", "https://ann:pw-in-url@cloud.example/dav/", "p").await;
+    let down = closed_port();
+    h.add_account("Info", &down.replace("http://", "http://ann:pw-in-url@"), "p").await;
     let stored = h.settings.current().nextcloud[0].url.to_string();
-    assert_eq!(stored, "https://cloud.example/dav/");
+    assert_eq!(stored, format!("{down}/"));
 }
 
 /// A refused Add shows the address again, but never the user info it carried.
@@ -1147,7 +1157,7 @@ fn book(id: &str, name: &str, state: &str, at: i64) -> libreboox::store::library
 async fn library_add_remove_dir() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     // The three spellings are one folder; the form's checkbox is off unless sent.
     let html = h.add_dir(&acc, "/books//", true).await;
     assert!(library_section(&html).contains("Home · "), "{html}");
@@ -1190,7 +1200,7 @@ async fn library_add_remove_dir() {
 async fn remove_keep_books_default() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "books", false).await;
     h.add_dir(&acc, "more", false).await;
     h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
@@ -1210,7 +1220,7 @@ async fn remove_keep_books_default() {
 async fn web_remove_dialog_two_choices() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "books", true).await;
     let id = h.settings.current().library.dirs[0].id.clone();
     let page = h.page("/integrations").await;
@@ -1250,7 +1260,7 @@ async fn web_remove_dialog_two_choices() {
 async fn library_rejects_bad_input() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     for (account, path, status) in [
         ("nope", "books", StatusCode::NOT_FOUND),
         ("", "books", StatusCode::NOT_FOUND),
@@ -1310,7 +1320,7 @@ async fn library_check_now_triggers() {
 async fn library_status_shows_notes_apart_from_errors_and_skips() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "a", false).await;
     h.add_dir(&acc, "b", false).await;
     h.add_dir(&acc, "c", false).await;
@@ -1376,7 +1386,7 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
 
 /// A write-back folder "w" and a read-only folder "r" on one account.
 async fn write_back_folders(h: &Harness) -> String {
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     let pairs = [
         ("account", acc.as_str()),
         ("path[]", "w"),
@@ -1489,7 +1499,7 @@ async fn skipped_stroke_counts_note() {
 async fn removal_waits_visibly_when_gateway_down() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "books", false).await;
     let id = h.settings.current().library.dirs[0].id.clone();
     h.fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove")])).await;
@@ -1511,7 +1521,7 @@ async fn removal_waits_visibly_when_gateway_down() {
 async fn library_status_store_failure_is_danger() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "a", false).await;
     let id = h.settings.current().library.dirs[0].id.clone();
     let text = "1 file(s) could not be read. 2 book(s) could not be stored.";
@@ -1525,7 +1535,7 @@ async fn library_status_store_failure_is_danger() {
 async fn library_page_no_nextcloud() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "books", false).await;
     let page = h.page("/integrations").await;
     let lib = library_section(&page);
@@ -1712,7 +1722,7 @@ async fn batch_add_with_modes_and_subfolders() {
     use libreboox::settings::LibraryMode::{ReadOnly, WriteBack};
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     // Row 1 is not ticked; paths are normalised.
     let rows = [("/Books//", "read_only"), ("Skipped", "read_only"), ("Notes/Work/", "write_back")];
     let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 2], &[2])).await;
@@ -1743,8 +1753,8 @@ async fn batch_add_with_modes_and_subfolders() {
 async fn batch_add_skips_existing() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
-    let other = h.add_account("Work", "https://work.example/dav/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    let other = h.add_account("Work", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "Books", true).await;
     let rows = [("Books", "write_back"), ("Comics", "read_only"), ("Comics/", "read_only")];
     let html = h.fragment("/integrations/library/dirs/batch", &batch(&acc, &rows, &[0, 1, 2], &[0, 1])).await;
@@ -1767,7 +1777,7 @@ async fn mode_toggle_persists() {
     use libreboox::settings::LibraryMode::{ReadOnly, WriteBack};
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "Books", true).await;
     let id = h.settings.current().library.dirs[0].id.clone();
     let uri = format!("/integrations/library/dirs/{id}/mode");
@@ -1834,13 +1844,10 @@ async fn one_form_adds_webdav_accounts() {
 async fn the_same_webdav_account_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
-    let body = form(&[
-        ("label", "Again"),
-        ("url", "https://cloud.example/remote.php/dav/files/ann"),
-        ("user", "ann"),
-        ("password", APP_PASSWORD),
-    ]);
+    let url = dav_down();
+    h.add_account("Home", &url, APP_PASSWORD).await;
+    let body =
+        form(&[("label", "Again"), ("url", url.trim_end_matches('/')), ("user", "ann"), ("password", APP_PASSWORD)]);
     let html = h.fragment("/integrations/library/picker/account", &body).await;
     assert!(html.contains("This WebDAV account is added already."), "{html}");
     assert_eq!(h.settings.current().nextcloud.len(), 1);
@@ -1860,7 +1867,7 @@ async fn a_new_password_or_check_now_retries_waiting_copies() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let acc = write_back_folders(&h).await;
-    let other = h.add_account("Work", "https://work.example/dav/", APP_PASSWORD).await;
+    let other = h.add_account("Work", &dav_down(), APP_PASSWORD).await;
     let waiting = |account: &str, path: &str, error: &str, retry: Option<i64>| {
         let mut w = write_row(account, path, "b1", "error", Some(error), None);
         w.written_sig = Some("sig".into());
@@ -1930,7 +1937,7 @@ async fn a_refused_folder_shows_in_the_picker() {
     let h = harness_with(dir.path(), &closed_port(), true, |st| {
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                let nc = r#"[{"id":"acc","label":"Home","url":"https://cloud.example/","user":"ann"}]"#;
+                let nc = r#"[{"id":"acc","label":"Home","url":"http://127.0.0.1:1/","user":"ann"}]"#;
                 let lib = r#"{"dirs":[{"id":"d1","account":"gone","path":"old"}],"poll_minutes":30}"#;
                 for (k, v) in [("nextcloud", nc), ("library", lib)] {
                     sqlx::query("INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES (?, ?, 0)")
@@ -1958,7 +1965,7 @@ async fn a_refused_folder_shows_in_the_picker() {
 async fn changing_a_listed_folder_keeps_the_picker() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
-    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
     h.add_dir(&acc, "Books", false).await;
     let id = h.settings.current().library.dirs[0].id.clone();
     let page = h.page("/integrations").await;
