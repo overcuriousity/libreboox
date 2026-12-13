@@ -65,6 +65,7 @@ const SERVED: &[&str] = &[
     "/api/1/service/translate",
     "/api/1/service/sendMessageWithStream",
     "/api/1/service/asr/createTask",
+    "/api/v2/service/ai/reading",
     "/api/v2/service/ai/conversation",
     "/api/v2/service/ai/conversation/c1",
     "/api/v2/service/ai/conversation/c1/record",
