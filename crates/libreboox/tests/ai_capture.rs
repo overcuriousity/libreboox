@@ -446,3 +446,147 @@ async fn write_error_turns_capture_off() {
     assert!(html.contains("Stopped: a file could not be written."), "{html}");
     assert!(!html.contains(BANNER), "{html}");
 }
+
+/// Records `body` as text of `content_type` and returns the line.
+async fn record_text(h: &Harness, content_type: &str, body: &str, extra: &[(&str, &str)]) -> Value {
+    let mut e = entry("");
+    e.headers = vec![("content-type".into(), content_type.into())];
+    e.headers.extend(extra.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+    e.body = capture::Body::Text(body.into());
+    let before = h.lines().len();
+    capture::record(&h.st, e).await;
+    let lines = h.lines();
+    assert_eq!(lines.len(), before + 1);
+    lines[before].clone()
+}
+
+#[tokio::test]
+async fn form_ndjson_and_sse_bodies_are_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.turn(true).await;
+    let form =
+        record_text(&h, "application/x-www-form-urlencoded", "q=hi&access_token=v-form-1&Session-Id=v-form-2", &[])
+            .await;
+    let body = form["body"].as_str().unwrap();
+    assert!(body.contains("q=hi"), "{body}");
+    let nd = record_text(
+        &h,
+        "application/x-ndjson",
+        "{\"sessionId\":\"v-nd-1\",\"n\":1}\n{\"x\":{\"jwt\":\"v-nd-2\"}}\n",
+        &[],
+    )
+    .await;
+    assert!(nd["body"].as_str().unwrap().contains("\"n\":1"), "{nd}");
+    let sse = record_text(
+        &h,
+        "text/event-stream",
+        "data: {\"refreshToken\":\"v-sse-1\",\"text\":\"hi\"}\n\nevent: x token=v-sse-2&ok=1\ndata: {\"broken\":\"x\",\"sign\":\"v-sse-3\"\n\ndata: [DONE]\n\n",
+        &[],
+    )
+    .await;
+    let s = sse["body"].as_str().unwrap();
+    assert!(s.contains("\"text\":\"hi\"") && s.contains("ok=1") && s.contains("[DONE]"), "{s}");
+    let raw = h.raw();
+    for v in ["v-form-1", "v-form-2", "v-nd-1", "v-nd-2", "v-sse-1", "v-sse-2", "v-sse-3"] {
+        assert!(!raw.contains(v), "{v} in {raw}");
+    }
+}
+
+#[tokio::test]
+async fn request_header_values_and_bearer_tokens_are_redacted() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.turn(true).await;
+    let headers = [
+        ("Authorization", "Bearer v-hdr-bearer"),
+        ("Cookie", "sid=v-hdr-cookie; theme=dark"),
+        ("X-Auth-Token", "v-hdr-xtoken"),
+        ("accountId", "v-hdr-account"),
+    ];
+    let body = "auth v-hdr-bearer cookie v-hdr-cookie x v-hdr-xtoken acc v-hdr-account; \
+                other Authorization: Bearer v-generic-1 and bearer\tv-generic-2";
+    let l = record_text(&h, "text/plain", body, &headers).await;
+    let s = l["body"].as_str().unwrap();
+    assert!(s.starts_with("auth [removed]"), "{s}");
+    // A kept header holding a request secret is scrubbed too.
+    let l2 =
+        record_text(&h, "text/plain", "x", &[("language", "v-hdr-xtoken"), ("X-Auth-Token", "v-hdr-xtoken")]).await;
+    assert_eq!(l2["headers"]["language"], "[removed]");
+    // The content type of an omitted body is scrubbed.
+    let mut e = entry("");
+    e.headers = vec![("X-Auth-Token".into(), "v-hdr-xtoken".into())];
+    e.body = capture::Body::Omitted { bytes: 3, content_type: "audio/wav; token=v-hdr-xtoken".into() };
+    capture::record(&h.st, e).await;
+    let raw = h.raw();
+    for v in ["v-hdr-bearer", "v-hdr-cookie", "v-hdr-xtoken", "v-hdr-account", "v-generic-1", "v-generic-2"] {
+        assert!(!raw.contains(v), "{v} in {raw}");
+    }
+}
+
+#[tokio::test]
+async fn credential_names_are_redacted_in_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.turn(true).await;
+    let names = [
+        "session_id",
+        "sid",
+        "jwt",
+        "bearer",
+        "Set-Cookie",
+        "cookie",
+        "sign",
+        "signature",
+        "AccessKeyId",
+        "accessKeySecret",
+        "sts_token",
+        "securityToken",
+        "credential",
+        "credentials",
+        "privateKey",
+        "authToken",
+        "deviceToken",
+        "refreshAt",
+        "secretHash",
+        "passwordHint",
+        "apiKey",
+        "ossKey",
+        "my_token_v2",
+        "userPassword",
+    ];
+    let mut obj = serde_json::Map::new();
+    for (i, n) in names.iter().enumerate() {
+        obj.insert((*n).to_owned(), Value::String(format!("v-name-{i}-x")));
+    }
+    obj.insert("keyword".into(), "kept-1".into());
+    obj.insert("model".into(), "kept-2".into());
+    capture::record(&h.st, entry(&Value::Object(obj).to_string())).await;
+    let l = &h.lines()[0];
+    for n in names {
+        assert_eq!(l["body"][n], "[removed]", "{n}");
+    }
+    assert_eq!(l["body"]["keyword"], "kept-1");
+    assert_eq!(l["body"]["model"], "kept-2");
+}
+
+#[tokio::test]
+async fn restore_counts_the_restored_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.st.ai.capture.set_limit(500);
+    h.turn(true).await;
+    capture::record(&h.st, entry(r#"{"q":"one"}"#)).await;
+    capture::record(&h.st, entry(r#"{"q":"two"}"#)).await;
+    let r = h.fragment("/integrations/ai/capture/delete", "").await;
+    let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    capture::record(&h.st, entry(r#"{"q":"three"}"#)).await;
+    capture::record(&h.st, entry(r#"{"q":"four"}"#)).await;
+    assert!(h.st.ai.capture.active(NOW));
+    let r = h.fragment(&format!("/integrations/ai/capture/restore/{token}"), "").await;
+    assert!(r.contains("Full"), "{r}");
+    assert!(!h.st.ai.capture.active(NOW));
+    let n = h.lines().len();
+    capture::record(&h.st, entry(r#"{"q":"five"}"#)).await;
+    assert_eq!(h.lines().len(), n);
+}

@@ -9,8 +9,11 @@
 //! - Headers: only [`KEPT_HEADERS`], names in lower case.
 //! - Body: JSON as JSON, text as a string; a body over [`MAX_BODY`], or of a type that is not text
 //!   (multipart, audio, books, images), becomes `{"omitted":{"bytes":n,"content_type":"…"}}`.
-//! - The stored AI keys are replaced by `[removed]` wherever they appear, and so are the values of
-//!   JSON fields named like a credential or a device or account id ([`REMOVED_FIELDS`]).
+//! - Replaced by `[removed]` wherever they appear: the stored AI keys; the values of the entry's
+//!   other headers (and the token after `Bearer `, and each cookie value); any `Bearer <token>`; the
+//!   values of fields named like a credential or a device or account id ([`credential_name`]), as
+//!   JSON members, `"name":"value"` and `name=value` pairs in text, form fields, and NDJSON or SSE
+//!   `data:` lines (each parsed as JSON where it can be).
 //! - At [`LIMIT`] bytes in the folder, writing stops ("Full") until the files are deleted.
 //! - A write error turns capture off and logs the error kind once.
 
@@ -36,23 +39,46 @@ pub const LIMIT: u64 = 64 * 1024 * 1024;
 pub const MAX_BODY: usize = 256 * 1024;
 /// The only request and answer headers written.
 pub const KEPT_HEADERS: [&str; 5] = ["content-type", "accept", "version", "language", "device-lang"];
-/// JSON fields whose values are never written (compared in lower case, without `_` and `-`).
-pub const REMOVED_FIELDS: [&str; 15] = [
+/// Names whose values are never written, after [`norm`]; see [`credential_name`] for the
+/// substring rules on top.
+const REMOVED_NAMES: [&str; 24] = [
     "authorization",
     "cookie",
-    "token",
-    "accesstoken",
-    "refreshtoken",
-    "idtoken",
-    "password",
-    "secret",
-    "apikey",
+    "setcookie",
+    "sessionid",
+    "sid",
+    "jwt",
+    "bearer",
+    "sign",
+    "signature",
+    "accesskeyid",
     "accesskeysecret",
+    "ststoken",
     "securitytoken",
+    "credential",
+    "credentials",
+    "privatekey",
+    "authtoken",
+    "devicetoken",
+    "idtoken",
+    "apikey",
     "accountid",
     "deviceuniqueid",
     "mac",
     "buildid",
+];
+/// Request headers whose values say nothing secret; every other header that is not kept is
+/// treated as a secret of its entry.
+const PLAIN_HEADERS: [&str; 9] = [
+    "content-length",
+    "host",
+    "connection",
+    "accept-encoding",
+    "transfer-encoding",
+    "te",
+    "date",
+    "cache-control",
+    "pragma",
 ];
 /// What a removed value reads as.
 pub const REMOVED: &str = "[removed]";
@@ -119,13 +145,26 @@ fn textual(content_type: &str) -> bool {
 }
 
 /// One request or answer of an AI route.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Entry {
     pub route: &'static str,
     pub dir: Dir,
     pub status: Option<u16>,
     pub headers: Vec<(String, String)>,
     pub body: Body,
+}
+
+/// Prints header names, never their values, and the body's length.
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Entry")
+            .field("route", &self.route)
+            .field("dir", &self.dir)
+            .field("status", &self.status)
+            .field("headers", &self.headers.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>())
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 /// Capture as the AI page shows it.
@@ -297,21 +336,12 @@ impl Capture {
         w.file = None;
         w.used = None;
         let folder = i.folder();
-        if tokio::fs::metadata(&folder).await.is_err() {
-            tokio::fs::rename(&aside, &folder).await?;
-            return Ok(true);
-        }
-        let mut rd = tokio::fs::read_dir(&aside).await?;
-        while let Some(e) = rd.next_entry().await? {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let mut target = folder.join(&name);
-            if tokio::fs::metadata(&target).await.is_ok() {
-                let stem = name.strip_suffix(".jsonl").unwrap_or(&name);
-                target = folder.join(format!("{stem}-restored-{token}.jsonl"));
-            }
-            tokio::fs::rename(e.path(), target).await?;
-        }
-        remove_aside(&aside).await;
+        let moved = merge(&aside, &folder, token).await;
+        // The folder now holds the restored files too: count it and say whether it is full.
+        let used = folder_size(&folder).await;
+        w.used = Some(used);
+        i.full.store(used >= i.limit.load(Ordering::SeqCst), Ordering::SeqCst);
+        moved?;
         Ok(true)
     }
 
@@ -356,6 +386,25 @@ impl Capture {
     }
 }
 
+/// Moves the files of `aside` into `folder` (all of `aside` when `folder` is missing).
+async fn merge(aside: &Path, folder: &Path, token: &str) -> io::Result<()> {
+    if tokio::fs::metadata(folder).await.is_err() {
+        return tokio::fs::rename(aside, folder).await;
+    }
+    let mut rd = tokio::fs::read_dir(aside).await?;
+    while let Some(e) = rd.next_entry().await? {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let mut target = folder.join(&name);
+        if tokio::fs::metadata(&target).await.is_ok() {
+            let stem = name.strip_suffix(".jsonl").unwrap_or(&name);
+            target = folder.join(format!("{stem}-restored-{token}.jsonl"));
+        }
+        tokio::fs::rename(e.path(), target).await?;
+    }
+    remove_aside(aside).await;
+    Ok(())
+}
+
 impl Inner {
     fn folder(&self) -> PathBuf {
         self.data_dir.join(FOLDER)
@@ -377,9 +426,9 @@ pub async fn record(st: &AppState, e: Entry) {
         _ => return,
     };
     if let Err(kind) = capture.write(now, &secrets, e).await {
-        tracing::warn!(%kind, "AI capture turned off: a capture file could not be written");
-        if let Some(i) = &capture.inner {
-            i.failed.store(true, Ordering::SeqCst);
+        // Only the first failure since capture was turned on is logged.
+        if capture.inner.as_ref().is_some_and(|i| !i.failed.swap(true, Ordering::SeqCst)) {
+            tracing::warn!(%kind, "AI capture turned off: a capture file could not be written");
         }
         if let Err(err) = st.settings.update(&st.store, |i| i.ai.capture_until = None).await {
             tracing::warn!("Could not save that AI capture is off: {err}");
@@ -388,6 +437,7 @@ pub async fn record(st: &AppState, e: Entry) {
 }
 
 fn line(at: i64, secrets: &[String], e: Entry) -> Value {
+    let scrub = Scrub::new(secrets, &e.headers);
     let mut headers = Map::new();
     let mut content_type = String::new();
     for (name, value) in e.headers {
@@ -398,7 +448,7 @@ fn line(at: i64, secrets: &[String], e: Entry) -> Value {
         if name == "content-type" {
             content_type.clone_from(&value);
         }
-        let value = scrub_str(&value, secrets);
+        let value = scrub.loose(&value);
         match headers.get_mut(&name) {
             Some(Value::String(v)) => {
                 v.push_str(", ");
@@ -415,67 +465,275 @@ fn line(at: i64, secrets: &[String], e: Entry) -> Value {
         "dir": match e.dir { Dir::FromTablet => "from_tablet", Dir::ToTablet => "to_tablet" },
         "status": e.status,
         "headers": headers,
-        "body": body(e.body, &content_type, secrets),
+        "body": scrub.body(e.body, &content_type),
     })
 }
 
-fn body(b: Body, content_type: &str, secrets: &[String]) -> Value {
-    let omitted = |bytes: usize| json!({"omitted": {"bytes": bytes, "content_type": content_type}});
-    match b {
-        Body::Omitted { bytes, content_type } => json!({"omitted": {"bytes": bytes, "content_type": content_type}}),
-        Body::Json(b) if b.len() > MAX_BODY || !textual(content_type) => omitted(b.len()),
-        Body::Text(t) if t.len() > MAX_BODY || !textual(content_type) => omitted(t.len()),
-        Body::Json(b) => match serde_json::from_slice::<Value>(&b) {
-            Ok(mut v) => {
-                scrub(&mut v, secrets);
-                v
+/// A name that holds a credential or an identifier: compared lower case with every character but
+/// ASCII letters and digits dropped, against [`REMOVED_NAMES`], or holding `token`, `secret`,
+/// `password` or `passwd`, starting with `refresh` or ending in `key`.
+pub fn credential_name(name: &str) -> bool {
+    let n: String = name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+    !n.is_empty()
+        && (REMOVED_NAMES.contains(&n.as_str())
+            || ["token", "secret", "password", "passwd"].iter().any(|s| n.contains(s))
+            || n.starts_with("refresh")
+            || n.ends_with("key"))
+}
+
+fn is_form(content_type: &str) -> bool {
+    content_type.split(';').next().unwrap_or_default().trim().eq_ignore_ascii_case("application/x-www-form-urlencoded")
+}
+
+/// Removes what [the module docs](self) list from one entry.
+struct Scrub {
+    /// Longest first, so a secret holding another is replaced whole.
+    secrets: Vec<String>,
+}
+
+impl Scrub {
+    /// The stored keys plus the values of the entry's headers that are not written.
+    fn new(stored: &[String], headers: &[(String, String)]) -> Self {
+        let mut secrets: Vec<String> = stored.to_vec();
+        for (name, value) in headers {
+            let name = name.to_ascii_lowercase();
+            if KEPT_HEADERS.contains(&name.as_str()) || PLAIN_HEADERS.contains(&name.as_str()) {
+                continue;
             }
-            Err(_) => match std::str::from_utf8(&b) {
-                Ok(s) => Value::String(scrub_str(s, secrets)),
-                Err(_) => omitted(b.len()),
+            let value = value.trim();
+            secrets.push(value.to_owned());
+            let lower = value.to_ascii_lowercase();
+            if lower.starts_with("bearer ") || lower.starts_with("basic ") {
+                secrets.extend(value.split_once(' ').map(|(_, t)| t.trim().to_owned()));
+            }
+            for part in value.split([';', ',']) {
+                secrets.push(part.trim().to_owned());
+                secrets.extend(part.split_once('=').map(|(_, v)| v.trim().to_owned()));
+            }
+        }
+        // Very short values (a flag, a digit) would blank ordinary text and protect nothing.
+        secrets.retain(|s| s.len() >= 4);
+        secrets.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        secrets.dedup();
+        Self { secrets }
+    }
+
+    fn body(&self, b: Body, content_type: &str) -> Value {
+        let omitted = |bytes: usize| json!({"omitted": {"bytes": bytes, "content_type": self.loose(content_type)}});
+        match b {
+            Body::Omitted { bytes, content_type } => {
+                json!({"omitted": {"bytes": bytes, "content_type": self.loose(&content_type)}})
+            }
+            Body::Json(b) if b.len() > MAX_BODY || !textual(content_type) => omitted(b.len()),
+            Body::Text(t) if t.len() > MAX_BODY || !textual(content_type) => omitted(t.len()),
+            Body::Json(b) => match (serde_json::from_slice::<Value>(&b), std::str::from_utf8(&b)) {
+                (_, Ok(s)) if is_form(content_type) => Value::String(self.form(s)),
+                (Ok(mut v), _) => {
+                    self.json(&mut v);
+                    v
+                }
+                (Err(_), Ok(s)) => Value::String(self.text(s)),
+                (Err(_), Err(_)) => omitted(b.len()),
             },
-        },
-        Body::Text(t) => Value::String(scrub_str(&t, secrets)),
+            Body::Text(t) if is_form(content_type) => Value::String(self.form(&t)),
+            Body::Text(t) => Value::String(self.text(&t)),
+        }
+    }
+
+    fn json(&self, v: &mut Value) {
+        match v {
+            Value::String(s) => *s = self.loose(s),
+            Value::Array(a) => a.iter_mut().for_each(|v| self.json(v)),
+            Value::Object(o) => {
+                let mut renamed = vec![];
+                for (k, v) in o.iter_mut() {
+                    if credential_name(k) {
+                        *v = Value::String(REMOVED.into());
+                    } else {
+                        self.json(v);
+                    }
+                    let clean = self.plain(k);
+                    if clean != *k {
+                        renamed.push((k.clone(), clean));
+                    }
+                }
+                for (old, new) in renamed {
+                    if let Some(v) = o.remove(&old) {
+                        o.insert(new, v);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Text line by line: a line (or an SSE `data:` line's rest) that is JSON is scrubbed as JSON,
+    /// any other as [`Scrub::loose`].
+    fn text(&self, s: &str) -> String {
+        let mut out = String::with_capacity(s.len());
+        for line in s.split_inclusive('\n') {
+            let content = line.trim_end_matches(['\n', '\r']);
+            let end = &line[content.len()..];
+            let (prefix, rest) = match content.strip_prefix("data:") {
+                Some(rest) => {
+                    let data = rest.trim_start();
+                    (&content[..content.len() - data.len()], data)
+                }
+                None => ("", content),
+            };
+            out.push_str(prefix);
+            match serde_json::from_str::<Value>(rest) {
+                Ok(mut v) if rest.starts_with(['{', '[']) => {
+                    self.json(&mut v);
+                    out.push_str(&v.to_string());
+                }
+                _ => out.push_str(&self.loose(rest)),
+            }
+            out.push_str(end);
+        }
+        out
+    }
+
+    /// A form body, re-encoded with credential fields removed.
+    fn form(&self, s: &str) -> String {
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in url::form_urlencoded::parse(s.as_bytes()) {
+            let v = if credential_name(&k) { REMOVED.to_owned() } else { self.loose(&v) };
+            ser.append_pair(&self.plain(&k), &v);
+        }
+        ser.finish()
+    }
+
+    /// Free text: credential `"name":"value"` and `name=value` pairs, then [`Scrub::plain`].
+    fn loose(&self, s: &str) -> String {
+        self.plain(&eq_pairs(&quoted_pairs(s)))
+    }
+
+    /// Secrets and `Bearer <token>`.
+    fn plain(&self, s: &str) -> String {
+        let mut out = s.to_owned();
+        for k in &self.secrets {
+            if out.contains(k.as_str()) {
+                out = out.replace(k.as_str(), REMOVED);
+            }
+        }
+        bearer(&out)
     }
 }
 
-/// Removes credential and id fields and every occurrence of a stored key.
-fn scrub(v: &mut Value, secrets: &[String]) {
-    match v {
-        Value::String(s) => *s = scrub_str(s, secrets),
-        Value::Array(a) => a.iter_mut().for_each(|v| scrub(v, secrets)),
-        Value::Object(o) => {
-            let mut renamed = vec![];
-            for (k, v) in o.iter_mut() {
-                let norm: String =
-                    k.chars().filter(|c| *c != '_' && *c != '-').collect::<String>().to_ascii_lowercase();
-                if REMOVED_FIELDS.contains(&norm.as_str()) {
-                    *v = Value::String(REMOVED.into());
-                } else {
-                    scrub(v, secrets);
-                }
-                let clean = scrub_str(k, secrets);
-                if clean != *k {
-                    renamed.push((k.clone(), clean));
-                }
-            }
-            for (old, new) in renamed {
-                if let Some(v) = o.remove(&old) {
-                    o.insert(new, v);
-                }
-            }
+/// The end (exclusive) of a JSON string whose content starts at `from`: the closing quote's index.
+fn string_end(b: &[u8], from: usize) -> Option<usize> {
+    let mut i = from;
+    while i < b.len() {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i),
+            _ => i += 1,
         }
-        _ => {}
     }
+    None
 }
 
-fn scrub_str(s: &str, secrets: &[String]) -> String {
-    let mut out = s.to_owned();
-    for k in secrets {
-        if out.contains(k.as_str()) {
-            out = out.replace(k.as_str(), REMOVED);
-        }
+fn skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
     }
+    i
+}
+
+/// `"name": "value"` with a credential name: the value becomes `[removed]` (text that is not
+/// whole JSON, such as a cut-off line).
+fn quoted_pairs(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut copied) = (0, 0);
+    while i < b.len() {
+        if b[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let Some(name_end) = string_end(b, i + 1) else { break };
+        let name = &s[i + 1..name_end];
+        let colon = skip_ws(b, name_end + 1);
+        if colon < b.len() && b[colon] == b':' {
+            let open = skip_ws(b, colon + 1);
+            if open < b.len() && b[open] == b'"' {
+                let Some(close) = string_end(b, open + 1) else { break };
+                if credential_name(name) {
+                    out.push_str(&s[copied..=open]);
+                    out.push_str(REMOVED);
+                    copied = close;
+                }
+                i = close + 1;
+                continue;
+            }
+        }
+        i = name_end + 1;
+    }
+    // After an unclosed string the rest is copied; `name=value` and the plain rules still apply.
+    out.push_str(&s[copied..]);
+    out
+}
+
+/// `name=value` with a credential name: the value (up to `&`, `;`, `,`, a quote, `<`, `>` or
+/// white space) becomes `[removed]`.
+fn eq_pairs(s: &str) -> String {
+    let b = s.as_bytes();
+    let name_char = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.');
+    let stop = |c: u8| matches!(c, b'&' | b';' | b',' | b'"' | b'\'' | b'<' | b'>') || c.is_ascii_whitespace();
+    let mut out = String::with_capacity(s.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'=' {
+            let mut start = i;
+            while start > copied && name_char(b[start - 1]) {
+                start -= 1;
+            }
+            let mut end = i + 1;
+            while end < b.len() && !stop(b[end]) {
+                end += 1;
+            }
+            if start < i && end > i + 1 && credential_name(&s[start..i]) {
+                out.push_str(&s[copied..=i]);
+                out.push_str(REMOVED);
+                copied = end;
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[copied..]);
+    out
+}
+
+/// `Bearer <token>` (any case, any white space): the token becomes `[removed]`.
+fn bearer(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let (mut i, mut copied) = (0, 0);
+    while i + 6 < b.len() {
+        if b[i..i + 6].eq_ignore_ascii_case(b"bearer") && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+            let start = i + 6;
+            let tok = skip_ws(b, start);
+            if tok > start && tok < b.len() {
+                let mut end = tok;
+                while end < b.len() && !b[end].is_ascii_whitespace() && !matches!(b[end], b'"' | b'\'') {
+                    end += 1;
+                }
+                if &s[tok..end] != REMOVED {
+                    out.push_str(&s[copied..tok]);
+                    out.push_str(REMOVED);
+                    copied = end;
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out.push_str(&s[copied..]);
     out
 }
 
@@ -549,13 +807,52 @@ mod tests {
 
     #[test]
     fn scrub_removes_fields_and_keys_at_any_depth() {
-        let secrets = vec!["k-1".to_owned()];
-        let mut v = json!({"Access_Token": "t", "list": [{"mac": "m", "x": "a k-1 b"}], "k-1": 1});
-        scrub(&mut v, &secrets);
+        let scrub = Scrub::new(&["key-1".to_owned()], &[]);
+        let mut v = json!({"Access_Token": "t", "list": [{"mac": "m", "x": "a key-1 b"}], "key-1": 1});
+        scrub.json(&mut v);
         assert_eq!(
             v,
             json!({"Access_Token": REMOVED, "list": [{"mac": REMOVED, "x": "a [removed] b"}], "[removed]": 1})
         );
+    }
+
+    #[test]
+    fn credential_names() {
+        for n in
+            ["X-Auth-Token", "session.id", "SID", "my_secret_2", "newPassword", "refresh", "ossKey", "key", "sts-token"]
+        {
+            assert!(credential_name(n), "{n}");
+        }
+        for n in ["keyword", "model", "inside", "text", "q", "", "--"] {
+            assert!(!credential_name(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn pairs_and_bearer() {
+        assert_eq!(eq_pairs("a=1&token=xyz&b=2"), "a=1&token=[removed]&b=2");
+        assert_eq!(eq_pairs("==token= x"), "==token= x");
+        assert_eq!(
+            quoted_pairs(r#"{"sign": "abc", "t":"ok", "pw\"x":"q"#),
+            r#"{"sign": "[removed]", "t":"ok", "pw\"x":"q"#
+        );
+        assert_eq!(quoted_pairs(r#"{"apiKey":"unterminated"#), r#"{"apiKey":"unterminated"#);
+        assert_eq!(bearer("x BEARER\tabc d bearer"), "x BEARER\t[removed] d bearer");
+        assert_eq!(bearer("Bearer [removed]"), "Bearer [removed]");
+        assert_eq!(bearer("unbearer abc"), "unbearer abc");
+    }
+
+    #[test]
+    fn entry_debug_names_headers_only() {
+        let e = Entry {
+            route: "r",
+            dir: Dir::FromTablet,
+            status: None,
+            headers: vec![("Authorization".into(), "Bearer v-dbg".into())],
+            body: Body::Text("v-body".into()),
+        };
+        let d = format!("{e:?}");
+        assert!(d.contains("Authorization") && !d.contains("v-dbg") && !d.contains("v-body"), "{d}");
     }
 
     #[test]

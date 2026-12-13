@@ -4,8 +4,8 @@
     <p class="oc-secondary">Records the tablet's AI requests and answers for 24 hours, to check what it sends.</p>
     <details>
       <summary>What is recorded</summary>
-      <p>Each AI request and answer: route, direction, status, content type and language headers, and bodies up to 256 KiB. Keys, account and device identifiers, audio, books and images are left out.</p>
-      <p>Files: <span class="oc-mono">ai-capture/</span> in the data directory, one per day, readable by libreboox only. Capture stops at 64 MiB and turns itself off after 24 hours. The files stay until you delete them.</p>
+      <p>Route, status, content type and bodies up to 256 KiB. Never keys, identifiers, audio or books.</p>
+      <p>One file a day in <span class="oc-mono">ai-capture/</span> of the data directory, owner-only. Stops at 64 MiB.</p>
     </details>
     <p>{{ files }}</p>
     <div class="oc-form__actions">
