@@ -58,6 +58,10 @@ enum Command {
         format: String,
         path: PathBuf,
     },
+    /// Internal: draws strokes (JSON) into a PDF as ink annotations, written to `out`; prints the
+    /// report as JSON (the server runs it as a limited child process).
+    #[command(hide = true)]
+    Annotate { input: PathBuf, strokes: PathBuf, out: PathBuf },
 }
 
 fn main() -> ExitCode {
@@ -65,6 +69,9 @@ fn main() -> ExitCode {
     // Before any logger or runtime: the child limits its own address space and logs nothing.
     if let Command::Extract { format, path } = &cli.command {
         return libreboox::ai::extract::child_main(path, format);
+    }
+    if let Command::Annotate { input, strokes, out } = &cli.command {
+        return libreboox::library::annotate::run_child(input, strokes, out);
     }
     match tokio::runtime::Runtime::new() {
         Ok(rt) => rt.block_on(serve_cli(cli)),
@@ -91,7 +98,7 @@ async fn serve_cli(cli: Cli) -> ExitCode {
 async fn run(cli: Cli) -> Result<(), Error> {
     match cli.command {
         // Answered in `main`, before the runtime starts.
-        Command::Extract { .. } => Ok(()),
+        Command::Extract { .. } | Command::Annotate { .. } => Ok(()),
         Command::CheckConfig { config } => {
             let cfg = config::load_for_check(&config)?;
             cfg.kit.deployment()?;

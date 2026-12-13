@@ -26,7 +26,7 @@ const PAGE: u32 = 200;
 const PAGES_MAX: usize = 1000;
 
 /// One live pen stroke on a page itself.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Stroke {
     /// The shape's uniqueId.
     pub id: String,

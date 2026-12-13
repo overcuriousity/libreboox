@@ -162,12 +162,7 @@ async fn child(runner: &Runner, path: &Path, format: &str) -> Result<String, Ext
 /// to stdout. Exit 0 with text, 3 when there is none, 2 on any other failure. No logger is
 /// installed and nothing else is written.
 pub fn child_main(path: &Path, format: &str) -> ExitCode {
-    let limit = |r: rlimit::Resource, n: u64| {
-        let (_, hard) = r.get()?;
-        let n = n.min(hard);
-        r.set(n, n)
-    };
-    if limit(rlimit::Resource::AS, CHILD_MEMORY).is_err() || limit(rlimit::Resource::CPU, CHILD_CPU_SECS).is_err() {
+    if !limit_child() {
         return ExitCode::from(EXIT_FAILED);
     }
     match text(path, format) {
@@ -181,6 +176,18 @@ pub fn child_main(path: &Path, format: &str) -> ExitCode {
         Err(ExtractError::Empty) => ExitCode::from(EXIT_EMPTY),
         Err(_) => ExitCode::from(EXIT_FAILED),
     }
+}
+
+/// Limits this process to [`CHILD_MEMORY`] of address space and [`CHILD_CPU_SECS`] of CPU time
+/// (never above the hard limits); `false` if a limit could not be set. The hidden child
+/// subcommands (`extract`, `annotate`) call it first.
+pub fn limit_child() -> bool {
+    let limit = |r: rlimit::Resource, n: u64| {
+        let (_, hard) = r.get()?;
+        let n = n.min(hard);
+        r.set(n, n)
+    };
+    limit(rlimit::Resource::AS, CHILD_MEMORY).is_ok() && limit(rlimit::Resource::CPU, CHILD_CPU_SECS).is_ok()
 }
 
 fn txt(path: &Path) -> Result<String, ExtractError> {

@@ -1,5 +1,6 @@
 //! The library mirror (phase 3c): books from WebDAV directories in the tablet's cloud library.
 
+pub mod annotate;
 pub mod book;
 pub mod ink;
 pub mod mirror;
