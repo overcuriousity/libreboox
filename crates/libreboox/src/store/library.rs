@@ -1,6 +1,7 @@
 //! The library mirror's journal: books published from WebDAV directories, what each remote file
 //! was when last seen, and each directory's last check; the Gateway feeds' checkpoints; folders
-//! removed together with their books. Times are Unix milliseconds.
+//! removed together with their books; single books to remove or hide, and the hidden hashes. Times
+//! are Unix milliseconds.
 
 use oc_kit::OcError;
 
@@ -44,6 +45,35 @@ pub struct DirStatus {
     pub dir_id: String,
     pub checked_at: Option<i64>,
     pub error: Option<String>,
+}
+
+/// [`Store::insert_book_from`]: a book from a WebDAV folder.
+pub const SOURCE_WEBDAV: &str = "webdav";
+/// [`Store::insert_book_from`]: a book uploaded in the web app.
+pub const SOURCE_UPLOAD: &str = "upload";
+
+/// One book of the catalog: the journal row, its source and whether a Remove or Hide waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogBook {
+    pub book: BookRow,
+    pub source: String,
+    pub removing: bool,
+}
+
+/// A content hash the mirror does not publish (Hide), with the name it had.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HiddenRow {
+    pub sha256: String,
+    pub name: String,
+    pub hidden_at: i64,
+}
+
+/// A Remove or Hide of one book whose Undo window has ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookRemoval {
+    pub book_id: String,
+    pub requested_at: i64,
+    pub hide: bool,
 }
 
 /// A folder removed together with its books, until they are all removed (`library::removal`).
@@ -116,12 +146,18 @@ impl Store {
         .map_err(|e| OcError::from(e).into())
     }
 
-    /// Fails when the book id or the SHA-256 is taken already.
+    /// A book from a WebDAV folder. Fails when the book id or the SHA-256 is taken already.
     pub async fn insert_book(&self, b: &BookRow) -> Result<(), Error> {
+        self.insert_book_from(b, SOURCE_WEBDAV).await
+    }
+
+    /// A book with its source ([`SOURCE_WEBDAV`] or [`SOURCE_UPLOAD`]). Fails when the book id or
+    /// the SHA-256 is taken already.
+    pub async fn insert_book_from(&self, b: &BookRow, source: &str) -> Result<(), Error> {
         sqlx::query!(
             "INSERT INTO library_book (book_id, sha256, fingerprint, size, ext, name, account, path, state,
-               error, published_at, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+               error, published_at, created_at, updated_at, source)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             b.book_id,
             b.sha256,
             b.fingerprint,
@@ -134,12 +170,25 @@ impl Store {
             b.error,
             b.published_at,
             b.created_at,
-            b.updated_at
+            b.updated_at,
+            source
         )
         .execute(self.pool())
         .await
         .map_err(OcError::from)?;
         Ok(())
+    }
+
+    pub async fn book_by_id(&self, book_id: &str) -> Result<Option<BookRow>, Error> {
+        sqlx::query_as!(
+            BookRow,
+            r#"SELECT book_id AS "book_id!", sha256 AS "sha256!", fingerprint, size, ext, name, account, path, state,
+                      error, published_at, created_at, updated_at FROM library_book WHERE book_id = ?"#,
+            book_id
+        )
+        .fetch_optional(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
     }
 
     /// Sets the state and error; `published_at` is written only when given and never changed once set.
@@ -340,7 +389,8 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a book: the rows of every file holding its bytes, then the book itself. The same bytes
+    /// Forgets a book: the rows of every file holding its bytes, a waiting Remove or Hide, then the
+    /// book itself. The same bytes
     /// seen again later become a new book.
     pub async fn forget_book(&self, book_id: &str) -> Result<(), Error> {
         let mut tx = self.pool().begin().await.map_err(OcError::from)?;
@@ -351,11 +401,165 @@ impl Store {
         .execute(&mut *tx)
         .await
         .map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ?", book_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
         sqlx::query!("DELETE FROM library_book WHERE book_id = ?", book_id)
             .execute(&mut *tx)
             .await
             .map_err(OcError::from)?;
         tx.commit().await.map_err(OcError::from)?;
         Ok(())
+    }
+
+    /// Books whose name contains `pattern` (a `LIKE` pattern, `\` escapes), newest first.
+    pub async fn catalog(&self, pattern: &str, limit: i64, offset: i64) -> Result<Vec<CatalogBook>, Error> {
+        let rows = sqlx::query!(
+            r#"SELECT b.book_id AS "book_id!", b.sha256 AS "sha256!", b.fingerprint, b.size, b.ext, b.name, b.account,
+                      b.path, b.state, b.error, b.published_at, b.created_at, b.updated_at, b.source,
+                      r.book_id IS NOT NULL AS "removing!: bool"
+               FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id
+               WHERE b.name LIKE ?1 ESCAPE '\'
+               ORDER BY b.created_at DESC, b.book_id LIMIT ?2 OFFSET ?3"#,
+            pattern,
+            limit,
+            offset
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| CatalogBook {
+                book: BookRow {
+                    book_id: r.book_id,
+                    sha256: r.sha256,
+                    fingerprint: r.fingerprint,
+                    size: r.size,
+                    ext: r.ext,
+                    name: r.name,
+                    account: r.account,
+                    path: r.path,
+                    state: r.state,
+                    error: r.error,
+                    published_at: r.published_at,
+                    created_at: r.created_at,
+                    updated_at: r.updated_at,
+                },
+                source: r.source,
+                removing: r.removing,
+            })
+            .collect())
+    }
+
+    pub async fn catalog_count(&self, pattern: &str) -> Result<i64, Error> {
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book WHERE name LIKE ? ESCAPE '\'"#, pattern)
+            .fetch_one(self.pool())
+            .await
+            .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Asks for a book's Remove (or Hide); the minute tick runs it once `now + UNDO_MS` passed.
+    /// Asking again starts the window again.
+    pub async fn request_book_removal(&self, book_id: &str, hide: bool, now: i64) -> Result<(), Error> {
+        let until = now + i64::from(oc_kit::trash::UNDO_MS);
+        sqlx::query!(
+            "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until) VALUES (?, ?, ?, ?)
+             ON CONFLICT(book_id) DO UPDATE SET requested_at = excluded.requested_at, hide = excluded.hide,
+               undo_until = excluded.undo_until",
+            book_id,
+            now,
+            hide,
+            until
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Undo: false when nothing waited for that book (it was removed already, or never asked for).
+    pub async fn cancel_book_removal(&self, book_id: &str) -> Result<bool, Error> {
+        let n = sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ?", book_id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?
+            .rows_affected();
+        Ok(n > 0)
+    }
+
+    /// The Removes and Hides whose Undo window ended by `now`, oldest first.
+    pub async fn due_book_removals(&self, now: i64) -> Result<Vec<BookRemoval>, Error> {
+        sqlx::query_as!(
+            BookRemoval,
+            r#"SELECT book_id AS "book_id!", requested_at, hide AS "hide: bool" FROM library_book_removal
+               WHERE undo_until <= ? ORDER BY requested_at, book_id"#,
+            now
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn hide(&self, sha256: &str, name: &str, at: i64) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_hidden (sha256, name, hidden_at) VALUES (?, ?, ?)
+             ON CONFLICT(sha256) DO UPDATE SET name = excluded.name, hidden_at = excluded.hidden_at",
+            sha256,
+            name,
+            at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn is_hidden(&self, sha256: &str) -> Result<bool, Error> {
+        let n = sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_hidden WHERE sha256 = ?"#, sha256)
+            .fetch_one(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(n > 0)
+    }
+
+    /// Hidden hashes whose name contains `pattern` (`LIKE`, `\` escapes), most recently hidden first.
+    pub async fn hidden(&self, pattern: &str, limit: i64, offset: i64) -> Result<Vec<HiddenRow>, Error> {
+        sqlx::query_as!(
+            HiddenRow,
+            r#"SELECT sha256 AS "sha256!", name, hidden_at FROM library_hidden WHERE name LIKE ?1 ESCAPE '\'
+               ORDER BY hidden_at DESC, sha256 LIMIT ?2 OFFSET ?3"#,
+            pattern,
+            limit,
+            offset
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn hidden_count(&self, pattern: &str) -> Result<i64, Error> {
+        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_hidden WHERE name LIKE ? ESCAPE '\'"#, pattern)
+            .fetch_one(self.pool())
+            .await
+            .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Shows a hidden hash again: its row goes, and so do the rows of files holding it, so the next
+    /// pass downloads them and publishes a new book. False when it was not hidden.
+    pub async fn unhide(&self, sha256: &str) -> Result<bool, Error> {
+        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let n = sqlx::query!("DELETE FROM library_hidden WHERE sha256 = ?", sha256)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?
+            .rows_affected();
+        sqlx::query!("DELETE FROM library_file WHERE sha256 = ?", sha256)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        tx.commit().await.map_err(OcError::from)?;
+        Ok(n > 0)
     }
 }

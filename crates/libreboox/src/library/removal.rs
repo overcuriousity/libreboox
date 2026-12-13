@@ -1,4 +1,4 @@
-//! Removing a library folder together with its books.
+//! Removing a library folder together with its books, and single books (Remove, Hide).
 //!
 //! The remove route takes the folder out of the settings and queues a `library_removal` row; the
 //! mirror's minute tick runs [`run_removals`] under the mirror's lock, so no pass runs at the same
@@ -17,6 +17,10 @@
 //!   `<uid>/reader/<book>/` (the book, handwriting, thumbnails) and the book's journal rows are
 //!   deleted, so the same file added again later becomes a new book.
 //! - A failure (Sync Gateway unavailable) keeps the row for the next tick; every step can run again.
+//!
+//! A single book's Remove or Hide (`library_book_removal`, asked for from the books list) runs the
+//! same way once its Undo window ended; a Hide also records the book's content hash, so the mirror
+//! never publishes those bytes again.
 //!
 //! Nothing is sent to WebDAV.
 
@@ -57,12 +61,60 @@ fn wait_reason(e: &Error) -> &'static str {
     }
 }
 
-/// Runs every pending removal; the caller holds the mirror's lock. `Err` only when the pending
-/// removals cannot be read. After a failure the remaining removals wait for the next tick.
+/// Runs every pending removal: folders, then single books whose Undo window ended; the caller
+/// holds the mirror's lock. `Err` only when the pending removals cannot be read. After a failure
+/// the remaining removals wait for the next tick.
 pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
     let mut r = RemovalReport::default();
+    run_folder_removals(st, &mut r).await?;
+    if r.waiting.is_some() {
+        return Ok(r);
+    }
+    let now = st.store.now().saturating_mul(1000);
+    for req in st.store.due_book_removals(now).await? {
+        let done = match remove_single(st, &req.book_id, req.requested_at, req.hide).await {
+            Ok(true) => {
+                r.books_removed += 1;
+                Ok(())
+            }
+            Ok(false) => {
+                r.books_foreign += 1;
+                st.store.cancel_book_removal(&req.book_id).await.map(|_| ())
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = done {
+            tracing::warn!("Library: removing a book stopped until the next minute: {e}");
+            r.errors += 1;
+            r.waiting = Some(wait_reason(&e));
+            break;
+        }
+    }
+    Ok(r)
+}
+
+/// Removes (and with `hide` hides) one book. True when it is gone (or was gone already); false,
+/// with nothing changed, when its Library record is not libreboox's.
+pub(crate) async fn remove_single(st: &AppState, book_id: &str, requested_at: i64, hide: bool) -> Result<bool, Error> {
+    let Some(book) = st.store.book_by_id(book_id).await? else {
+        st.store.cancel_book_removal(book_id).await?;
+        return Ok(true);
+    };
+    let lang = crate::boox::cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket())["lang"].clone();
+    if hide {
+        st.store.hide(&book.sha256, &book.name, st.store.now().saturating_mul(1000)).await?;
+    }
+    let removed = remove_book(st, &book, &lang, requested_at).await?;
+    if !removed && hide {
+        // The record is not ours: the book stays, and so do its bytes.
+        st.store.unhide(&book.sha256).await?;
+    }
+    Ok(removed)
+}
+
+async fn run_folder_removals(st: &AppState, r: &mut RemovalReport) -> Result<(), Error> {
     for row in st.store.removals().await? {
-        let done = match remove_folder(st, &row, &mut r).await {
+        let done = match remove_folder(st, &row, r).await {
             Ok(()) => st.store.delete_removal(&row.id).await,
             Err(e) => Err(e),
         };
@@ -73,7 +125,7 @@ pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
             break;
         }
     }
-    Ok(r)
+    Ok(())
 }
 
 async fn remove_folder(st: &AppState, row: &RemovalRow, r: &mut RemovalReport) -> Result<(), Error> {
@@ -132,7 +184,7 @@ async fn remove_folder(st: &AppState, row: &RemovalRow, r: &mut RemovalReport) -
 /// forgets it; false, with nothing changed, when its record is not libreboox's. The commit and
 /// MESSAGE ids and times come from `requested_at`, so a retry writes the same documents. Each step
 /// can run again.
-async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, requested_at: i64) -> Result<bool, Error> {
+pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, requested_at: i64) -> Result<bool, Error> {
     let (uid, book) = (st.store.uid(), b.book_id.as_str());
     let now = st.store.now().saturating_mul(1000);
     let id = format!("{uid}#{book}");

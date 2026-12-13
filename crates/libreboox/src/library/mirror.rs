@@ -33,7 +33,7 @@ use crate::app::AppState;
 use crate::boox::oss;
 use crate::error::Error;
 use crate::settings::{Integrations, LibraryDir};
-use crate::store::library::{BookRow, FileRow};
+use crate::store::library::{BookRow, FileRow, SOURCE_UPLOAD, SOURCE_WEBDAV};
 use crate::webdav::{RemoteFile, Webdav, WebdavError, secret_id};
 
 /// A larger file is skipped (`too_large`).
@@ -521,10 +521,72 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
             return Ok(Outcome::Skipped);
         }
     };
-    let book_size = i64::try_from(len).map_err(|_| Fail::Other("The file is too large.".into()))?;
-    if st.store.book_by_sha(&sha).await?.is_some() {
-        st.store.upsert_library_file(&row(Some(sha), None)).await?;
+    if st.store.is_hidden(&sha).await? {
+        // Hidden by the owner: those bytes are never published again, from any folder.
+        st.store.upsert_library_file(&row(Some(sha), Some("hidden"))).await?;
         return Ok(Outcome::Skipped);
+    }
+    let source = BookSource::Webdav { account: account.to_owned(), path: f.path.clone() };
+    match store_new_book(st, tmp.take(), &f.name, ext, &sha, len, source).await? {
+        NewBook::Added(book) => {
+            st.store.upsert_library_file(&row(Some(sha), None)).await?;
+            tracing::info!("Library: added {:?}", f.name);
+            Ok(Outcome::New(book))
+        }
+        NewBook::Duplicate { .. } => {
+            st.store.upsert_library_file(&row(Some(sha), None)).await?;
+            Ok(Outcome::Skipped)
+        }
+        NewBook::Invalid => {
+            st.store.upsert_library_file(&row(None, Some("invalid"))).await?;
+            Ok(Outcome::Skipped)
+        }
+        NewBook::FingerprintTaken { .. } => {
+            st.store.upsert_library_file(&row(None, Some("fingerprint_taken"))).await?;
+            Ok(Outcome::Skipped)
+        }
+    }
+}
+
+/// Where a new book comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BookSource {
+    /// A file in a WebDAV folder.
+    Webdav { account: String, path: String },
+    /// Uploaded in the web app.
+    Upload,
+}
+
+/// What became of a file offered as a new book.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewBook {
+    /// Stored in the blob store and journalled (`stored`); not published yet.
+    Added(Box<BookRow>),
+    /// The same bytes are a book already.
+    Duplicate { existing_name: String },
+    /// Not a valid EPUB or PDF.
+    Invalid,
+    /// Another book has the same fingerprint (the tablet's identity for a book).
+    FingerprintTaken { existing_name: String },
+}
+
+/// Checks the downloaded or uploaded file `tmp` (in `blobs/tmp/`, SHA-256 `sha`, `len` bytes) and,
+/// when it is a new valid book, stores it at its native OSS key and journals it as `stored`. `tmp`
+/// is gone afterwards in every case.
+pub(crate) async fn store_new_book(
+    st: &AppState,
+    tmp: PathBuf,
+    name: &str,
+    ext: &'static str,
+    sha: &str,
+    len: u64,
+    source: BookSource,
+) -> Result<NewBook, Error> {
+    let tmp = Tmp(Some(tmp));
+    let io = |e: std::io::Error| Error::from(oc_kit::OcError::internal(format!("a book file: {e}")));
+    let book_size = i64::try_from(len).map_err(|_| oc_kit::OcError::internal("the file is too large"))?;
+    if let Some(b) = st.store.book_by_sha(sha).await? {
+        return Ok(NewBook::Duplicate { existing_name: b.name });
     }
     let path = tmp.path().to_owned();
     let checked =
@@ -534,39 +596,55 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
             },
         )
         .await
-        .map_err(|_| Fail::Other("The file check stopped.".into()))??;
+        .map_err(|_| oc_kit::OcError::internal("the file check stopped"))?
+        .map_err(io)?;
     let Some(fp) = checked else {
-        st.store.upsert_library_file(&row(None, Some("invalid"))).await?;
-        return Ok(Outcome::Skipped);
+        return Ok(NewBook::Invalid);
     };
-    if st.store.book_by_fingerprint(&fp).await?.is_some() {
-        st.store.upsert_library_file(&row(None, Some("fingerprint_taken"))).await?;
-        return Ok(Outcome::Skipped);
+    if let Some(b) = st.store.book_by_fingerprint(&fp).await? {
+        return Ok(NewBook::FingerprintTaken { existing_name: b.name });
     }
-
     let book_id = new_book_id();
     let key = native_key(st.store.uid(), &book_id, ext);
     oss::store_own_file(st, &key, &tmp.take(), content_type(ext)).await?;
     let now = now_ms(st);
+    let (account, path, from) = match source {
+        BookSource::Webdav { account, path } => (account, path, SOURCE_WEBDAV),
+        BookSource::Upload => (String::new(), String::new(), SOURCE_UPLOAD),
+    };
     let book = BookRow {
         book_id: book_id.clone(),
-        sha256: sha.clone(),
+        sha256: sha.to_owned(),
         fingerprint: fp,
         size: book_size,
         ext: ext.to_owned(),
-        name: f.name.clone(),
-        account: account.to_owned(),
-        path: f.path.clone(),
+        name: name.to_owned(),
+        account,
+        path,
         state: "stored".into(),
         error: None,
         published_at: None,
         created_at: now,
         updated_at: now,
     };
-    st.store.insert_book(&book).await?;
-    st.store.upsert_library_file(&row(Some(sha), None)).await?;
-    tracing::info!("Library: added {:?}", f.name);
-    Ok(Outcome::New(Box::new(book)))
+    if let Err(e) = st.store.insert_book_from(&book, from).await {
+        // Not journalled: the stored object would be no book's.
+        let _ = oss::delete_own_prefix(st, &format!("{}/reader/{book_id}/", st.store.uid())).await;
+        return Err(e);
+    }
+    Ok(NewBook::Added(Box::new(book)))
+}
+
+/// Publishes one stored book (metadata, commit, MESSAGE) through Sync Gateway; the caller holds
+/// the mirror's lock. A book whose record id is in use becomes `blocked`.
+pub(crate) async fn publish_one(st: &AppState, b: &BookRow) -> Result<(), Error> {
+    match Publisher::new(st).publish(b).await? {
+        Published::Done => Ok(()),
+        Published::Blocked => {
+            tracing::warn!("Library: {:?} was not published: its record id is in use", b.name);
+            Ok(())
+        }
+    }
 }
 
 /// What [`download`] got.
