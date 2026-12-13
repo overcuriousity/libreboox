@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT replaced_file FROM template_file WHERE id = ? AND deleted_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "name": "replaced_file",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "replaced_file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "2f5f0f4908ba90d394f736cd7d895b57b0a64d42aab92854514c87ad4ce2fb79"
+}

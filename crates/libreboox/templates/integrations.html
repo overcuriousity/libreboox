@@ -45,18 +45,7 @@
   </section>
   <section class="oc-stack" aria-labelledby="templates">
     <h2 class="oc-text-section" id="templates">Templates</h2>
-    <p class="oc-secondary">Files in this folder are public. The Template Hub serves them to anyone who knows this server's name.</p>
-    <form class="oc-form" id="templates-form" hx-post="/integrations/templates" hx-target="#integrations" hx-swap="outerHTML">
-      {{ source }}
-      {%- if let Some(e) = self.err("source") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="tpl-path">Folder on this server</label><input class="oc-input oc-mono" id="tpl-path" name="path" value="{{ path }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      {%- if let Some(e) = self.err("path") %}{{ e }}{% endif %}
-      {%- if let Some(s) = template_account %}{{ s }}{% endif %}
-      {%- if let Some(e) = self.err("account") %}{{ e }}{% endif %}
-      <div class="oc-field"><label for="tpl-dir">WebDAV folder</label><input class="oc-input oc-mono" id="tpl-dir" name="dir" value="{{ dir }}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button><button type="button" class="oc-btn" hx-post="/integrations/templates/test" hx-include="#templates-form" hx-target="#templates-result" hx-swap="innerHTML">Test</button></div>
-      <div id="templates-result"></div>
-    </form>
+    <p><a href="/integrations/templates">Templates</a> <span class="oc-secondary">{{ templates }}</span></p>
   </section>
   <section class="oc-stack" aria-labelledby="ai">
     <h2 class="oc-text-section" id="ai">AI</h2>

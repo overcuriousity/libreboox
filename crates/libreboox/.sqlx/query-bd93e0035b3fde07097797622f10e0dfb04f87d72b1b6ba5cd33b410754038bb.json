@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO template_file (name, file, size, md5, uploaded_at, width, height)\n                     VALUES (?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 7
+    },
+    "nullable": []
+  },
+  "hash": "bd93e0035b3fde07097797622f10e0dfb04f87d72b1b6ba5cd33b410754038bb"
+}

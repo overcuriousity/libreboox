@@ -1,0 +1,54 @@
+<div id="templates" class="oc-columns oc-stack">
+  <nav class="oc-secondary lb-crumb" aria-label="Breadcrumb"><a href="/integrations">Integrations</a> › Templates</nav>
+  <div class="oc-page-head"><h1 class="oc-text-page">Templates</h1></div>
+  <p class="oc-secondary">PDF or PNG. They appear in the tablet's Template Hub. Anyone who knows this server's address can download them.</p>
+  <form class="lb-drop" hx-post="/integrations/templates/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-target="#templates" hx-swap="outerHTML">
+    <label class="lb-drop__zone" for="tpl-files"><span>Drop files here or</span> <span class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Upload templates</span></span><span class="oc-secondary">At most 64 MiB each.</span></label>
+    <input class="lb-drop__input" id="tpl-files" type="file" name="file" multiple accept=".pdf,.png,application/pdf,image/png">
+  </form>
+  {%- if items.is_empty() %}
+  <div class="oc-empty"><p>No templates yet. Upload PDF or PNG files above.</p></div>
+  {%- else %}
+  <ul class="oc-list lb-list" role="list" aria-label="Templates">
+  {%- for t in items %}
+    <li class="oc-list__item">
+      {%- if t.png %}
+      <img class="lb-thumb" src="{{ t.inline }}" alt="" width="42" height="56" loading="lazy">
+      {%- else %}
+      <span class="lb-thumb lb-thumb--pdf" aria-hidden="true">PDF</span>
+      {%- endif %}
+      <div class="oc-list__main oc-stack lb-tight">
+        <span class="oc-list__title lb-break">{{ t.title }}</span>
+        <span class="oc-secondary">{{ t.facts }}</span>
+      </div>
+      <span class="oc-row lb-actions">
+        {%- if t.png %}<button type="button" class="oc-btn" data-oc-dialog-open="tpl-preview-{{ t.n }}">Preview</button>{% else %}<a class="oc-btn" href="{{ t.inline }}" target="_blank" rel="noopener">Preview</a>{% endif %}
+        <a class="oc-btn" href="{{ t.download }}" download>Download</a>
+        <button type="button" class="oc-btn oc-btn--danger" hx-post="{{ t.delete }}" hx-target="#templates" hx-swap="outerHTML">Delete</button>
+      </span>
+      {%- if t.png %}
+      <dialog id="tpl-preview-{{ t.n }}" class="oc-dialog" aria-labelledby="tpl-preview-{{ t.n }}-title">
+        <h2 class="oc-dialog__title" id="tpl-preview-{{ t.n }}-title">{{ t.title }}</h2>
+        <div class="oc-dialog__body"><img class="lb-preview" src="{{ t.inline }}" alt="{{ t.title }}" loading="lazy"></div>
+        <div class="oc-dialog__actions"><button type="button" class="oc-btn" data-oc-dialog-close>Close</button></div>
+      </dialog>
+      {%- endif %}
+    </li>
+  {%- endfor %}
+  </ul>
+  {%- endif %}
+  {%- if !trashed.is_empty() %}
+  <details>
+    <summary>Deleted ({{ trashed.len() }})</summary>
+    <p class="oc-secondary">Deleted templates are kept for 30 days.</p>
+    <ul class="oc-list lb-list" role="list" aria-label="Deleted templates">
+    {%- for t in trashed %}
+      <li class="oc-list__item">
+        <div class="oc-list__main"><span class="oc-list__title lb-break">{{ t.title }}</span><span class="oc-secondary lb-break">{{ t.name }}</span></div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-post="{{ t.restore }}" hx-target="#templates" hx-swap="outerHTML">Restore</button></span>
+      </li>
+    {%- endfor %}
+    </ul>
+  </details>
+  {%- endif %}
+</div>

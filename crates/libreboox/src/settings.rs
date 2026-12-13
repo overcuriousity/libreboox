@@ -1,7 +1,6 @@
 //! Settings the owner edits in the web app (Integrations), kept in the `setting` table and cached.
 //! A reader gets an `Arc` snapshot, so a concurrent update is seen whole or not at all.
 
-use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
 use oc_kit::OcError;
@@ -11,19 +10,6 @@ use url::Url;
 
 use crate::error::Error;
 use crate::store::Store;
-
-/// Where the Template Hub lists templates from.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TemplateSource {
-    #[default]
-    None,
-    Local(PathBuf),
-    /// A Nextcloud folder, cached under `<data_dir>/templates-cache/` (see `boox::template_source`).
-    Nextcloud {
-        account: String,
-        dir: String,
-    },
-}
 
 /// A Nextcloud account. Its app password lives in its own row, never here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,7 +286,6 @@ impl LibrarySettings {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Integrations {
-    pub templates: TemplateSource,
     /// One NTP host replacing the default PTB hosts.
     pub ntp_override: Option<String>,
     /// Replaces the default `<public_url>/generate_204`.
@@ -310,7 +295,8 @@ pub struct Integrations {
     pub library: LibrarySettings,
 }
 
-const K_TEMPLATES: &str = "templates";
+/// The template source (before 2026.12.9); deleted on load, templates are uploads now.
+const K_OLD_TEMPLATES: &str = "templates";
 const K_NTP: &str = "ntp_override";
 const K_CAPTIVE: &str = "captive_portal_url";
 pub const K_NEXTCLOUD: &str = "nextcloud";
@@ -345,8 +331,6 @@ pub enum Field {
     NextcloudHttp,
     /// A new WebDAV account has the address and user of one already added.
     NextcloudDuplicate,
-    TemplatePath,
-    TemplateAccount,
     /// The AI endpoint is not an http or https address.
     AiEndpoint,
     /// An AI endpoint's id is empty, not a token or repeated (ids are made by libreboox).
@@ -503,24 +487,6 @@ impl Integrations {
         }
         self.ai.validate(&old.ai)?;
         self.library.validate(&self.nextcloud)?;
-        match &self.templates {
-            TemplateSource::None => {}
-            TemplateSource::Local(p) if !p.is_absolute() => {
-                return Err(invalid(
-                    Field::TemplatePath,
-                    format!("The template folder must be an absolute path; got {}.", p.display()),
-                ));
-            }
-            TemplateSource::Local(_) => {}
-            TemplateSource::Nextcloud { account, .. } => {
-                if !self.nextcloud.iter().any(|a| a.id == *account) {
-                    return Err(invalid(
-                        Field::TemplateAccount,
-                        "The template source names a WebDAV account that does not exist.".into(),
-                    ));
-                }
-            }
-        }
         Ok(())
     }
 }
@@ -767,6 +733,13 @@ impl Settings {
             .into_iter()
             .map(|r| (r.key, r.value))
             .collect();
+        if rows.iter().any(|(k, _)| k == K_OLD_TEMPLATES) {
+            sqlx::query!("DELETE FROM setting WHERE key = ?", K_OLD_TEMPLATES)
+                .execute(store.pool())
+                .await
+                .map_err(OcError::from)?;
+            tracing::info!("Dropped the old template source setting: templates are uploads now");
+        }
         let mut bad = Vec::new();
         if !rows.iter().any(|(k, _)| k == K_AI_KEY_CHECKED) {
             copy_legacy_key(store).await?;
@@ -778,7 +751,6 @@ impl Settings {
             Some(StoredAi::V1(v1)) => migrate_ai(store, v1).await?,
         };
         let integ = Integrations {
-            templates: decode(&rows, K_TEMPLATES, &mut bad).unwrap_or_default(),
             ntp_override: decode(&rows, K_NTP, &mut bad).flatten(),
             captive_portal_url: decode(&rows, K_CAPTIVE, &mut bad).flatten(),
             nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
@@ -823,7 +795,6 @@ impl Settings {
             }
             Ok(())
         };
-        put(K_TEMPLATES, old.templates != next.templates, serde_json::to_string(&next.templates))?;
         put(K_NTP, old.ntp_override != next.ntp_override, serde_json::to_string(&next.ntp_override))?;
         put(
             K_CAPTIVE,

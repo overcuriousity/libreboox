@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM template_file WHERE deleted_at IS NOT NULL AND deleted_at < ? RETURNING file AS \"file!\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "file!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "27488d3612923122702354f29c66985bb6672298f2adb0195fc4482b1717a587"
+}

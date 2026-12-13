@@ -10,6 +10,7 @@ mod requests;
 mod setup;
 mod status;
 mod tablet_apps;
+mod templates;
 
 use axum::Router;
 use axum::extract::FromRequestParts;
@@ -30,6 +31,7 @@ use crate::error::Error;
 
 pub(crate) use integrations::NO_PASSWORD;
 pub use integrations::{Accounts, Health};
+pub use templates::MAX_BATCH as TEMPLATE_BATCH;
 
 /// The one account's name on first start; Account can change it.
 pub const OWNER: &str = "owner";
@@ -124,6 +126,7 @@ pub fn routes() -> Router<AppState> {
         .merge(integrations::routes())
         .merge(ai::routes())
         .merge(tablet_apps::routes())
+        .merge(templates::routes())
         .merge(setup::routes())
         .merge(blocklist::routes())
         .merge(requests::routes())

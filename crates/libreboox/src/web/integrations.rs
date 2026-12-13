@@ -6,7 +6,6 @@
 //! Account state (working, failing) lives in memory only, so it reads "Not tested" after a restart.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use oc_kit::OcError;
-use oc_kit::ui::{Button, Html, HxAttrs, Icon, IconSize, Notice, Select};
+use oc_kit::ui::{Button, Html, HxAttrs, Icon, IconSize, Notice};
 use rand::RngExt;
 use serde::Deserialize;
 use url::Url;
@@ -25,7 +24,7 @@ use super::{Ctx, everyday, when};
 use crate::app::AppState;
 use crate::boox::cluster::DEFAULT_NTP;
 use crate::error::Error;
-use crate::settings::{Field, NextcloudAccount, TemplateSource};
+use crate::settings::{Field, NextcloudAccount};
 use crate::webdav::{Webdav, secret_id};
 
 mod library;
@@ -38,8 +37,6 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/webdav/{id}/test", post(test))
         .route("/integrations/webdav/{id}/remove", post(remove))
         .route("/integrations/webdav/{id}/restore", post(restore))
-        .route("/integrations/templates", post(save_templates))
-        .route("/integrations/templates/test", post(test_templates))
         .route("/integrations/tablet", post(save_tablet))
 }
 
@@ -110,7 +107,6 @@ impl Accounts {
 }
 
 pub(crate) const NO_PASSWORD: &str = "No password is stored. Replace it.";
-const USED_FOR_TEMPLATES: &str = "Used for templates. Change the template source first.";
 const USED_FOR_LIBRARY: &str = "This account is used by a library folder. Remove the folder first.";
 const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 
@@ -122,8 +118,6 @@ fn field_message(field: Field) -> (&'static str, &'static str) {
         Field::NextcloudUrl => ("url", "Use an http or https address."),
         Field::NextcloudHttp => ("url", "Use https. Plain http is accepted only for an address on your own network."),
         Field::NextcloudDuplicate => ("url", "This WebDAV account is added already."),
-        Field::TemplatePath => ("path", "Enter an absolute path, like /srv/templates."),
-        Field::TemplateAccount => ("account", "Choose a WebDAV account."),
         // Refused on the AI page only (`web::ai`).
         Field::AiEndpoint
         | Field::AiEndpointId
@@ -184,7 +178,6 @@ struct Row {
 /// What the forms hold when they are rendered again after a refusal (never a password).
 #[derive(Default)]
 struct Draft {
-    templates: Option<TemplatesForm>,
     tablet: Option<TabletForm>,
     library: library::LibraryDraft,
     /// The account whose new password was refused.
@@ -222,10 +215,8 @@ impl Draft {
 #[template(path = "integrations.html")]
 struct View {
     accounts: Vec<Row>,
-    source: Select,
-    template_account: Option<Select>,
-    path: String,
-    dir: String,
+    /// "4 templates on the Template Hub" or "No templates yet".
+    templates: String,
     captive: Html,
     captive_default: Html,
     ntp: String,
@@ -242,10 +233,6 @@ impl View {
     fn err(&self, name: &str) -> Option<Html> {
         self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
     }
-}
-
-fn select(name: &str, label: &str, options: Vec<(String, String)>, selected: &str) -> Select {
-    Select { name: name.into(), label: label.into(), options, selected: selected.into(), attrs: HxAttrs::new() }
 }
 
 async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
@@ -275,23 +262,14 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
             }
         })
         .collect::<Vec<_>>();
-    let options: Vec<(String, String)> = integ.nextcloud.iter().map(|a| (a.id.clone(), a.label.clone())).collect();
-    let tpl = d.templates.unwrap_or_else(|| TemplatesForm::from(&integ.templates));
     let tablet = d.tablet.unwrap_or_else(|| TabletForm {
         captive: integ.captive_portal_url.as_ref().map(|u| u.to_string()).unwrap_or_default(),
         ntp: integ.ntp_override.clone().unwrap_or_default(),
     });
-    let sources = [("none", "None"), ("local", "Folder on this server"), ("webdav", "WebDAV folder")]
-        .map(|(v, t)| (v.to_owned(), t.to_owned()))
-        .to_vec();
     let library = library::view(st, d.library, &d.errors).await?;
     Ok(View {
         lib: library,
-        template_account: (!options.is_empty())
-            .then(|| select("account", "WebDAV account", options, tpl.account.as_deref().unwrap_or(""))),
-        source: select("source", "Source", sources, &tpl.source),
-        path: tpl.path.unwrap_or_default(),
-        dir: tpl.dir.unwrap_or_default(),
+        templates: super::templates::summary(st).await?,
         accounts,
         captive: addr(&tablet.captive),
         captive_default: addr(&format!("{}/generate_204", st.cfg.base())),
@@ -453,17 +431,9 @@ async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -
     let integ = st.settings.current();
     let index = integ.nextcloud.iter().position(|a| a.id == id).ok_or_else(not_found)?;
     let a = integ.nextcloud[index].clone();
-    let used = |t: &TemplateSource| matches!(t, TemplateSource::Nextcloud { account, .. } if *account == id);
-    if used(&integ.templates) {
-        return answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]).await;
-    }
     let mut removed = st.accounts.0.removed.lock().await;
     match st.settings.update(&st.store, |i| i.nextcloud.retain(|x| x.id != id)).await {
         Ok(()) => {}
-        // The template source was pointed at it in the meantime.
-        Err(Error::Invalid { field: Field::TemplateAccount, .. }) => {
-            return answer(&st, Draft::error("remove", USED_FOR_TEMPLATES), vec![]).await;
-        }
         // A library folder uses it.
         Err(Error::Invalid { field: Field::LibraryDir, .. }) => {
             return answer(&st, Draft::error("remove", USED_FOR_LIBRARY), vec![]).await;
@@ -517,119 +487,6 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) 
         return Err(e);
     }
     answer(&st, Draft::default(), vec![]).await
-}
-
-#[derive(Deserialize, Default)]
-struct TemplatesForm {
-    source: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(default)]
-    account: Option<String>,
-    #[serde(default)]
-    dir: Option<String>,
-}
-
-impl From<&TemplateSource> for TemplatesForm {
-    fn from(t: &TemplateSource) -> Self {
-        match t {
-            TemplateSource::None => Self { source: "none".into(), ..Self::default() },
-            TemplateSource::Local(p) => {
-                Self { source: "local".into(), path: Some(p.display().to_string()), ..Self::default() }
-            }
-            TemplateSource::Nextcloud { account, dir } => Self {
-                source: "webdav".into(),
-                account: Some(account.clone()),
-                dir: Some(dir.clone()),
-                ..Self::default()
-            },
-        }
-    }
-}
-
-impl TemplatesForm {
-    /// The source the form names, or the input and message to show.
-    fn source(&self) -> Result<TemplateSource, (&'static str, &'static str)> {
-        let text = |o: &Option<String>| o.as_deref().unwrap_or("").trim().to_owned();
-        match self.source.as_str() {
-            "none" => Ok(TemplateSource::None),
-            "local" => match text(&self.path) {
-                p if p.is_empty() => Err(field_message(Field::TemplatePath)),
-                p => Ok(TemplateSource::Local(PathBuf::from(p))),
-            },
-            "webdav" => match text(&self.account) {
-                a if a.is_empty() => Err(field_message(Field::TemplateAccount)),
-                account => Ok(TemplateSource::Nextcloud { account, dir: text(&self.dir) }),
-            },
-            _ => Err(("source", "Choose a source.")),
-        }
-    }
-}
-
-async fn save_templates(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Form(f): Form<TemplatesForm>,
-) -> Result<Response, Error> {
-    let source = match f.source() {
-        Ok(s) => s,
-        Err((name, msg)) => {
-            let d = Draft { templates: Some(f), errors: vec![(name, msg.into())], ..Draft::default() };
-            return answer(&st, d, vec![]).await;
-        }
-    };
-    if let Err(e) = st.settings.update(&st.store, |i| i.templates = source).await {
-        let d = Draft { templates: Some(f), ..Draft::default() }.refused(e)?;
-        return answer(&st, d, vec![]).await;
-    }
-    answer(&st, Draft::default(), vec![done("Saved.".into())]).await
-}
-
-fn found(n: usize) -> Notice {
-    match n {
-        0 => Notice::warning("No PDF or PNG files found."),
-        1 => Notice::success("1 template found."),
-        n => Notice::success(format!("{n} templates found.")),
-    }
-}
-
-/// Tries the source in the form without saving it; answers one notice.
-async fn test_templates(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Form(f): Form<TemplatesForm>,
-) -> Result<Response, Error> {
-    let notice = match f.source() {
-        Err((_, msg)) => Notice::danger(msg),
-        Ok(TemplateSource::None) => Notice::info("No source chosen."),
-        Ok(TemplateSource::Local(p)) if !p.is_absolute() => Notice::danger(field_message(Field::TemplatePath).1),
-        Ok(TemplateSource::Local(p)) => {
-            if tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_dir()) {
-                found(crate::boox::template_source::list_local(&p).await.len())
-            } else {
-                Notice::danger("The folder cannot be read.")
-            }
-        }
-        Ok(TemplateSource::Nextcloud { account: id, dir }) => {
-            let a = account(&st, &id)?;
-            let listed = match client(&st, &a).await? {
-                Ok(dav) => dav.list(&dir).await.map_err(|e| e.to_string()),
-                Err(why) => Err(why),
-            };
-            let now = (st.store.clock)();
-            match listed {
-                Ok(files) => {
-                    st.accounts.record(&id, now, Ok(()));
-                    found(files.iter().filter(|f| crate::boox::template_source::format(&f.name).is_some()).count())
-                }
-                Err(why) => {
-                    st.accounts.record(&id, now, Err(why.clone()));
-                    Notice::danger(why)
-                }
-            }
-        }
-    };
-    Ok(Html::from(notice).into_response())
 }
 
 #[derive(Deserialize, Default)]

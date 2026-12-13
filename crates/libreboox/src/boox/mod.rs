@@ -13,7 +13,7 @@ pub mod oss;
 pub mod powers;
 pub mod sinks;
 pub mod sync;
-pub mod template_source;
+pub mod template_store;
 pub mod templates;
 
 use std::sync::Arc;

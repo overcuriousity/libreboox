@@ -773,8 +773,8 @@ async fn integrations_requires_sign_in() {
         "/integrations/webdav/password",
         "/integrations/webdav/x/remove",
         "/integrations/webdav/x/restore",
-        "/integrations/templates",
-        "/integrations/templates/test",
+        "/integrations/templates/upload",
+        "/integrations/templates/x.pdf/delete",
         "/integrations/tablet",
     ] {
         let res = h.post(uri, "label=a&url=http%3A%2F%2Fx%2F&user=u&password=p&ntp=x").await;
@@ -810,13 +810,6 @@ async fn added_account_password_is_never_rendered() {
     seen.push(h.page("/integrations").await);
     seen.push(h.fragment(&format!("/integrations/webdav/{id}/test"), "").await);
     seen.push(h.fragment("/integrations/webdav/password", &form(&[("id", &id), ("password", APP_PASSWORD)])).await);
-    seen.push(
-        h.fragment(
-            "/integrations/templates/test",
-            &form(&[("source", "webdav"), ("account", &id), ("dir", "Templates")]),
-        )
-        .await,
-    );
     seen.push(h.page("/integrations").await);
     // A failed add (bad address) does not echo the password it was given either.
     seen.push(
@@ -829,7 +822,6 @@ async fn added_account_password_is_never_rendered() {
     let page = &seen[1];
     assert!(page.contains("Home") && page.contains("ann"), "{page}");
     assert!(seen[2].contains("Working"), "{}", seen[2]);
-    assert!(seen[4].contains("2 templates"), "{}", seen[4]);
     for html in &seen {
         assert!(!html.contains(APP_PASSWORD) && !html.contains("Zq7"), "{html}");
         assert!(!html.contains("other-Secret-77"), "{html}");
@@ -899,20 +891,6 @@ async fn remove_then_undo_keeps_secret() {
 }
 
 #[tokio::test]
-async fn removing_the_template_account_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let id = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
-    h.fragment("/integrations/templates", &form(&[("source", "webdav"), ("account", &id), ("dir", "Templates")])).await;
-    let html = h.fragment(&format!("/integrations/webdav/{id}/remove"), "").await;
-    assert!(html.contains("Used for templates. Change the template source first."), "{html}");
-    assert_eq!(h.settings.current().nextcloud.len(), 1);
-    // Other settings still save.
-    h.fragment("/integrations/tablet", &form(&[("captive", ""), ("ntp", "ntp.example.org")])).await;
-    assert_eq!(h.settings.current().ntp_override.as_deref(), Some("ntp.example.org"));
-}
-
-#[tokio::test]
 async fn a_restart_during_the_undo_window_leaves_no_orphan_secret() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
@@ -927,34 +905,6 @@ async fn a_restart_during_the_undo_window_leaves_no_orphan_secret() {
 }
 
 #[tokio::test]
-async fn template_source_switch_applies_to_hub() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let t = dir.path().join("tpl");
-    std::fs::create_dir(&t).unwrap();
-    std::fs::write(t.join("Weekly.pdf"), b"x").unwrap();
-    std::fs::write(t.join("Dots.png"), b"x").unwrap();
-    std::fs::write(t.join("notes.txt"), b"x").unwrap();
-    let hub = || async {
-        let r = Request::get("/templates/hub").header(header::HOST, HOST).body(Body::empty()).unwrap();
-        text(h.send(r).await).await
-    };
-    assert!(!hub().await.contains("Weekly.pdf"));
-
-    let path = t.to_str().unwrap();
-    let html = h.fragment("/integrations/templates/test", &form(&[("source", "local"), ("path", path)])).await;
-    assert!(html.contains("2 templates"), "{html}");
-    h.fragment("/integrations/templates", &form(&[("source", "local"), ("path", path)])).await;
-    assert!(hub().await.contains("Weekly.pdf"));
-    let page = h.page("/integrations").await;
-    assert!(page.contains(path), "the saved folder is shown: {page}");
-
-    h.fragment("/integrations/templates", &form(&[("source", "none")])).await;
-    assert!(!hub().await.contains("Weekly.pdf"));
-    assert_eq!(h.settings.current().templates, libreboox::settings::TemplateSource::None);
-}
-
-#[tokio::test]
 async fn invalid_values_are_shown_at_their_field() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
@@ -962,8 +912,6 @@ async fn invalid_values_are_shown_at_their_field() {
     assert!(html.contains("Use an http or https address."), "{html}");
     let html = h.fragment("/integrations/tablet", &form(&[("captive", ""), ("ntp", "ntp.example.org/x")])).await;
     assert!(html.contains("Enter a host name or address"), "{html}");
-    let html = h.fragment("/integrations/templates", &form(&[("source", "local"), ("path", "relative/dir")])).await;
-    assert!(html.contains("Enter an absolute path"), "{html}");
     let html = h
         .fragment(
             "/integrations/library/picker/account",
@@ -1018,15 +966,6 @@ async fn a_refused_add_does_not_echo_url_credentials() {
         )
         .await;
     assert!(html.contains("Plain http is accepted only for an address on your own network."), "{html}");
-}
-
-/// The template folder's files are served to anyone who knows the host name; the page says so.
-#[tokio::test]
-async fn the_page_says_template_files_are_public() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let page = h.page("/integrations").await;
-    assert!(page.contains("Files in this folder are public."), "{page}");
 }
 
 async fn grant_count(h: &Harness) -> i64 {

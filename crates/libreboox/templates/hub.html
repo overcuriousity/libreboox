@@ -11,8 +11,7 @@
 <main>
 <h1>{{ c.heading }}</h1>
 <p id="no-bridge" class="note" hidden>{{ c.no_bridge }}</p>
-{% if stale %}<p class="note">{{ c.stale }}</p>
-{% endif %}{% if items.is_empty() %}<p>{{ c.empty }}</p>
+{% if items.is_empty() %}<p>{{ c.empty }}</p>
 {% else %}<p>{{ c.intro }}</p>
 <ul>
 {% for i in items %}<li><span class="name">{{ i.title|safe }}</span><button type="button" id="{{ i.id }}" data-library="{{ i.library|safe }}" aria-live="polite">{{ c.add }}</button></li>

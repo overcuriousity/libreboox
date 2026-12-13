@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE template_file SET file = ?, size = ?, md5 = ?, uploaded_at = ?, width = ?, height = ?,\n                       deleted_at = NULL, replaced_token = ?, replaced_file = ?, replaced_size = ?, replaced_md5 = ?,\n                       replaced_upload = ?, replaced_width = ?, replaced_height = ?, replaced_version = ?,\n                       replaced_at = ?\n                     WHERE name = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 16
+    },
+    "nullable": []
+  },
+  "hash": "a40925962446fa401f9e744b967c0702919ef2a2294be09cbc7d1a328209884f"
+}

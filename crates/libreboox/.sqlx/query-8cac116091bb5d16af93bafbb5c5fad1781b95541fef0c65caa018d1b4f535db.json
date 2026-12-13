@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT replaced_token FROM template_file WHERE replaced_at IS NOT NULL AND replaced_at < ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "replaced_token",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "replaced_token"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "8cac116091bb5d16af93bafbb5c5fad1781b95541fef0c65caa018d1b4f535db"
+}

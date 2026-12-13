@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT replaced_file FROM template_file\n             WHERE replaced_file IS NOT NULL AND (?1 IS NULL OR replaced_token = ?1)",
+  "describe": {
+    "columns": [
+      {
+        "name": "replaced_file",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "replaced_file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "c195bb35db9b625126edad4fe0c864ffa6cbce4b36b47b9f3b35f34c5c3e117f"
+}

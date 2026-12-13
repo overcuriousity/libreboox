@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT file, size, md5, uploaded_at, width, height, deleted_at, replaced_file\n               FROM template_file WHERE name = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "file",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "file"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "md5",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "md5"
+          }
+        }
+      },
+      {
+        "name": "uploaded_at",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "uploaded_at"
+          }
+        }
+      },
+      {
+        "name": "width",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "width"
+          }
+        }
+      },
+      {
+        "name": "height",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "height"
+          }
+        }
+      },
+      {
+        "name": "deleted_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "deleted_at"
+          }
+        }
+      },
+      {
+        "name": "replaced_file",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "template_file",
+            "name": "replaced_file"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "279c22043adf06043978e232c4075c79df8ed8a499d81bcdce494ed08f3a30bb"
+}
