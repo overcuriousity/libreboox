@@ -202,3 +202,91 @@ async fn translate_stream_lines_are_captured_without_the_bearer() {
     assert!(raw.contains("TranslationList"), "{raw}");
     assert!(!raw.contains(&h.bearer), "{raw}");
 }
+
+fn quick(keepalive_ms: u64, idle_ms: u64) -> libreboox::ai::client::Timings {
+    libreboox::ai::client::Timings {
+        keepalive: Duration::from_millis(keepalive_ms),
+        idle: Duration::from_millis(idle_ms),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn translate_stream_keeps_alive_while_waiting_for_the_upstream() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::with_timings(dir.path(), Some(&fake), quick(100, 5000)).await;
+    fake.script(Script::Delay(
+        Duration::from_millis(700),
+        Box::new(Script::Sse(vec!["Hallo".into()], Duration::from_millis(1))),
+    ));
+    let (_, _, b) =
+        h.call(Method::POST, STREAM, true, Some("application/json"), body("en", &["Hello"]).to_string()).await;
+    let lines = AiHarness::lines(&b);
+    let first = lines.iter().position(|l| texts(l) == ["Hallo"]).unwrap();
+    assert!(first >= 2, "keepalive lines come before the first token: {lines:?}");
+    for l in &lines[..first] {
+        assert_eq!(l["result_code"], 0);
+        assert_eq!(texts(l), [""]);
+    }
+    assert_eq!(texts(lines.last().unwrap()), ["Hallo"]);
+}
+
+#[tokio::test]
+async fn translate_stream_upstream_silence_is_100008() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::with_timings(dir.path(), Some(&fake), quick(100, 400)).await;
+    fake.script(Script::Hang);
+    let (_, _, b) =
+        h.call(Method::POST, STREAM, true, Some("application/json"), body("en", &["Hello"]).to_string()).await;
+    let last = AiHarness::lines(&b).pop().unwrap();
+    assert_eq!(last["result_code"], 100_008);
+    assert_eq!(last["data"]["ResponseMetadata"]["Error"]["Code"], "100008");
+}
+
+#[tokio::test]
+async fn translate_stream_hang_up_stops_the_upstream_call() {
+    use tower::ServiceExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, h) = setup(dir.path()).await;
+    fake.script(Script::Hang);
+    let r = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri(STREAM)
+        .header(header::HOST, support::harness::HOST)
+        .header(header::AUTHORIZATION, format!("Bearer {}", h.bearer))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(body("en", &["Hello"]).to_string()))
+        .unwrap();
+    let res = h.app.clone().oneshot(r).await.unwrap();
+    for _ in 0..100 {
+        if h.st.ai.upstream.available_permits() < 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.st.ai.upstream.available_permits(), 3, "the call holds a permit");
+    drop(res);
+    for _ in 0..100 {
+        if h.st.ai.upstream.available_permits() == 4 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the upstream call kept its permit after the tablet hung up");
+}
+
+#[tokio::test]
+async fn translate_blank_items_are_answered_empty_without_a_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fake, h) = setup(dir.path()).await;
+    fake.script(reply("B"));
+    let (_, v) = h.json(Method::POST, PLAIN, &body("en", &["", "b", "  "])).await;
+    assert_eq!(texts(&v), ["", "B", ""]);
+    assert_eq!(fake.calls().len(), 1);
+    let (_, _, b) =
+        h.call(Method::POST, STREAM, true, Some("application/json"), body("en", &["", " "]).to_string()).await;
+    assert_eq!(texts(AiHarness::lines(&b).last().unwrap()), ["", ""]);
+    assert_eq!(fake.calls().len(), 1);
+}

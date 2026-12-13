@@ -156,24 +156,39 @@ async fn run_stream(st: &AppState, job: &Job, up: &crate::ai::client::Upstream, 
         tx.line(&view(&done, None));
         return;
     }
-    for text in &job.items {
+    // When the last line went out; lines for a finished item wait out `LINE_EVERY` (the next line
+    // or the last one carries them).
+    let mut sent: Option<Instant> = None;
+    let n = job.items.len();
+    for (i, text) in job.items.iter().enumerate() {
+        let last = i + 1 == n;
         if text.trim().is_empty() {
             done.push(String::new());
-            if !tx.line(&view(&done, None)) {
-                return;
+            if last || due(sent) {
+                if !tx.line(&view(&done, None)) {
+                    return;
+                }
+                sent = Some(Instant::now());
             }
             continue;
         }
-        let permit = tokio::select! {
-            p = st.ai.upstream.acquire() => p,
-            () = tx.closed() => return,
-        };
-        let Ok(_permit) = permit else { return };
+        // The permit wait and the call's headers can take long: keepalive lines go out meanwhile.
         let chat = job.request(model, text);
-        let opened = tokio::select! {
-            r = st.ai.client.chat_stream(up, &chat) => r,
-            () = tx.closed() => return,
+        let open = async {
+            let permit = st.ai.upstream.acquire().await.ok()?;
+            Some((permit, st.ai.client.chat_stream(up, &chat).await))
         };
+        let mut open = pin!(open);
+        let opened = loop {
+            tokio::select! {
+                () = tx.closed() => return,
+                () = sleep_until(tx.next_keepalive()) => {
+                    if !tx.line(&view(&done, Some(""))) { return; }
+                }
+                r = &mut open => break r,
+            }
+        };
+        let Some((_permit, opened)) = opened else { return };
         let upstream = match opened {
             Ok(s) => s,
             Err(e) => {
@@ -184,8 +199,7 @@ async fn run_stream(st: &AppState, job: &Job, up: &crate::ai::client::Upstream, 
         };
         let mut upstream = pin!(upstream);
         let mut current = String::new();
-        // When the last chunk line went out, and whether a chunk is still unsent.
-        let mut sent: Option<Instant> = None;
+        // Whether a chunk is still unsent.
         let mut dirty = false;
         loop {
             let flush_at = sent.map_or_else(Instant::now, |t| t + LINE_EVERY);
@@ -215,8 +229,16 @@ async fn run_stream(st: &AppState, job: &Job, up: &crate::ai::client::Upstream, 
             }
         }
         done.push(current);
-        if !tx.line(&view(&done, None)) {
-            return;
+        if last || due(sent) {
+            if !tx.line(&view(&done, None)) {
+                return;
+            }
+            sent = Some(Instant::now());
         }
     }
+}
+
+/// Whether a line may go out now: none yet, or the last one is at least `LINE_EVERY` old.
+fn due(sent: Option<Instant>) -> bool {
+    sent.is_none_or(|t| t.elapsed() >= LINE_EVERY)
 }
