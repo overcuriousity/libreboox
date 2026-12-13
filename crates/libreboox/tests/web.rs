@@ -1183,6 +1183,66 @@ async fn library_add_remove_dir() {
 }
 
 #[tokio::test]
+async fn remove_keep_books_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.add_dir(&acc, "books", false).await;
+    h.add_dir(&acc, "more", false).await;
+    h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
+    let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
+    // No choice sent, and "keep" sent: the folder goes, its books stay, nothing is queued.
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[0]), "").await;
+    assert!(html.contains("Books already in the library stay there."), "{html}");
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[1]), &form(&[("books", "keep")])).await;
+    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert!(h.settings.current().library.dirs.is_empty());
+    assert!(h.store.removals().await.unwrap().is_empty());
+    assert_eq!(h.store.recent_books(20).await.unwrap().len(), 1);
+    assert!(!html.contains("Removing books"), "{html}");
+}
+
+#[tokio::test]
+async fn web_remove_dialog_two_choices() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", "https://cloud.example/remote.php/dav/files/ann/", APP_PASSWORD).await;
+    h.add_dir(&acc, "books", true).await;
+    let id = h.settings.current().library.dirs[0].id.clone();
+    let page = h.page("/integrations").await;
+    let lib = library_section(&page);
+    assert!(lib.contains("Remove folder, keep books"), "{lib}");
+    assert!(lib.contains("Remove folder and its books"), "{lib}");
+    assert!(
+        lib.contains(
+            "They disappear from the tablet's Library; their annotations are deleted too. Nothing is deleted on the WebDAV server."
+        ),
+        "{lib}"
+    );
+    assert!(lib.contains(r#"name="books" value="keep""#), "{lib}");
+    assert!(lib.contains(r#"name="books" value="remove""#), "{lib}");
+    // Anything else is refused.
+    let res = h.post(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "all")])).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
+    // "remove" queues one removal with the folder's account, path and subfolders.
+    let html = h.fragment(&format!("/integrations/library/dirs/{id}/remove"), &form(&[("books", "remove")])).await;
+    assert!(h.settings.current().library.dirs.is_empty());
+    let rows = h.store.removals().await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].account.as_str(), rows[0].path.as_str(), rows[0].subfolders), (acc.as_str(), "books", true));
+    assert!(html.contains("Removing books…"), "{html}");
+    let res = h.get("/integrations/library/status").await;
+    let status = text(res).await;
+    assert!(status.contains("Removing books…"), "{status}");
+    assert!(status.contains("hx-trigger=\"every 3s\""), "the status polls until done: {status}");
+    // Once the removal is done the note is gone.
+    h.store.delete_removal(&rows[0].id).await.unwrap();
+    let status = text(h.get("/integrations/library/status").await).await;
+    assert!(!status.contains("Removing books"), "{status}");
+}
+
+#[tokio::test]
 async fn library_rejects_bad_input() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;

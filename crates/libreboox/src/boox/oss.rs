@@ -748,6 +748,35 @@ pub async fn list_prefix(st: &AppState, prefix: &str, max: usize) -> Result<Vec<
     Ok(out)
 }
 
+/// Deletes every stored object whose key starts with `prefix` (rows and files), under the same
+/// commit lock as an upload or a `DELETE`, in batches. `prefix` must name a folder of this
+/// installation's own store (`<uid>/…/`). Returns how many objects were deleted.
+pub async fn delete_own_prefix(st: &AppState, prefix: &str) -> Result<usize, Error> {
+    let own = format!("{}/", st.store.uid());
+    if !prefix.starts_with(&own) || prefix.len() <= own.len() || !prefix.ends_with('/') {
+        return Err(OcError::internal("a prefix to delete is not a folder of this installation").into());
+    }
+    let blobs = root(&st.cfg.data_dir);
+    let upper = prefix_upper(prefix);
+    let mut n = 0;
+    loop {
+        let _commit = COMMIT.lock().await;
+        let rows = st.store.list_blobs(prefix, upper.as_deref(), "", LIST_BATCH).await?;
+        if rows.is_empty() {
+            return Ok(n);
+        }
+        for r in rows {
+            if let Some(file) = st.store.delete_blob(&r.key).await?
+                && let Err(e) = tokio::fs::remove_file(blobs.join(file)).await
+                && e.kind() != ErrorKind::NotFound
+            {
+                tracing::warn!("cannot remove a deleted object's file: {e}");
+            }
+            n += 1;
+        }
+    }
+}
+
 /// Copies the stored object `key` into a fresh file in `blobs/tmp/` (see [`tmp_path`]) and returns
 /// it with the copy's SHA-256 (hex). `Ok(None)` for an object that is not stored. The file is opened
 /// under the commit lock and copied after it, so a concurrent replace cannot mix two versions.

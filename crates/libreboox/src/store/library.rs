@@ -1,7 +1,7 @@
 //! The library mirror's journal: books published from WebDAV directories, what each remote file
 //! was when last seen, and each directory's last check; for write-back, each book's ink signatures,
-//! each copy written back, the tablet's page-name maps and the Gateway feeds' checkpoints. Times are
-//! Unix milliseconds.
+//! each copy written back, the tablet's page-name maps and the Gateway feeds' checkpoints; folders
+//! removed together with their books. Times are Unix milliseconds.
 
 use oc_kit::OcError;
 
@@ -82,6 +82,16 @@ pub struct WriteRow {
 pub struct NoteMap {
     pub map_json: String,
     pub updated_at: i64,
+}
+
+/// A folder removed together with its books, until they are all removed (`library::removal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemovalRow {
+    pub id: String,
+    pub account: String,
+    pub path: String,
+    pub subfolders: bool,
+    pub requested_at: i64,
 }
 
 impl Store {
@@ -427,6 +437,100 @@ impl Store {
         .execute(self.pool())
         .await
         .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    pub async fn insert_removal(&self, r: &RemovalRow) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_removal (id, account, path, subfolders, requested_at) VALUES (?, ?, ?, ?, ?)",
+            r.id,
+            r.account,
+            r.path,
+            r.subfolders,
+            r.requested_at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Pending removals, oldest first.
+    pub async fn removals(&self) -> Result<Vec<RemovalRow>, Error> {
+        sqlx::query_as!(
+            RemovalRow,
+            r#"SELECT id AS "id!", account, path, subfolders AS "subfolders: bool", requested_at
+               FROM library_removal ORDER BY requested_at, id"#
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    pub async fn delete_removal(&self, id: &str) -> Result<(), Error> {
+        sqlx::query!("DELETE FROM library_removal WHERE id = ?", id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Every remote file of `account` as last seen (books and skipped files), by path.
+    pub async fn library_files_of(&self, account: &str) -> Result<Vec<FileRow>, Error> {
+        sqlx::query_as!(
+            FileRow,
+            r#"SELECT account AS "account!", path AS "path!", size, etag, modified, sha256, note, seen_at
+               FROM library_file WHERE account = ? ORDER BY path"#,
+            account
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
+    }
+
+    /// Forgets one remote file: its `library_file` row and its write-back row.
+    pub async fn forget_library_file(&self, account: &str, path: &str) -> Result<(), Error> {
+        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM library_write WHERE account = ? AND path = ?", account, path)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM library_file WHERE account = ? AND path = ?", account, path)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        tx.commit().await.map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Forgets a book: the rows of every file holding its bytes, its write-back and page-map rows,
+    /// then the book itself. The same bytes seen again later become a new book.
+    pub async fn forget_book(&self, book_id: &str) -> Result<(), Error> {
+        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        sqlx::query!(
+            "DELETE FROM library_write WHERE book_id = ?1 OR (account, path) IN (SELECT f.account, f.path
+               FROM library_file f JOIN library_book b ON b.sha256 = f.sha256 WHERE b.book_id = ?1)",
+            book_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(OcError::from)?;
+        sqlx::query!(
+            "DELETE FROM library_file WHERE sha256 = (SELECT sha256 FROM library_book WHERE book_id = ?)",
+            book_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM reader_note_map WHERE book_id = ?", book_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        sqlx::query!("DELETE FROM library_book WHERE book_id = ?", book_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(OcError::from)?;
+        tx.commit().await.map_err(OcError::from)?;
         Ok(())
     }
 }

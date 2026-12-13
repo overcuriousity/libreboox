@@ -17,6 +17,7 @@ use super::{AddDraft, AddForm, Ctx, Draft, Error, addr, answer, client, create_a
 use crate::app::AppState;
 use crate::library::mirror::is_note;
 use crate::settings::{Integrations, LibraryDir, LibraryMode, normalize_dir_path};
+use crate::store::library::RemovalRow;
 use crate::webdav::WebdavError;
 
 /// What the owner is told when a folder is switched to write-back.
@@ -76,6 +77,8 @@ struct BookLine {
 #[template(path = "library_status.html")]
 struct StatusView {
     checking: bool,
+    /// A folder's books are still being removed.
+    removing: bool,
     lines: Vec<StatusLine>,
     books: Vec<BookLine>,
     skipped: Vec<String>,
@@ -152,7 +155,8 @@ async fn status_html(st: &AppState, checking: bool) -> Result<Html, Error> {
     if blocked > 0 {
         skipped.push(format!("{blocked} record already used on the tablet"));
     }
-    Ok(Html::render(&StatusView { checking: checking || st.library.running(), lines, books, skipped }))
+    let removing = !st.store.removals().await?.is_empty();
+    Ok(Html::render(&StatusView { checking: checking || st.library.running(), removing, lines, books, skipped }))
 }
 
 pub(super) async fn view(st: &AppState, d: LibraryDraft) -> Result<LibraryView, Error> {
@@ -450,12 +454,44 @@ async fn subfolders(
     answer(&st, Draft::default(), vec![]).await
 }
 
-async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+#[derive(Deserialize, Default)]
+struct RemoveForm {
+    /// `keep` (also when missing) or `remove`.
+    #[serde(default)]
+    books: Option<String>,
+}
+
+/// Removes a folder. With `books=remove` its books are queued for removal (`library::removal`, run
+/// by the mirror's minute tick); the folder leaves the settings first, so the removal never sees it
+/// still listed.
+async fn remove(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    Path(id): Path<String>,
+    Form(f): Form<RemoveForm>,
+) -> Result<Response, Error> {
+    let with_books = match f.books.as_deref() {
+        None | Some("keep") => false,
+        Some("remove") => true,
+        Some(_) => return Err(bad_request("Unknown choice.")),
+    };
     let integ = st.settings.current();
     let dir = integ.library.dirs.iter().find(|d| d.id == id).cloned().ok_or_else(not_found)?;
     st.settings.update(&st.store, |i| i.library.dirs.retain(|d| d.id != id)).await?;
     let label = integ.nextcloud.iter().find(|a| a.id == dir.account).map_or(dir.account.as_str(), |a| a.label.as_str());
-    let text = format!("Removed '{label} · /{}'. Books already in the library stay there.", dir.path);
+    let text = if with_books {
+        let row = RemovalRow {
+            id: dir.id.clone(),
+            account: dir.account.clone(),
+            path: dir.path.clone(),
+            subfolders: dir.subfolders,
+            requested_at: st.store.now().saturating_mul(1000),
+        };
+        st.store.insert_removal(&row).await?;
+        format!("Removed '{label} · /{}'. Its books leave the tablet's Library within a minute or two.", dir.path)
+    } else {
+        format!("Removed '{label} · /{}'. Books already in the library stay there.", dir.path)
+    };
     answer(&st, Draft::default(), vec![done(text)]).await
 }
 

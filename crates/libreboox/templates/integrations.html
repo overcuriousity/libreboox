@@ -57,7 +57,15 @@
     <td>{{ d.label }} · <span class="oc-mono">{{ d.path }}</span></td>
     <td><input type="checkbox" id="lib-sub-{{ d.id }}" name="subfolders" aria-label="Include subfolders" aria-describedby="lib-sub-hint-{{ d.id }}"{% if d.subfolders %} checked{% endif %} hx-post="/integrations/library/dirs/{{ d.id }}/subfolders" hx-trigger="change" hx-target="#integrations" hx-swap="outerHTML"> <span class="oc-secondary" id="lib-sub-hint-{{ d.id }}">Also read every folder inside it.</span></td>
     <td><select class="oc-input" id="lib-mode-{{ d.id }}" name="mode" aria-label="Mode" data-oc-menu hx-post="/integrations/library/dirs/{{ d.id }}/mode" hx-trigger="change" hx-target="#integrations" hx-swap="outerHTML"><option value="read_only"{% if !d.write_back %} selected{% endif %}>Read only</option><option value="write_back"{% if d.write_back %} selected{% endif %}>Annotations go into the file</option></select>{% if d.write_back %} <span class="oc-secondary">The PDFs in this folder get your handwriting as annotations. Others with access see it.</span>{% endif %}</td>
-    <td class="oc-col-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/library/dirs/{{ d.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button></td>
+    <td class="oc-col-actions">
+      <details>
+        <summary>Remove</summary>
+        <form class="oc-form" hx-post="/integrations/library/dirs/{{ d.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">
+          <div class="oc-form__actions"><button type="submit" class="oc-btn" name="books" value="keep">Remove folder, keep books</button><button type="submit" class="oc-btn oc-btn--danger" name="books" value="remove" aria-describedby="lib-remove-hint-{{ d.id }}">Remove folder and its books</button></div>
+          <span class="oc-secondary" id="lib-remove-hint-{{ d.id }}">They disappear from the tablet's Library; their annotations are deleted too. Nothing is deleted on the WebDAV server.</span>
+        </form>
+      </details>
+    </td>
     </tr>
     {%- endfor %}
     </tbody>
