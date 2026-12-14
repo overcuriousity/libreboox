@@ -122,13 +122,16 @@ check_server() {
   fi
 
   # Note pages, thumbnails and books reach the blob store as PUTs of several MB: nginx must pass
-  # them (client_max_body_size 0). An unsigned 8 MiB PUT has to reach libreboox, which refuses it.
+  # them (client_max_body_size 0). An 8 MiB PUT with a made-up OSS signature goes to libreboox's
+  # blob store, which refuses it with 403; a 413 here comes from a proxy in front of libreboox.
   head -c 8388608 /dev/zero >"$tmp/big"
-  code=$(get -X PUT --data-binary @"$tmp/big" -H 'Content-Type: application/octet-stream' "$base/check-deploy/size.bin")
+  code=$(get -X PUT --data-binary @"$tmp/big" -H 'Content-Type: application/octet-stream' \
+    -H 'Authorization: OSS check-deploy:size' -H "Date: $(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S GMT')" \
+    "$base/check-deploy/size.bin")
   case "$code" in
-    413) fail "an 8 MiB upload answers 413 from nginx: set client_max_body_size 0 in location / (deploy/nginx.conf)" ;;
-    '' | 000 | 502 | 504) fail "an 8 MiB upload got ${code:-no answer} $(head -c 120 "$tmp/err")" ;;
-    *) ok "an 8 MiB upload reaches libreboox ($code)" ;;
+    403) ok "an 8 MiB upload reaches libreboox's blob store" ;;
+    413) fail "an 8 MiB upload answers 413: nginx needs client_max_body_size 0 in location / (deploy/nginx.conf)" ;;
+    *) fail "an 8 MiB upload to the blob store answers ${code:-no answer}, not 403 $(head -c 120 "$tmp/err")" ;;
   esac
 
   # HTTP/1.1, because a WebSocket upgrade does not cross HTTP/2.
