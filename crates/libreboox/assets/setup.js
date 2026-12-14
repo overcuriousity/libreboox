@@ -165,10 +165,9 @@ function progress(e) {
       line(e.title).dataset.step = e.id;
       break;
     }
-    case "passed":
-    case "skipped": {
+    case "passed": {
       const li = [...log.querySelectorAll("li")].reverse().find((x) => x.dataset.step === e.id);
-      if (li) li.textContent = `${li.textContent}: ${e.type === "passed" ? "done" : "skipped"}`;
+      if (li) li.textContent = `${li.textContent}: done`;
       break;
     }
     case "info":
@@ -201,11 +200,8 @@ function finished(r, mode) {
       r.signedIn === true
         ? "Done. The tablet restarted and signed in to libreboox. The companion switches USB debugging off after the restart."
         : "Done, but the tablet has not signed in to libreboox within 5 minutes. Check that it restarted and is on Wi-Fi, then open libreboox Companion on it to see why.";
-  } else if (mode === "update") {
-    text = "Done. The tablet restarts with the new companion, which switches USB debugging off after the restart.";
   } else {
-    text = "Done. Undo restored what setup changed; the tablet restarts and the companion switches USB debugging off.";
-    if (!r.serverUpdated) text += " libreboox did not answer, so its record was not updated: run Undo again once it is reachable.";
+    text = "Done. The tablet restarts with the new companion, which switches USB debugging off after the restart.";
   }
   el("runner-done-text").textContent = text;
   show("runner-done");
@@ -303,7 +299,7 @@ function hex(buf) {
 
 /**
  * The runner's `server`. A rejected or timed-out fetch is a transport failure ("unreachable",
- * status 0); any answer has its status. The runner reads the report answer itself.
+ * status 0); any answer has its status.
  */
 function server() {
   const get = (path, ms = FETCH_MS) => fetch(API + path, { cache: "no-store", signal: AbortSignal.timeout(ms) });
@@ -317,19 +313,10 @@ function server() {
           cache: "no-store",
           signal: AbortSignal.timeout(FETCH_MS),
         });
-        return { status: res.status, text: await res.text() };
+        return { status: res.status };
       } catch {
-        return { status: 0, text: "" };
+        return { status: 0 };
       }
-    },
-    async record(id) {
-      // Rejects when libreboox cannot be reached, and with `status` for an answer other than 200
-      // or 404; null for 404 (no record).
-      const res = await get(`record/${encodeURIComponent(id)}`);
-      const text = await res.text();
-      if (res.status === 404) return null;
-      if (res.status !== 200) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
-      return text;
     },
     async enrollCode() {
       const res = await fetch(`${API}enroll-code`, {

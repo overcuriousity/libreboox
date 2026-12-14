@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! USB setup: setup sessions and codes, the step list in both encodings, reports and the setup
-//! record, `signed-in`, and the owner's Set up tablet page, through the finished app.
+//! USB setup: setup sessions and codes, the step list in both encodings, reports and what libreboox
+//! keeps per tablet, `signed-in`, and the owner's Set up tablet page, through the finished app.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,6 @@ use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use libreboox::app::{AppState, build};
-use libreboox::setup::record;
 use libreboox::setup::steps::{self, Action, Expect, Mode, StepList};
 use libreboox::store::Store;
 use libreboox::tablet_apps::AppKind;
@@ -187,12 +186,12 @@ async fn steps_per_mode_match_the_spec() {
     let code = h.new_code().await;
 
     let setup = h.steps("setup", Auth::Code(&code)).await;
-    assert_eq!(setup.version, 1);
+    assert_eq!(setup.version, 2);
     assert_eq!(setup.mode, Mode::Setup);
     let mut want: Vec<&str> =
-        vec!["check", "install-companion", "enable-companion", "whoami", "record-guard", "grant", "provision"];
+        vec!["check", "install-companion", "enable-companion", "whoami", "grant", "provision"];
     want.extend(DISABLE);
-    want.extend(["save-record", "finish", "reboot"]);
+    want.extend(["finish", "reboot"]);
     assert_eq!(ids(&setup), want);
     // Nothing but the companion is installed, and no step sets up a VPN or DNS app (owner decision
     // 2026-12-12: the owner blocks BOOX hosts with a firewall or DNS blocker of their choice).
@@ -215,17 +214,14 @@ async fn steps_per_mode_match_the_spec() {
     let update = h.steps("update", Auth::Cookie).await;
     assert_eq!(
         ids(&update),
-        ["check", "install-companion", "enable-companion", "whoami", "record-guard", "grant", "finish", "reboot"]
+        ["check", "install-companion", "enable-companion", "whoami", "grant", "finish", "reboot"]
     );
-    // The guard: no command of its own (the runner reads the tablet's copy and libreboox's).
-    let guard = setup.steps.iter().find(|s| s.id == "record-guard").unwrap();
-    assert!(matches!(guard.action, Action::Guard));
-    assert!(steps::commands(guard).is_empty());
-    let undo = h.steps("undo", Auth::Cookie).await;
-    assert_eq!(ids(&undo), ["whoami", "restore", "save-record", "finish", "reboot"]);
+    // No Undo any more (owner decision 2026-12-14): the companion's Unenroll is the only way back.
+    let (s, _) = h.json(Method::GET, "/api/v1/setup/steps?mode=undo", Auth::Cookie, None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
 
     // `finish` is the last provider call of every mode, followed only by the reboot.
-    for l in [&setup, &update, &undo] {
+    for l in [&setup, &update] {
         let n = l.steps.len();
         assert!(matches!(&l.steps[n - 2].action, Action::Provider { method, .. } if method == "finish"));
         assert!(matches!(l.steps[n - 1].action, Action::Reboot { .. }));
@@ -238,12 +234,10 @@ async fn steps_per_mode_match_the_spec() {
     // Only Setup waits for the sign-in after the reboot.
     assert!(matches!(setup.steps.last().unwrap().action, Action::Reboot { wait: true, .. }));
     assert!(matches!(update.steps.last().unwrap().action, Action::Reboot { wait: false, .. }));
-    assert!(matches!(undo.steps.last().unwrap().action, Action::Reboot { wait: false, .. }));
 
-    // Every step checks something, except the reboot (the dropped connection is its result),
-    // restore (each record entry checks itself) and the record guard (the runner decides).
-    for s in setup.steps.iter().chain(&update.steps).chain(&undo.steps) {
-        let free = matches!(s.action, Action::Reboot { .. } | Action::Restore | Action::Guard);
+    // Every step checks something, except the reboot (the dropped connection is its result).
+    for s in setup.steps.iter().chain(&update.steps) {
+        let free = matches!(s.action, Action::Reboot { .. });
         assert_eq!(s.check.expect == Expect::None, free, "{}", s.id);
     }
     // `pm` always names user 0; provision carries libreboox's URL and a placeholder for the code.
@@ -273,13 +267,11 @@ async fn steps_per_mode_match_the_spec() {
     let install = &setup.steps[1];
     assert!(matches!(install.action, Action::Install { app: AppKind::Companion, .. }));
     let incompatible = install.hints.iter().find(|h| h.contains == "INSTALL_FAILED_UPDATE_INCOMPATIBLE").unwrap();
-    assert!(incompatible.say.contains("Undo") && incompatible.say.contains("Return"), "{}", incompatible.say);
-    let (u, r) = (incompatible.say.find("Undo").unwrap(), incompatible.say.find("Return").unwrap());
-    assert!(u < r, "Undo first, then Return");
+    assert!(incompatible.say.contains("Unenroll") && !incompatible.say.contains("Undo"), "{}", incompatible.say);
 }
 
 #[tokio::test]
-async fn steps_need_the_companion_apk_except_for_undo() {
+async fn steps_need_the_companion_apk() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     let code = h.new_code().await;
@@ -291,7 +283,6 @@ async fn steps_need_the_companion_apk_except_for_undo() {
     let (s, v) = h.json(Method::GET, "/api/v1/setup/steps?mode=update", Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::CONFLICT);
     assert!(v["error"].as_str().unwrap().contains("not signed"), "{v}");
-    assert_eq!(h.steps("undo", Auth::Code(&code)).await.mode, Mode::Undo);
     let (s, _) = h.json(Method::GET, "/api/v1/setup/steps?mode=bogus", Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
 }
@@ -302,13 +293,13 @@ async fn lines_and_json_decode_to_the_same_steps() {
     let h = harness(dir.path()).await;
     h.store_companion().await;
     let code = h.new_code().await;
-    for mode in ["setup", "update", "undo"] {
+    for mode in ["setup", "update"] {
         let json = h.steps(mode, Auth::Code(&code)).await;
         let res = h.get(&format!("/api/v1/setup/steps?mode={mode}&format=lines"), Auth::Code(&code)).await;
         assert_eq!(res.status(), StatusCode::OK);
         assert!(res.headers()[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/plain"));
         let body = text(res).await;
-        assert!(body.starts_with(&format!("libreboox-steps\t1\t{mode}\t{}\n", json.steps.len())), "{body}");
+        assert!(body.starts_with(&format!("libreboox-steps\t2\t{mode}\t{}\n", json.steps.len())), "{body}");
         let lines = steps::decode_lines(&body).unwrap();
         assert_eq!(lines, json, "{mode}");
         // One line per step after the version line; no raw tab inside a field survives.
@@ -324,7 +315,8 @@ fn lines_escape_tabs_newlines_and_backslashes() {
     let enc = steps::encode_lines(&odd);
     assert!(enc.lines().nth(1).unwrap().contains("a\\tb\\nc\\\\d\\\\t"));
     assert_eq!(steps::decode_lines(&enc).unwrap(), odd);
-    assert!(steps::decode_lines("libreboox-steps\t2\tsetup\t0\n").is_err());
+    assert!(steps::decode_lines("libreboox-steps\t3\tsetup\t0\n").is_err());
+    assert!(steps::decode_lines("libreboox-steps\t1\tsetup\t0\n").is_err(), "version 1 carried the record field");
     assert!(steps::decode_lines(&enc.replace("\\t", "\\q")).is_err());
     // The served lists carry no other character that needs escaping: the only escape is the `\n`
     // between a wait's fail values (field 12), each value free of TAB, LF, CR and `\`.
@@ -352,7 +344,7 @@ async fn bad_expired_or_missing_setup_codes_get_401_on_every_route() {
     assert_ne!(rows[0], code);
     assert!(!std::fs::read(h.data.join("libreboox.sqlite")).unwrap().windows(code.len()).any(|w| w == code.as_bytes()));
 
-    let routes: [(Method, &str, Option<Value>); 7] = [
+    let routes: [(Method, &str, Option<Value>); 5] = [
         (Method::GET, "/api/v1/setup/steps?mode=setup", None),
         (Method::GET, "/api/v1/setup/apk/companion", None),
         (Method::POST, "/api/v1/setup/enroll-code", None),
@@ -361,9 +353,7 @@ async fn bad_expired_or_missing_setup_codes_get_401_on_every_route() {
             "/api/v1/setup/report",
             Some(json!({"installationId": INSTALL, "step": "provision", "ok": true})),
         ),
-        (Method::GET, &format!("/api/v1/setup/record/{INSTALL}"), None),
         (Method::GET, &format!("/api/v1/setup/signed-in/{INSTALL}"), None),
-        (Method::GET, "/api/v1/setup/steps?mode=undo&format=lines", None),
     ];
     let garbage = "A".repeat(43);
     for (m, uri, body) in &routes {
@@ -505,56 +495,19 @@ async fn apk_route_serves_the_bundled_file() {
     assert!(v["error"].as_str().unwrap().contains("cannot be used"), "{v}");
 }
 
-fn before_of(record: &Value, key: &str) -> Option<String> {
-    record["entries"].as_array()?.iter().find(|e| e["key"] == key).map(|e| e["before"].as_str().unwrap().to_owned())
-}
-
 #[tokio::test]
-async fn reports_record_before_values_once() {
+async fn reports_answer_no_content_and_refuse_the_old_steps() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
     let code = h.new_code().await;
-    let step = "disable-com.onyx.igetshop";
-    let key = "pkg:com.onyx.igetshop";
-
-    // Before the change: ok absent, the before value recorded.
-    let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "before": {key: "0"}})).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(before_of(&v["record"], key).as_deref(), Some("0"));
-    let (s, _) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
-    assert_eq!(s, StatusCode::OK);
-    // Cable pulled, setup run again: the probe now sees the app disabled (3); the record keeps 0.
-    let (s, v) =
-        h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": null, "before": {key: "3"}})).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(before_of(&v["record"], key).as_deref(), Some("0"));
-    let entry = v["record"]["entries"].as_array().unwrap().iter().find(|e| e["key"] == key).unwrap().clone();
-    // Entries are {key, before} only: no command travels from the tablet's copy to a runner.
-    assert_eq!(entry, json!({"key": key, "before": "0"}));
-
-    // The RethinkDNS steps of earlier versions are gone: a report naming one is refused.
-    for (step, before) in [
-        ("always-on-vpn", json!({"setting:secure:always_on_vpn_app": "absent"})),
-        ("private-dns", json!({"setting:global:private_dns_mode": "null"})),
-        ("rethinkdns-vpn", json!({"appop:com.celzero.bravedns:ACTIVATE_VPN": "default"})),
-        ("install-rethinkdns", json!({})),
-    ] {
-        let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "before": before})).await;
+    let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "ok": true})).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    // Steps of earlier versions (RethinkDNS, the record guard, its copy, Undo's restore) are gone.
+    for step in ["always-on-vpn", "private-dns", "rethinkdns-vpn", "install-rethinkdns", "record-guard", "save-record", "restore"] {
+        let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{step}: {v}");
     }
-    let (_, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
-    // GET record answers the same record, as JSON and as lines.
-    let (s, rec) = h.json(Method::GET, &format!("/api/v1/setup/record/{INSTALL}"), Auth::Code(&code), None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(rec, v["record"]);
-    let res = h.get(&format!("/api/v1/setup/record/{INSTALL}?format=lines"), Auth::Cookie).await;
-    let lines = text(res).await;
-    assert!(lines.starts_with(&format!("libreboox-record\t1\t{INSTALL}\t1\n")), "{lines}");
-    assert!(lines.contains("\npkg:com.onyx.igetshop\t0\n"), "{lines}");
-    let (s, _) =
-        h.json(Method::GET, "/api/v1/setup/record/7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c", Auth::Code(&code), None).await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -563,14 +516,11 @@ async fn reports_are_validated() {
     let h = harness(dir.path()).await;
     let code = h.new_code().await;
     let bad = [
-        // Unknown step, key the step does not record, malformed values, bad installation id.
+        // Unknown step, before values (no record any more), bad installation id, unknown fields.
         json!({"installationId": INSTALL, "step": "nope", "ok": true}),
-        json!({"installationId": INSTALL, "step": "grant", "before": {"pkg:com.onyx.igetshop": "0"}}),
-        json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "?"}}),
-        json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "0\"b"}}),
-        json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"setting:global:private_dns_mode": "null"}}),
+        json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "0"}}),
+        json!({"installationId": INSTALL, "step": "restore", "ok": false, "failed": []}),
         json!({"installationId": "serial-123", "step": "grant", "ok": true}),
-        json!({"step": "grant", "before": {"pkg:com.onyx.igetshop": "0"}}),
         json!({"installationId": INSTALL, "step": "grant", "ok": true, "serial": "x"}),
     ];
     for b in bad {
@@ -579,15 +529,15 @@ async fn reports_are_validated() {
         assert!(v["error"].is_string());
     }
     // Before the companion is installed there is no installation id yet: accepted, nothing stored.
-    let (s, v) = h.report(&code, json!({"step": "check", "ok": true})).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(v["record"], Value::Null);
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_record").fetch_one(h.store.pool()).await.unwrap();
+    let (s, _) = h.report(&code, json!({"step": "check", "ok": true})).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_info").fetch_one(h.store.pool()).await.unwrap();
     assert_eq!(n, 0);
 }
 
+/// libreboox keeps the companion version and times only: nothing that identifies the hardware.
 #[tokio::test]
-async fn record_holds_no_hardware_identifier_fields() {
+async fn setup_info_holds_the_companion_version_only() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
@@ -595,38 +545,14 @@ async fn record_holds_no_hardware_identifier_fields() {
     for step in ["whoami", "grant", "provision"] {
         h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
     }
-    let (_, v) = h
-        .report(&code, json!({"installationId": INSTALL, "step": "disable-com.onyx.appmarket", "before": {"pkg:com.onyx.appmarket": "0"}}))
-        .await;
-    let rec = &v["record"];
-    assert_eq!(rec["companion"], "0.1.0 (1)", "{rec}");
-    let mut keys = Vec::new();
-    fn walk(v: &Value, out: &mut Vec<String>) {
-        match v {
-            Value::Object(o) => o.iter().for_each(|(k, x)| {
-                out.push(k.to_ascii_lowercase());
-                walk(x, out);
-            }),
-            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
-            _ => {}
-        }
-    }
-    walk(rec, &mut keys);
-    for k in &keys {
-        for bad in ["serial", "mac", "imei", "android_id", "androidid", "model", "firmware", "native"] {
-            assert!(!k.contains(bad), "{k}");
-        }
-    }
-    // The tablet keeps a copy: no `"` or `\` inside any string, so `sh` can read it.
-    let s = rec.to_string();
-    for e in rec["entries"].as_array().unwrap() {
-        assert_eq!(e.as_object().unwrap().len(), 2, "{e}");
-        for f in ["key", "before"] {
-            let x = e[f].as_str().unwrap();
-            assert!(!x.contains('"') && !x.contains('\\') && !x.contains('\''), "{x}");
-        }
-    }
-    assert!(s.len() < 65536);
+    let info = h.store.setup_info(INSTALL).await.unwrap().unwrap();
+    assert_eq!(info.companion.as_deref(), Some("0.1.0 (1)"));
+    assert_eq!(info.finished_at, None);
+    let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('setup_info')")
+        .fetch_all(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(cols, ["installation_id", "companion", "updated_at", "finished_at"]);
 }
 
 async fn native_sign_in(h: &Harness, account: &str, login: &str) {
@@ -681,7 +607,7 @@ async fn signed_in_turns_true_after_a_sign_in_since_finish() {
     // The setup code keeps working on this read-only route for 10 minutes past its 30.
     h.now.store(T0 + 100 + 30 * 60 + 9 * 60, Ordering::SeqCst);
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.0, StatusCode::OK);
-    let (s, _) = h.json(Method::GET, "/api/v1/setup/steps?mode=undo", Auth::Code(&code), None).await;
+    let (s, _) = h.json(Method::GET, "/api/v1/setup/steps?mode=update", Auth::Code(&code), None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED, "only signed-in has the grace");
     h.now.store(T0 + 100 + 40 * 60, Ordering::SeqCst);
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.0, StatusCode::UNAUTHORIZED);
@@ -690,11 +616,7 @@ async fn signed_in_turns_true_after_a_sign_in_since_finish() {
 #[test]
 fn provider_extras_survive_the_device_shell() {
     // The runner's quoting: `:` → `\:`, then `'` → `'\''`, then the whole `key:type:value` in single quotes.
-    let record = json!({"version": 1, "installationId": INSTALL, "companion": "1.0 'beta' (2)", "createdAt": 1,
-        "updatedAt": 2, "entries": [{"key": "setting:global:private_dns_specifier", "before": "=dns.example:853"}],
-        "steps": [{"id": "finish", "ok": true, "at": 3}]})
-    .to_string();
-    for (key, value) in [("url", "https://libreboox.example.org:8443"), ("record", record.as_str())] {
+    for (key, value) in [("url", "https://libreboox.example.org:8443"), ("note", "1.0 'beta' (2) a:b \"c\"")] {
         let arg = steps::quote_extra(key, "s", value);
         let out = std::process::Command::new("sh").arg("-c").arg(format!("printf '%s' {arg}")).output().unwrap();
         let got = String::from_utf8(out.stdout).unwrap();
@@ -702,91 +624,20 @@ fn provider_extras_survive_the_device_shell() {
     }
 }
 
-/// The keys an earlier version's RethinkDNS steps recorded (`rethinkdns-vpn`, `always-on-vpn`,
-/// `private-dns`), as a stock tablet had them.
-const OLD_RETHINK_ENTRIES: [(&str, &str, &str); 4] = [
-    ("rethinkdns-vpn", "appop:com.celzero.bravedns:ACTIVATE_VPN", "default"),
-    ("always-on-vpn", "setting:secure:always_on_vpn_app", "absent"),
-    ("always-on-vpn", "setting:secure:always_on_vpn_lockdown", "absent"),
-    ("private-dns", "setting:global:private_dns_mode", "null"),
-];
-
+/// Update writes the companion version too (its grant runs after the install).
 #[tokio::test]
-async fn an_old_record_with_rethinkdns_keys_is_still_undone_in_full() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path()).await;
-    h.store_companion().await;
-    let code = h.new_code().await;
-    let id = INSTALL;
-    // Today's steps: the record's copy goes to the tablet at save-record.
-    h.report(&code, json!({"installationId": id, "step": "provision", "ok": true})).await;
-    for p in ["com.onyx.igetshop", "com.onyx.appmarket"] {
-        let k = format!("pkg:{p}");
-        h.report(&code, json!({"installationId": id, "step": format!("disable-{p}"), "before": {k: "0"}})).await;
-        h.report(&code, json!({"installationId": id, "step": format!("disable-{p}"), "ok": true})).await;
-    }
-    let (_, first) = h.json(Method::GET, &format!("/api/v1/setup/record/{id}"), Auth::Code(&code), None).await;
-    let stale: record::SetupRecord = serde_json::from_value(first).unwrap();
-    // An earlier version's RethinkDNS steps wrote more keys into the stored record (and the run
-    // was cut before save-record). libreboox no longer accepts such reports, so they go to the store.
-    for (step, key, before) in OLD_RETHINK_ENTRIES {
-        let change = record::Change { step, ok: None, before: vec![(key.into(), before.into())], companion: None };
-        h.store.apply_report(id, change).await.unwrap().unwrap();
-    }
-    let (s, server) = h.json(Method::GET, &format!("/api/v1/setup/record/{id}"), Auth::Code(&code), None).await;
-    assert_eq!(s, StatusCode::OK);
-    let server: record::SetupRecord = serde_json::from_value(server).unwrap();
-    assert_eq!(server.entries.len(), 6);
-    // Its canonical form is still a valid tablet copy (the runners accept it offline).
-    let fresh = record::parse_tablet_copy(&record::canonical(&server), id).unwrap();
-    assert!(ere_matches(&record::canonical(&fresh)));
-    for tablet in [Some(&stale), Some(&fresh), None] {
-        let plan = record::restore_plan(Some(&server), tablet).unwrap();
-        assert_eq!(plan.len(), 6, "{plan:?}");
-    }
-    let plan = record::restore_plan(None, Some(&fresh)).unwrap();
-    let undo = |k: &str| {
-        let e = plan.iter().find(|e| e.key == k).unwrap();
-        record::undo_for(&e.key, &e.before).unwrap()
-    };
-    assert_eq!(
-        undo("appop:com.celzero.bravedns:ACTIVATE_VPN"),
-        "appops set com.celzero.bravedns ACTIVATE_VPN default; o=$(appops get com.celzero.bravedns ACTIVATE_VPN); case $o in *'ACTIVATE_VPN: default'*|*'No operations'*) echo LBX_OK;; esac"
-    );
-    assert!(undo("setting:secure:always_on_vpn_app").starts_with("settings delete secure always_on_vpn_app"));
-    assert!(undo("setting:secure:always_on_vpn_lockdown").starts_with("settings delete secure always_on_vpn_lockdown"));
-    assert!(undo("setting:global:private_dns_mode").starts_with("settings put global private_dns_mode null"));
-
-    // A restore report may name those keys; a successful one clears them all.
-    let failed = json!(["appop:com.celzero.bravedns:ACTIVATE_VPN", "setting:secure:always_on_vpn_app"]);
-    let (s, v) = h.report(&code, json!({"installationId": id, "step": "restore", "ok": false, "failed": failed})).await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["record"]["entries"].as_array().unwrap().len(), 6, "a failed restore keeps them");
-    let (_, v) = h.report(&code, json!({"installationId": id, "step": "restore", "ok": true})).await;
-    assert_eq!(v["record"]["entries"], json!([]));
-}
-
-#[tokio::test]
-async fn update_never_creates_a_record() {
+async fn update_notes_the_companion_version() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
     let code = h.new_code().await;
     for step in ["check", "install-companion", "enable-companion", "whoami", "grant", "finish"] {
-        let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
-        assert_eq!(s, StatusCode::OK);
-        assert_eq!(v["record"], Value::Null, "{step}");
+        let (s, _) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{step}");
     }
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_record").fetch_one(h.store.pool()).await.unwrap();
-    assert_eq!(n, 0);
-    // With a record (set up over USB before), an update's grant writes the companion version.
-    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
-    sqlx::query("UPDATE setup_record SET record = json_set(record, '$.companion', NULL)")
-        .execute(h.store.pool())
-        .await
-        .unwrap();
-    let (_, v) = h.report(&code, json!({"installationId": INSTALL, "step": "grant", "ok": true})).await;
-    assert_eq!(v["record"]["companion"], "0.1.0 (1)");
+    let info = h.store.setup_info(INSTALL).await.unwrap().unwrap();
+    assert_eq!(info.companion.as_deref(), Some("0.1.0 (1)"));
+    assert_eq!(info.finished_at, Some(T0));
 }
 
 #[tokio::test]
@@ -808,7 +659,7 @@ async fn setup_page_shows_code_command_and_runner_slot() {
     assert!(page.contains("<nav class=\"lb-tabs\" aria-label=\"Mode\">"), "{page}");
     assert!(page.contains("<a href=\"/setup?mode=setup\" aria-current=\"page\">Set up</a>"), "{page}");
     assert!(page.contains("<a href=\"/setup?mode=update\">Update the companion</a>"), "{page}");
-    assert!(page.contains("<a href=\"/setup?mode=undo\">Undo</a>"), "{page}");
+    assert!(!page.contains("mode=undo") && !page.contains(">Undo<"), "{page}");
     assert!(!page.contains("href=\"/setup?mode=update\" class"), "{page}");
     assert_eq!(page.matches("oc-btn--primary").count(), 1, "{page}");
     assert!(page.contains("id=\"runner-go\" class=\"oc-btn oc-btn--primary\">Set up</button>"), "{page}");
@@ -827,11 +678,10 @@ async fn setup_page_shows_code_command_and_runner_slot() {
     }
     assert!(page.find("<summary>Command line (Firefox)</summary>").unwrap() < page.find("Create setup code").unwrap());
     assert!(!page.contains(">Set up tablet</button>"), "the code button is not named like the runner's: {page}");
-    let undo = h.page("/setup?mode=undo").await;
-    assert!(undo.contains("data-mode=\"undo\""));
-    assert!(undo.contains("<a href=\"/setup?mode=undo\" aria-current=\"page\">Undo</a>"), "{undo}");
-    assert!(undo.contains("<summary>What Undo changes</summary>") && undo.contains("press Undo."), "{undo}");
-    assert!(!undo.contains("no companion bundled"), "Undo needs no companion");
+    // An old Undo link lands on Setup; the way back is the companion's Unenroll.
+    let old = h.page("/setup?mode=undo").await;
+    assert!(old.contains("data-mode=\"setup\""), "{old}");
+    assert!(old.contains("use Unenroll in the companion"), "{old}");
     h.store_companion().await;
     let page = h.page("/setup?mode=update").await;
     assert!(!page.contains("no companion bundled"), "{page}");
@@ -860,7 +710,7 @@ async fn setup_page_shows_code_command_and_runner_slot() {
 }
 
 #[tokio::test]
-async fn devices_page_shows_the_setup_record_and_undo() {
+async fn devices_page_shows_the_usb_setup() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
@@ -868,155 +718,10 @@ async fn devices_page_shows_the_setup_record_and_undo() {
     let body = json!({"code": enroll, "installationId": INSTALL, "nativeDeviceId": "n-1", "model": "Go 10.3"});
     assert_eq!(h.json(Method::POST, "/api/v1/companion/enroll", Auth::None, Some(body)).await.0, StatusCode::OK);
     let page = h.page("/devices").await;
-    assert!(!page.contains("/setup?mode=undo"));
+    assert!(!page.contains("Set up over USB"), "{page}");
     let code = h.new_code().await;
     h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
-    for p in ["com.onyx.igetshop", "com.onyx.appmarket"] {
-        let k = format!("pkg:{p}");
-        h.report(&code, json!({"installationId": INSTALL, "step": format!("disable-{p}"), "before": {k: "0"}})).await;
-    }
     let page = h.page("/devices").await;
-    assert!(page.contains("companion 0.1.0 (1)"), "{page}");
-    assert!(page.contains("2 apps disabled"), "{page}");
-    assert!(page.contains("href=\"/setup?mode=undo\""), "{page}");
-}
-
-/// Whether `text` matches the tablet-copy pattern as a whole line, by `grep -Ex` (what the script uses).
-fn ere_matches(text: &str) -> bool {
-    std::process::Command::new("grep")
-        .arg("-Ex")
-        .arg(record::TABLET_PATTERN)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .and_then(|mut c| {
-            use std::io::Write;
-            c.stdin.take().unwrap().write_all(text.as_bytes())?;
-            c.wait()
-        })
-        .unwrap()
-        .success()
-}
-
-fn sample_record() -> record::SetupRecord {
-    serde_json::from_value(json!({"version": 1, "installationId": INSTALL, "companion": "0.1.0 (1)",
-        "createdAt": T0, "updatedAt": T0 + 5,
-        "entries": [{"key": "pkg:com.onyx.igetshop", "before": "0"},
-                    {"key": "setting:global:private_dns_specifier", "before": "=dns.example:853"},
-                    {"key": "appop:com.celzero.bravedns:ACTIVATE_VPN", "before": "default"}],
-        "steps": [{"id": "disable-com.onyx.igetshop", "ok": true, "at": T0 + 1}]}))
-    .unwrap()
-}
-
-#[test]
-fn tablet_copy_is_canonical_and_matches_the_pattern() {
-    let r = sample_record();
-    let c = record::canonical(&r);
-    assert!(
-        c.starts_with(&format!("{{\"version\":1,\"installationId\":\"{INSTALL}\",\"companion\":\"0.1.0 (1)\",")),
-        "{c}"
-    );
-    assert!(!c.contains(' ') || c.contains("0.1.0 (1)"));
-    assert!(!c.contains('\\'));
-    assert!(ere_matches(&c), "{c}");
-    assert_eq!(record::parse_tablet_copy(&c, INSTALL).unwrap(), r);
-    let empty = record::canonical(
-        &serde_json::from_value(json!({"version": 1, "installationId": INSTALL,
-        "companion": null, "createdAt": 1, "updatedAt": 1, "entries": [], "steps": []}))
-        .unwrap(),
-    );
-    assert!(ere_matches(&empty), "{empty}");
-
-    let tampered = [
-        // A key smuggled into another field.
-        c.replace("0.1.0 (1)", "x\\\",\\\"key\\\":\\\"pkg:evil"),
-        c.replace("\"companion\":\"0.1.0 (1)\"", "\"companion\":\"pkg:a b{\""),
-        // Reordered fields, whitespace.
-        c.replacen(
-            "\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"0\"",
-            "\"before\":\"0\",\"key\":\"pkg:com.onyx.igetshop\"",
-            1,
-        ),
-        c.replace(",\"entries\"", ", \"entries\""),
-        // Anything outside the grammar, another version, trailing data.
-        c.replace("\"before\":\"0\"", "\"before\":\"0;reboot\""),
-        c.replace("\"version\":1", "\"version\":2"),
-        format!("{c}x"),
-    ];
-    for t in &tampered {
-        assert!(!ere_matches(t) || record::parse_tablet_copy(t, INSTALL).is_err(), "{t}");
-        assert!(record::parse_tablet_copy(t, INSTALL).is_err(), "{t}");
-    }
-    for t in &tampered[..4] {
-        assert!(!ere_matches(t), "the pattern alone refuses it: {t}");
-    }
-    // A duplicate key passes the pattern; runners refuse it separately.
-    let dup = c.replace(
-        "{\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"0\"}",
-        "{\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"0\"},{\"key\":\"pkg:com.onyx.igetshop\",\"before\":\"1\"}",
-    );
-    assert!(ere_matches(&dup));
-    assert!(record::parse_tablet_copy(&dup, INSTALL).unwrap_err().contains("duplicate"));
-    // Another tablet's copy is refused.
-    assert!(record::parse_tablet_copy(&c, "7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c").is_err());
-}
-
-#[test]
-fn restore_plan_validates_everything_first_and_orders_entries() {
-    let server = sample_record();
-    let mut tablet = server.clone();
-    tablet.entries.retain(|e| e.key != "pkg:com.onyx.igetshop");
-    tablet.entries.push(record::Entry { key: "pkg:com.zzz".into(), before: "1".into() });
-    tablet.entries.push(record::Entry { key: "pkg:com.aaa".into(), before: "0".into() });
-    tablet.entries[0].before = "null".into();
-    let plan = record::restore_plan(Some(&server), Some(&tablet)).unwrap();
-    let keys: Vec<(&str, &str)> = plan.iter().map(|e| (e.key.as_str(), e.before.as_str())).collect();
-    assert_eq!(
-        keys,
-        [
-            ("pkg:com.onyx.igetshop", "0"),
-            ("setting:global:private_dns_specifier", "null"),
-            ("appop:com.celzero.bravedns:ACTIVATE_VPN", "default"),
-            ("pkg:com.aaa", "0"),
-            ("pkg:com.zzz", "1"),
-        ]
-    );
-    let mut bad = tablet.clone();
-    bad.entries.push(record::Entry { key: "pkg:x".into(), before: "9".into() });
-    assert_eq!(record::restore_plan(Some(&server), Some(&bad)).unwrap_err(), record::Refused::Bad("pkg:x".into()));
-    assert_eq!(record::restore_plan(None, None).unwrap_err(), record::Refused::Nothing);
-    assert_eq!(record::restore_plan(None, Some(&tablet)).unwrap().len(), 4, "offline: the tablet's copy alone");
-}
-
-#[tokio::test]
-async fn record_answers_are_canonical_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path()).await;
-    h.store_companion().await;
-    let code = h.new_code().await;
-    let body = json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "0"}});
-    let r = h
-        .req(Method::POST, "/api/v1/setup/report", Auth::Code(&code))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .unwrap();
-    let answer = text(h.send(r).await).await;
-    let rec = answer.strip_prefix("{\"record\":").and_then(|s| s.strip_suffix('}')).unwrap();
-    assert!(ere_matches(rec), "{rec}");
-    assert_eq!(rec, record::canonical(&record::parse_tablet_copy(rec, INSTALL).unwrap()));
-    let got = text(h.get(&format!("/api/v1/setup/record/{INSTALL}"), Auth::Code(&code)).await).await;
-    assert_eq!(got, rec);
-    // A restore report may list the keys whose undo failed.
-    let (s, _) = h
-        .report(
-            &code,
-            json!({"installationId": INSTALL, "step": "restore", "ok": false, "failed": ["pkg:com.onyx.igetshop"]}),
-        )
-        .await;
-    assert_eq!(s, StatusCode::OK);
-    let (s, _) =
-        h.report(&code, json!({"installationId": INSTALL, "step": "restore", "ok": false, "failed": ["a b"]})).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST);
-    let (_, v) = h.report(&code, json!({"step": "check", "ok": true})).await;
-    assert_eq!(v, json!({"record": null}));
+    assert!(page.contains("Set up over USB") && page.contains("companion 0.1.0 (1)"), "{page}");
+    assert!(!page.contains("mode=undo") && !page.contains("apps disabled"), "{page}");
 }

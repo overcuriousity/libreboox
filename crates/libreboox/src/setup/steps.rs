@@ -6,25 +6,17 @@
 //! **Output lines.** Every line of every `adb shell` / `content call` output has one trailing `\r`
 //! removed before any rule below looks at it (`LBX_OK`, `ok=true`, `contains`, hints, captures).
 //!
-//! **Reports.** A report answer is exactly `{"record":<canonical record>}` or `{"record":null}`
-//! (`setup::record::canonical`); the record is the text between `{"record":` and the final `}`. In
-//! Setup and Update a report that fails (no answer, or not 200) stops the run before the step acts
-//! (record before acting). In Undo a report that cannot reach libreboox does not stop it: continue,
-//! warn, and say at the end that libreboox was not updated.
+//! **Reports.** A report is answered `204` with no body. There is no Undo and no setup record
+//! (revised 2026-12-14): the companion's Unenroll is the only way back.
 //!
-//! 1. **Record.** For every [`Record`]: run `probe` in the device shell (`adb shell <probe>`), take its
-//!    stdout with trailing `\r`/`\n` removed, and collect `{key: value}`. If there is at least one,
-//!    `POST /api/v1/setup/report {installationId, step, before}` (no `ok`) and continue only on 200.
-//!    Then put the answer's `record` on the tablet (provider `record-put`, quoted as below) and
-//!    continue only on `ok=true`. So both copies hold a before value before anything changes.
+//! 1. (Removed with Undo: before values were recorded here.)
 //! 2. **Action** (`action.kind`):
 //!    - `shell`: `adb shell <cmd>`.
 //!    - `install`: download `GET /api/v1/setup/apk/<app>`, `adb push` it to
 //!      `/data/local/tmp/libreboox-<app>.apk`, then `adb shell <cmd>` (which installs and deletes it).
 //!    - `provider`: `adb shell content call --uri content://<AUTHORITY> --method <method>` plus one
 //!      `--extra '<key>:<type>:<value>'` per extra, in order. In `value`, [`ENROLL_CODE`] is replaced by
-//!      a fresh code from `POST /api/v1/setup/enroll-code` and [`RECORD`] by the latest record JSON
-//!      (from the last report answer, else `GET /api/v1/setup/record/<id>`). Quoting, in this order
+//!      a fresh code from `POST /api/v1/setup/enroll-code`. Quoting, in this order
 //!      ([`quote_extra`]): every `:` in the value becomes `\:` (for `content call`), then every `'` in
 //!      `<key>:<type>:<value>` becomes `'\''`, then the whole is wrapped in `'…'` (for the device
 //!      shell). The host runner builds the complete device command as one string in a variable and
@@ -34,35 +26,6 @@
 //!      (7.) at once; a report that fails here is only a warning (the tablet restarts anyway).
 //!      Only after that, with `wait`, poll `GET /api/v1/setup/signed-in/<installationId>` (every
 //!      5 s, up to 5 minutes) and say "Tablet signed in" or what to check.
-//!    - `restore` (`setup::record::restore_plan` is the reference):
-//!      1. Read libreboox's copy (`GET /api/v1/setup/record/<installationId>`; 404 or unreachable =
-//!         none) and the tablet's: provider `record-get`; on `ok=true` capture `record=<value>` up to
-//!         the next `,` or `}`, add `=` padding, base64url-decode, and accept it only if it is a
-//!         single line (no LF, CR or NUL anywhere: line-based matchers such as `grep` would otherwise
-//!         accept one good line of several), matches `setup::record::TABLET_PATTERN` as a whole, has
-//!         no duplicate key, and its `installationId` is the one `whoami` captured (the pattern
-//!         fixes `version` 1). Otherwise
-//!         ignore the tablet's copy, use libreboox's, and say so.
-//!      2. Neither copy → the step fails with "nothing to undo" before anything changes.
-//!      3. Merge: libreboox's entries in record order, then keys only the tablet's copy has, sorted
-//!         by key; for a key in both, the tablet's before value.
-//!      4. Validate every entry against the grammar first; if any fails, run nothing and fail,
-//!         naming that key.
-//!      5. Run every entry's undo template (`setup::record`, carried by the runner; never a command
-//!         from the record) in that order, continuing past a failed one (no `LBX_OK` line).
-//!      6. Report `{installationId, step: "restore", ok, failed: [keys whose undo failed]}`; ok only
-//!         when every undo printed `LBX_OK` (libreboox then clears the entries).
-//!    - `guard` (Setup and Update, right after `whoami`): read the tablet's copy (provider
-//!      `record-get`, accepted exactly as in `restore` 1.). If it is accepted and has at least one
-//!      entry, `GET /api/v1/setup/record/<installationId>`: 200 passes; 404 fails with "This tablet
-//!      holds a setup record libreboox doesn't have. Run Undo first, then set up again."; no answer
-//!      or another status fails too. No accepted copy, or one without entries: the step passes
-//!      without asking libreboox. Nothing changes on the tablet either way, and a failed guard stops
-//!      the run before any change (Setup would otherwise overwrite the only record of the before
-//!      values with a new one).
-//!    - `provider` with [`RECORD`] when there is no record at all (no report answer carried one and
-//!      `GET record` is 404/unreachable, and in Undo no valid tablet copy): skip the step
-//!      (`save-record`), say so, continue.
 //! 3. **Done early.** If `doneIf` is not empty and the action's stdout contains it, the step passed
 //!    (skip 4 and 5).
 //! 4. **Check.** `expect` `none`: passed. Otherwise the text checked is the action's stdout when
@@ -94,8 +57,8 @@
 //! |---|---|
 //! | 1 | `id` |
 //! | 2 | `title` |
-//! | 3 | action kind: `shell` `install` `provider` `reboot` `restore` `guard` |
-//! | 4 | action arg: shell → cmd; install → app (`companion`, the only one); provider → method; reboot → `wait`/`nowait`; restore, guard → empty |
+//! | 3 | action kind: `shell` `install` `provider` `reboot` |
+//! | 4 | action arg: shell → cmd; install → app (`companion`, the only one); provider → method; reboot → `wait`/`nowait` |
 //! | 5 | action arg2: install → cmd; reboot → cmd; else empty |
 //! | 6 | `doneIf` |
 //! | 7 | check cmd |
@@ -106,47 +69,42 @@
 //! | 12 | wait fail values, joined by LF (so written `\n`); each value non-empty, without TAB, LF, CR or `\` |
 //! | 13 | wait timeout, decimal seconds |
 //! | 14 | capture |
-//! | 15 | R = number of records, then R pairs: key, probe |
-//! | … | X = number of provider extras, then X triples: key, type, value |
+//! | 15 | X = number of provider extras, then X triples: key, type, value |
 //! | … | H = number of hints, then H pairs: contains, say |
 //!
-//! So a step line has `15 + 2R + 1 + 3X + 1 + 2H` fields.
+//! So a step line has `15 + 3X + 1 + 2H` fields. (Version 1 had a record count and records after
+//! field 14; version 2 dropped them with Undo.)
 
 use serde::{Deserialize, Serialize};
 
 use crate::tablet_apps::{AppKind, COMPANION_PACKAGE};
 
 /// The `lines` and JSON format version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// The companion's provisioning provider (U3).
 pub const AUTHORITY: &str = "dev.overcuriousity.libreboox.companion.provision";
 /// Replaced by the runner with a fresh enrollment code.
 pub const ENROLL_CODE: &str = "{enroll-code}";
-/// Replaced by the runner with the latest setup record JSON.
-pub const RECORD: &str = "{record}";
 /// The line a check prints when it passed.
 pub const OK: &str = "LBX_OK";
 /// The shop and BOOX-only apps setup disables (S0 §5; owner may extend).
 pub const DISABLE: [(&str, &str); 2] =
     [("com.onyx.igetshop", "the BOOX book shop"), ("com.onyx.appmarket", "the BOOX app store")];
 const HEAD: &str = "libreboox-steps";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
     Setup,
     Update,
-    Undo,
 }
 
 impl Mode {
-    pub const ALL: [Self; 3] = [Self::Setup, Self::Update, Self::Undo];
+    pub const ALL: [Self; 2] = [Self::Setup, Self::Update];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Setup => "setup",
             Self::Update => "update",
-            Self::Undo => "undo",
         }
     }
 
@@ -173,7 +131,6 @@ pub struct Step {
     pub check: Check,
     pub wait: Option<Wait>,
     pub capture: String,
-    pub record: Vec<Record>,
     pub hints: Vec<Hint>,
 }
 
@@ -196,10 +153,6 @@ pub enum Action {
         wait: bool,
         cmd: String,
     },
-    Restore,
-    /// Stops Setup and Update when the tablet holds a record libreboox does not (see the module
-    /// documentation).
-    Guard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,14 +206,6 @@ pub struct Wait {
     pub timeout_secs: u32,
 }
 
-/// A value recorded before the step changes anything: `probe` prints it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Record {
-    pub key: String,
-    pub probe: String,
-}
-
 /// On failure, `say` is shown when an output of the step contains `contains`. An empty `contains`
 /// matches always: a fallback, listed last.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,11 +242,6 @@ pub struct Ctx {
 /// package is not installed for user 0.
 fn state(pkg: &str) -> String {
     format!("v=$(dumpsys package {pkg} | grep 'User 0:.*installed=true'); v=${{v##*enabled=}}; v=${{v%% *}}")
-}
-
-/// Prints the `enabled=N` state of `pkg` (`0`–`4`) or `absent`.
-pub(crate) fn pkg_probe(pkg: &str) -> String {
-    format!("{}; case $v in [0-4]) echo $v;; *) echo absent;; esac", state(pkg))
 }
 
 /// One provider extra as the device shell must see it: `:` in the value escaped as `\:` for
@@ -363,7 +303,6 @@ fn step(id: &str, title: &str, action: Action, check: Check) -> Step {
         check,
         wait: None,
         capture: String::new(),
-        record: Vec::new(),
         hints: Vec::new(),
     }
 }
@@ -412,7 +351,7 @@ fn install(app: AppKind) -> Step {
     let mut s = step(id, title, Action::Install { app, cmd: install_cmd(app) }, output_contains("Success"));
     let incompatible = match app {
         AppKind::Companion => {
-            "The tablet has libreboox Companion signed with a different key. Run Undo first, then use Return to stock in the companion, uninstall it, and set up again."
+            "The tablet has libreboox Companion signed with a different key. Unenroll in the companion, uninstall it, and set up again."
         }
     };
     s.hints = vec![
@@ -507,22 +446,7 @@ fn provision(public_url: &str) -> Step {
 fn disable(pkg: &str, what: &str) -> Step {
     let action = format!("{}; case $v in 0|1) pm disable-user --user 0 {pkg};; esac", state(pkg));
     let check = format!("{}; case $v in 0|1) ;; *) echo {OK};; esac", state(pkg));
-    let mut s = step(&format!("disable-{pkg}"), &format!("Disable {what} ({pkg})"), shell(action), line_ok(check));
-    s.record = vec![Record { key: format!("pkg:{pkg}"), probe: pkg_probe(pkg) }];
-    s
-}
-
-fn save_record() -> Step {
-    let extras = vec![Extra { key: "record".into(), ty: "s".into(), value: RECORD.into() }];
-    let mut s = step(
-        "save-record",
-        "Keep a copy of the setup record on the tablet",
-        provider("record-put", extras),
-        output_contains("ok=true"),
-    );
-    s.hints = vec![hint("reason=record-too-large", "The setup record is too large for the tablet's copy.")];
-    s.hints.extend(provider_hints());
-    s
+    step(&format!("disable-{pkg}"), &format!("Disable {what} ({pkg})"), shell(action), line_ok(check))
 }
 
 fn finish() -> Step {
@@ -540,20 +464,9 @@ fn reboot(wait: bool) -> Step {
     step("reboot", "Restart the tablet", Action::Reboot { wait, cmd: "svc power reboot".into() }, no_check())
 }
 
-fn restore() -> Step {
-    step("restore", "Restore what setup changed", Action::Restore, no_check())
-}
-
-fn record_guard() -> Step {
-    step("record-guard", "Make sure libreboox has the tablet's setup record", Action::Guard, no_check())
-}
-
-/// The steps of `mode` (spec §6.3). Setup: 1 check, 2 install and unfreeze, whoami, the record
-/// guard, 3 grant, 4 provision, 5 disable, the tablet's record copy, 7 finish and restart. Step 6
-/// (a VPN/DNS app with its app op and settings) was dropped on 2026-12-12: setup installs no app
-/// but the companion and changes no network setting; Undo still restores the `setting:` and
-/// `appop:` keys earlier versions recorded (`setup::record`). Update: 1, 2, whoami, guard, 3, 7.
-/// Undo: whoami, restore from the record, its copy, 7.
+/// The steps of `mode` (spec §6.3). Setup: 1 check, 2 install and unfreeze, whoami, 3 grant,
+/// 4 provision, 5 disable, 7 finish and restart. Step 6 (a VPN/DNS app) was dropped on 2026-12-12,
+/// Undo and the setup record on 2026-12-14. Update: 1, 2, whoami, 3, 7.
 /// `finish` is always the last provider call: any other provider call cancels it (U3).
 pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
     let mut steps = Vec::new();
@@ -564,24 +477,21 @@ pub fn list(mode: Mode, ctx: &Ctx) -> StepList {
                 install(AppKind::Companion),
                 enable(AppKind::Companion),
                 whoami(),
-                record_guard(),
                 grant(),
                 provision(&ctx.public_url),
             ]);
             steps.extend(DISABLE.iter().map(|(p, w)| disable(p, w)));
-            steps.extend([save_record(), finish(), reboot(true)]);
+            steps.extend([finish(), reboot(true)]);
         }
         Mode::Update => steps.extend([
             check_tablet(),
             install(AppKind::Companion),
             enable(AppKind::Companion),
             whoami(),
-            record_guard(),
             grant(),
             finish(),
             reboot(false),
         ]),
-        Mode::Undo => steps.extend([whoami(), restore(), save_record(), finish(), reboot(false)]),
     }
     StepList { version: VERSION, mode, steps }
 }
@@ -605,13 +515,12 @@ pub fn commands(s: &Step) -> Vec<&str> {
     let mut v: Vec<&str> = Vec::new();
     match &s.action {
         Action::Shell { cmd } | Action::Install { cmd, .. } | Action::Reboot { cmd, .. } => v.push(cmd),
-        Action::Provider { .. } | Action::Restore | Action::Guard => {}
+        Action::Provider { .. } => {}
     }
     v.push(&s.check.cmd);
     if let Some(w) = &s.wait {
         v.push(&w.cmd);
     }
-    v.extend(s.record.iter().map(|r| r.probe.as_str()));
     v.retain(|c| !c.is_empty());
     v
 }
@@ -661,8 +570,6 @@ fn fields(s: &Step) -> Vec<String> {
         Action::Install { app, cmd } => ("install", app.as_str().to_owned(), cmd.clone()),
         Action::Provider { method, .. } => ("provider", method.clone(), String::new()),
         Action::Reboot { wait, cmd } => ("reboot", if *wait { "wait" } else { "nowait" }.to_owned(), cmd.clone()),
-        Action::Restore => ("restore", String::new(), String::new()),
-        Action::Guard => ("guard", String::new(), String::new()),
     };
     let w =
         s.wait.clone().unwrap_or(Wait { cmd: String::new(), until: String::new(), fail: Vec::new(), timeout_secs: 0 });
@@ -681,11 +588,7 @@ fn fields(s: &Step) -> Vec<String> {
         w.fail.join("\n"),
         w.timeout_secs.to_string(),
         s.capture.clone(),
-        s.record.len().to_string(),
     ];
-    for r in &s.record {
-        f.extend([r.key.clone(), r.probe.clone()]);
-    }
     let extras: &[Extra] = match &s.action {
         Action::Provider { extras, .. } => extras,
         _ => &[],
@@ -747,10 +650,6 @@ fn decode_step(line: &str) -> Result<Step, String> {
         Some(Wait { cmd: wcmd, until, fail, timeout_secs })
     };
     let capture = f.next()?;
-    let mut record = Vec::new();
-    for _ in 0..f.count()? {
-        record.push(Record { key: f.next()?, probe: f.next()? });
-    }
     let mut extras = Vec::new();
     for _ in 0..f.count()? {
         extras.push(Extra { key: f.next()?, ty: f.next()?, value: f.next()? });
@@ -781,22 +680,12 @@ fn decode_step(line: &str) -> Result<Step, String> {
             },
             cmd: arg2,
         },
-        "restore" => {
-            empty(&arg)?;
-            empty(&arg2)?;
-            Action::Restore
-        }
-        "guard" => {
-            empty(&arg)?;
-            empty(&arg2)?;
-            Action::Guard
-        }
         _ => return Err(format!("unknown action {kind}")),
     };
     if !extras.is_empty() {
         return Err("extras on a step that is not a provider call".into());
     }
-    Ok(Step { id, title, action, done_if, check, wait, capture, record, hints })
+    Ok(Step { id, title, action, done_if, check, wait, capture, hints })
 }
 
 /// Decodes the `lines` encoding.

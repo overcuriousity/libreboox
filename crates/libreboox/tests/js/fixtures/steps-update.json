@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "mode": "update",
   "steps": [
     {
@@ -17,7 +17,6 @@
       },
       "wait": null,
       "capture": "",
-      "record": [],
       "hints": [
         {
           "contains": "LBX_FAIL android",
@@ -45,11 +44,10 @@
       },
       "wait": null,
       "capture": "",
-      "record": [],
       "hints": [
         {
           "contains": "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
-          "say": "The tablet has libreboox Companion signed with a different key. Run Undo first, then use Return to stock in the companion, uninstall it, and set up again."
+          "say": "The tablet has libreboox Companion signed with a different key. Unenroll in the companion, uninstall it, and set up again."
         },
         {
           "contains": "INSTALL_FAILED_VERSION_DOWNGRADE",
@@ -84,7 +82,6 @@
       },
       "wait": null,
       "capture": "",
-      "record": [],
       "hints": [
         {
           "contains": "",
@@ -108,7 +105,6 @@
       },
       "wait": null,
       "capture": "installationId",
-      "record": [],
       "hints": [
         {
           "contains": "Could not find provider",
@@ -125,23 +121,6 @@
       ]
     },
     {
-      "id": "record-guard",
-      "title": "Make sure libreboox has the tablet's setup record",
-      "action": {
-        "kind": "guard"
-      },
-      "doneIf": "",
-      "check": {
-        "cmd": "",
-        "expect": "none",
-        "value": ""
-      },
-      "wait": null,
-      "capture": "",
-      "record": [],
-      "hints": []
-    },
-    {
       "id": "grant",
       "title": "Grant the companion its permissions",
       "action": {
@@ -156,7 +135,6 @@
       },
       "wait": null,
       "capture": "",
-      "record": [],
       "hints": [
         {
           "contains": "",
@@ -180,7 +158,6 @@
       },
       "wait": null,
       "capture": "",
-      "record": [],
       "hints": [
         {
           "contains": "Could not find provider",
@@ -212,7 +189,6 @@
       },
       "wait": null,
       "capture": "",
-      "record": [],
       "hints": []
     }
   ]

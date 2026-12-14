@@ -2,7 +2,7 @@
 // interface. The tablet answers the step lists' exact commands the way the Go 10.3 does (S0 spike,
 // U3 report); anything it does not know is logged in `unknown` and answered with nothing.
 
-import { providerCommand, undoFor } from "../../assets/setup-runner.mjs";
+import { providerCommand } from "../../assets/setup-runner.mjs";
 
 export const COMPANION = "dev.overcuriousity.libreboox.companion";
 const AUTHORITY = `${COMPANION}.provision`;
@@ -14,8 +14,6 @@ export class Gone extends Error {
     super("The device was disconnected");
   }
 }
-
-const b64url = (text) => Buffer.from(text, "utf8").toString("base64url");
 
 /** Splits `--extra '<k>:<t>:<v>'` arguments the way the device shell and `content call` do. */
 function extrasOf(rest) {
@@ -39,21 +37,15 @@ export class Tablet {
       ["com.onyx.igetshop", "0"],
       ["com.onyx.appmarket", "0"],
     ]);
-    // absent: undefined (no row); null: a row whose value is NULL. Setup changes none of these; an
-    // earlier version's RethinkDNS steps did, and Undo still restores them from an old record.
-    this.settings = new Map([["global:private_dns_mode", null]]);
-    this.appops = new Map([["com.celzero.bravedns:ACTIVATE_VPN", "default"]]);
     this.granted = false;
     this.journal = "restored";
     this.status = "idle";
     this.provisionOutcome = o.provisionOutcome ?? "connected";
-    this.record = null; // the companion's stored copy (exact text)
     this.finishArmed = false;
     this.provisioned = [];
     this.connected = true;
     this.pull = null; // (cmd) => true drops the cable before running cmd
     this.pullAfter = null; // (cmd) => true drops the cable after running cmd
-    this.undoFails = new Set(); // keys whose undo does not take
     this.log = [];
     this.unknown = [];
   }
@@ -106,15 +98,6 @@ export class Tablet {
     return this.pkgs.get(p) ?? "absent";
   }
 
-  setting(t, n) {
-    return this.settings.get(`${t}:${n}`);
-  }
-
-  get(t, n) {
-    const v = this.setting(t, n);
-    return v === undefined || v === null ? "null" : v;
-  }
-
   exec(cmd) {
     let m;
     if (cmd.startsWith(CALL)) return this.provider(cmd.slice(CALL.length));
@@ -137,13 +120,6 @@ export class Tablet {
     }
     if (cmd.startsWith(`dumpsys package ${COMPANION} | grep -q 'android.permission.WRITE_SECURE_SETTINGS: granted=true'`))
       return this.granted ? "LBX_OK\n" : "";
-    if ((m = /^pm (default-state|enable) --user 0 ([\w.]+) >\/dev\/null; .*case \$v in ([01])\) echo LBX_OK;; esac$/.exec(cmd))) {
-      const key = `pkg:${m[2]}`;
-      if (!this.undoFails.has(key) && this.pkgs.has(m[2])) this.pkgs.set(m[2], m[1] === "enable" ? "1" : "0");
-      return this.pkg(m[2]) === m[3] ? "LBX_OK\n" : "";
-    }
-    if ((m = /^v=\$\(dumpsys package ([\w.]+) .*case \$v in \[0-4\]\) echo \$v;; \*\) echo absent;; esac$/.exec(cmd)))
-      return `${this.pkg(m[1])}\n`;
     if ((m = /^v=\$\(dumpsys package ([\w.]+) .*case \$v in 0\|1\) pm disable-user --user 0 \1;; esac$/.exec(cmd))) {
       if (!["0", "1"].includes(this.pkg(m[1]))) return "";
       this.pkgs.set(m[1], "3");
@@ -151,20 +127,6 @@ export class Tablet {
     }
     if ((m = /^v=\$\(dumpsys package ([\w.]+) .*case \$v in 0\|1\) ;; \*\) echo LBX_OK;; esac$/.exec(cmd)))
       return ["0", "1"].includes(this.pkg(m[1])) ? "" : "LBX_OK\n";
-    if ((m = /^appops set ([\w.]+) (\w+) (\w+)(; o=.*)?$/.exec(cmd))) {
-      const key = `${m[1]}:${m[2]}`;
-      if (!(m[4] && this.undoFails.has(`appop:${key}`))) this.appops.set(key, m[3]);
-      return m[4] && this.appops.get(key) === m[3] ? "LBX_OK\n" : "";
-    }
-    if ((m = /^settings (delete|put) (\w+) (\w+)(?: (\S+))? >\/dev\/null; case (x?)\$\(settings get \2 \3\) in x?(\S*)\) echo LBX_OK;; esac$/.exec(cmd))) {
-      const [, op, t, n, val, , expect] = m;
-      if (!this.undoFails.has(`setting:${t}:${n}`)) {
-        if (op === "delete") this.settings.delete(`${t}:${n}`);
-        else this.settings.set(`${t}:${n}`, val === "null" ? null : val === "''" ? "" : val);
-      }
-      return this.get(t, n) === expect ? "LBX_OK\n" : "";
-    }
-    if (cmd === "echo LBX_OK") return "LBX_OK\n";
     if (cmd === "svc power reboot") {
       this.rebooted = true;
       this.connected = false;
@@ -197,19 +159,6 @@ export class Tablet {
           return "Result: Bundle[{ok=true, state=running}]\n";
         }
         return `Result: Bundle[{ok=true, state=${this.status}}]\n`;
-      case "record-put": {
-        const text = extras.record?.value;
-        try {
-          if (typeof JSON.parse(text) !== "object") throw new Error();
-        } catch {
-          return "Result: Bundle[{ok=false, reason=bad-record}]\n";
-        }
-        this.record = text;
-        return "Result: Bundle[{ok=true}]\n";
-      }
-      case "record-get":
-        if (this.record === null) return "Result: Bundle[{ok=false, reason=no-record}]\n";
-        return `Result: Bundle[{ok=true, record=${b64url(this.record).replace(/=+$/, "")}}]\n`;
       case "finish":
         this.finishArmed = true;
         return "Result: Bundle[{ok=true}]\n";
@@ -219,100 +168,51 @@ export class Tablet {
   }
 }
 
-/** libreboox's side of the contract (reports, records, codes, APKs, signed-in), in memory. */
+/** libreboox's side of the contract (reports, codes, APKs, signed-in), in memory. */
 export class Server {
   constructor(steps, o = {}) {
-    this.steps = steps; // every mode's steps, to validate before keys like the server
-    this.records = new Map();
+    this.steps = steps; // every mode's steps, to refuse an unknown step like the server
     this.reports = [];
+    this.infos = new Map(); // installation id -> {companion, finished}
     this.down = false;
     this.refuse = null; // (body) => status
+    this.answer = null; // (body) => status: replace a 204 (a proxy in between, say)
     this.codes = 0;
     this.clock = o.clock ?? { t: 1_800_000_000_000 };
     this.signInAfter = o.signInAfter ?? 2; // signed-in polls until true (Infinity: never)
     this.signedInPolls = 0;
     this.companion = "0.1.0 (1)";
-    this.calls = 0; // every request, to see that offline Undo stops asking
-    this.answer = null; // (body, text) => text: rewrite a 200 answer
-    this.recordStatus = null; // a status other than 200/404 for GET record
   }
 
-  canonical(r) {
-    return JSON.stringify({
-      version: 1,
-      installationId: r.installationId,
-      companion: r.companion,
-      createdAt: r.createdAt,
-      updatedAt: r.updatedAt,
-      entries: r.entries.map((e) => ({ key: e.key, before: e.before })),
-      steps: r.steps.map((s) => ({ id: s.id, ok: s.ok, at: s.at })),
-    });
-  }
-
-  /** The route's answer: `{status, text}`; status 0 = libreboox unreachable. */
+  /** The route's answer: `{status}`; status 0 = libreboox unreachable. */
   async report(body) {
-    this.calls += 1;
     this.reports.push(structuredClone(body));
-    if (this.down) return { status: 0, text: "" };
+    if (this.down) return { status: 0 };
     const status = this.refuse?.(body);
-    if (status) return { status, text: '{"error":"refused"}' };
-    const r = this.apply(body);
-    if (r.status !== 200) return { status: r.status, text: '{"error":"bad report"}' };
-    const text = `{"record":${r.record ?? "null"}}`;
-    return { status: 200, text: this.answer ? this.answer(body, text) : text };
-  }
-
-  apply(body) {
-    const step = this.steps.find((s) => s.id === body.step);
-    if (!step) return { status: 400, record: null };
-    for (const [k, v] of Object.entries(body.before ?? {})) {
-      if (!step.record.some((r) => r.key === k) || undoFor(k, v) === null) return { status: 400, record: null };
-    }
+    if (status) return { status };
+    if (!this.steps.some((s) => s.id === body.step) || "before" in body) return { status: 400 };
     const id = body.installationId;
-    if (!id) return { status: 200, record: null };
-    const now = Math.floor(this.clock.t / 1000);
-    let r = this.records.get(id);
-    const before = Object.entries(body.before ?? {});
-    if (!r && (before.length || (body.step === "provision" && body.ok === true))) {
-      r = { installationId: id, companion: null, createdAt: now, updatedAt: now, entries: [], steps: [] };
-      this.records.set(id, r);
+    if (id) {
+      const info = this.infos.get(id) ?? { companion: null, finished: null };
+      if (["provision", "grant"].includes(body.step) && body.ok) info.companion = this.companion;
+      if (body.step === "finish" && body.ok) info.finished = Math.floor(this.clock.t / 1000);
+      this.infos.set(id, info);
     }
-    if (!r) return { status: 200, record: null };
-    for (const [key, value] of before) if (!r.entries.some((e) => e.key === key)) r.entries.push({ key, before: value });
-    if (typeof body.ok === "boolean") {
-      r.steps = r.steps.filter((s) => s.id !== body.step);
-      r.steps.push({ id: body.step, ok: body.ok, at: now });
-      if (["provision", "grant"].includes(body.step) && body.ok) r.companion = this.companion;
-      if (body.step === "restore" && body.ok) r.entries = [];
-    }
-    r.updatedAt = now;
-    return { status: 200, record: this.canonical(r) };
-  }
-
-  /** text (200), null (404); rejects when unreachable, or with `status` for another answer. */
-  async record(id) {
-    this.calls += 1;
-    if (this.down) throw new Error("unreachable");
-    if (this.recordStatus) throw Object.assign(new Error(`HTTP ${this.recordStatus}`), { status: this.recordStatus });
-    const r = this.records.get(id);
-    return r ? this.canonical(r) : null;
+    return { status: this.answer?.(body) ?? 204 };
   }
 
   async enrollCode() {
-    this.calls += 1;
     if (this.down) throw new Error("unreachable");
     this.codes += 1;
     return `CODE${String(this.codes).padStart(4, "0")}`;
   }
 
   async apk(app) {
-    this.calls += 1;
     if (this.down) throw new Error("unreachable");
     return new Uint8Array(app === "companion" ? 1000 : 2000);
   }
 
   async signedIn() {
-    this.calls += 1;
     if (this.down) throw new Error("unreachable");
     this.signedInPolls += 1;
     return this.signedInPolls > this.signInAfter;

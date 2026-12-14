@@ -12,7 +12,7 @@
 <td class="oc-cell-copy"><span><span class="oc-truncate oc-mono">{{ d.account }}</span>{{ Self::copy(d) }}</span></td>
 <td class="oc-mono">{{ Self::when(d.created_at) }}</td>
 <td class="oc-mono">{{ Self::when(d.last_signin_at) }}</td>
-<td>{% if let Some(s) = self.setup(d) %}<span>{{ s }}</span>{% if self.undoable(d) %} <a href="/setup?mode=undo">Undo</a>{% endif %}{% else %}<span class="oc-secondary">None</span>{% endif %}</td>
+<td>{% if let Some(s) = self.setup(d) %}<span>{{ s }}</span>{% else %}<span class="oc-secondary">None</span>{% endif %}</td>
 <td>{% if d.revoked %}<span class="oc-status oc-status--danger">{{ Self::icon(d) }}<span>Revoked</span></span>{% else %}<span class="oc-status oc-status--success">{{ Self::icon(d) }}<span>Active</span></span>{% endif %}</td>
 <td class="oc-col-actions">{% if !d.revoked %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/devices/{{ d.id }}/revoke" hx-target="#device-list" hx-swap="outerHTML">Revoke</button>{% endif %}</td>
 </tr>

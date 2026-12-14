@@ -1,8 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! The browser runner (Task U5): the fixtures its `node --test` suite reads are the server's own
-//! step lists and undo templates, it carries the server's `TABLET_PATTERN`, and the Set up tablet
-//! page loads it from this origin under the unchanged CSP.
+//! step lists, and the Set up tablet page loads it from this origin under the unchanged CSP.
 //! `LIBREBOOX_BLESS=1 cargo test -p libreboox --test setup_runner` rewrites the fixtures.
 
 use std::net::SocketAddr;
@@ -13,9 +12,7 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libreboox::app::{AppState, build};
-use libreboox::setup::record;
 use libreboox::setup::steps::{self, Ctx, Mode};
-use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const HOST: &str = "libreboox.test";
@@ -44,7 +41,7 @@ fn fixture(name: &str, text: &str) {
 #[test]
 fn js_fixtures_are_the_served_step_lists() {
     for (name, mode) in
-        [("steps-setup.json", Mode::Setup), ("steps-update.json", Mode::Update), ("steps-undo.json", Mode::Undo)]
+        [("steps-setup.json", Mode::Setup), ("steps-update.json", Mode::Update)]
     {
         let list = steps::list(mode, &Ctx { public_url: FIXTURE_ORIGIN.into() });
         fixture(name, &(serde_json::to_string_pretty(&list).unwrap() + "\n"));
@@ -52,61 +49,10 @@ fn js_fixtures_are_the_served_step_lists() {
     // Earlier versions also had `steps-setup-plain.json` (Setup without RethinkDNS); there is one
     // Setup list now.
     assert!(!crate_dir().join("tests/js/fixtures/steps-setup-plain.json").exists());
-}
-
-/// Entries the JS runner must turn into exactly the server's undo command, or refuse (`null`).
-#[test]
-fn js_fixture_holds_the_servers_undo_commands() {
-    let cases = [
-        ("pkg:com.onyx.igetshop", "0"),
-        ("pkg:com.onyx.igetshop", "1"),
-        ("pkg:com.onyx.appmarket", "2"),
-        ("pkg:com.onyx.appmarket", "3"),
-        ("pkg:com.onyx.appmarket", "4"),
-        ("pkg:com.onyx.appmarket", "absent"),
-        ("pkg:com.onyx.appmarket", "5"),
-        ("pkg:com.onyx.appmarket", ""),
-        ("pkg:com.onyx;reboot", "0"),
-        ("pkg:", "0"),
-        ("setting:secure:always_on_vpn_app", "absent"),
-        ("setting:secure:always_on_vpn_app", "null"),
-        ("setting:secure:always_on_vpn_app", "=com.example.vpn"),
-        ("setting:global:private_dns_mode", "="),
-        ("setting:global:private_dns_mode", "=dns.example:853/x@y+z"),
-        ("setting:global:private_dns_mode", "=a b"),
-        ("setting:global:private_dns_mode", "=a'b"),
-        ("setting:global:private_dns_mode", "opportunistic"),
-        ("setting:global:private_dns_mode", "unknown"),
-        ("setting:user:private_dns_mode", "absent"),
-        ("setting:system:screen_off_timeout", "=60000"),
-        ("appop:com.celzero.bravedns:ACTIVATE_VPN", "allow"),
-        ("appop:com.celzero.bravedns:ACTIVATE_VPN", "ignore"),
-        ("appop:com.celzero.bravedns:ACTIVATE_VPN", "deny"),
-        ("appop:com.celzero.bravedns:ACTIVATE_VPN", "default"),
-        ("appop:com.celzero.bravedns:ACTIVATE_VPN", "foreground"),
-        ("appop:com.celzero.bravedns:ACTIVATE_VPN", "errored"),
-        ("appop:com.celzero.bravedns:ACTIVATE_VPN", "unknown"),
-        ("appop:com.celzero.bravedns", "allow"),
-        ("other:thing", "0"),
-    ];
-    let mut long = "a".repeat(200);
-    let too_long = "a".repeat(201);
-    let mut all: Vec<(String, String)> = cases.iter().map(|(k, b)| ((*k).to_owned(), (*b).to_owned())).collect();
-    all.push((format!("pkg:{long}"), "0".into()));
-    all.push((format!("pkg:{too_long}"), "0".into()));
-    long.insert(0, '=');
-    all.push(("setting:global:x".into(), long));
-    all.push(("setting:global:x".into(), format!("={too_long}")));
-    let out: Vec<Value> =
-        all.iter().map(|(k, b)| json!({ "key": k, "before": b, "cmd": record::undo_for(k, b) })).collect();
-    fixture("undo.json", &(serde_json::to_string_pretty(&out).unwrap() + "\n"));
-}
-
-#[test]
-fn js_runner_carries_the_tablet_pattern() {
-    let js = std::fs::read_to_string(crate_dir().join("assets/setup-runner.mjs")).unwrap();
-    let carried = format!("export const TABLET_PATTERN = String.raw`{}`;", record::TABLET_PATTERN);
-    assert!(js.contains(&carried), "setup-runner.mjs must carry exactly:\n{carried}");
+    // Undo and its fixtures are gone (2026-12-14).
+    for gone in ["steps-undo.json", "undo.json"] {
+        assert!(!crate_dir().join("tests/js/fixtures").join(gone).exists(), "{gone}");
+    }
 }
 
 async fn app(dir: &Path) -> (axum::Router, String) {
@@ -156,7 +102,7 @@ fn runner_src(html: &str) -> &str {
 async fn setup_page_loads_the_runner_from_this_origin() {
     let dir = tempfile::tempdir().unwrap();
     let (app, cookie) = app(dir.path()).await;
-    for mode in ["setup", "update", "undo"] {
+    for mode in ["setup", "update"] {
         let (status, headers, page) = get(&app, &format!("/setup?mode={mode}"), &cookie).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[header::CONTENT_SECURITY_POLICY], CSP, "oc-kit's CSP, nothing added (no WebAssembly)");
