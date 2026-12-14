@@ -522,6 +522,15 @@ Without a WebDAV account this is one line, **Import books from a WebDAV server**
 
 While **Removing books…** shows, removals are running. If they cannot finish, the line says "Waiting to remove books." with the reason, and libreboox tries again every minute: "The sync service (Sync Gateway) is not answering; removals wait until it is back.", or "A step on this server failed (see the log); removals are tried again every minute."
 
+## 15. Notes
+
+Notebooks sync between the tablets and libreboox on their own (the notes app's cloud sync, through Sync Gateway); libreboox does not show them. The **Notes** row of the Integrations overview is only a cue that they are there: "6 notebooks on libreboox (12.4 MiB) · tablet "Go 10.3": 6 notebooks (as of 14:02 UTC)".
+
+- **On libreboox**: the notebooks Sync Gateway holds, counted every minute from what changed (notebooks in the notes app's trash do not count), and the size of the notes' files libreboox stores.
+- **Per tablet**: the companion counts the notebooks in the notes app (trash left out) when it opens and with **Check connections**, and sends only the numbers, never titles or content. "notebooks unknown" means the companion could not read the notes app; a tablet without a count is not listed.
+- **"not all notes have synced yet"** (a warning): a tablet has counted more notebooks than libreboox holds for over an hour. Open the notes app on that tablet and check its sync.
+- When Sync Gateway cannot be read, the row says why and shows the last count.
+
 ## Logs and privacy
 
 - Keep the default log level in production. With `RUST_LOG=debug`, oc-kit's trace layer logs the URIs of requests the owner UI answers, unknown paths included, and those paths can carry account ids or keys.

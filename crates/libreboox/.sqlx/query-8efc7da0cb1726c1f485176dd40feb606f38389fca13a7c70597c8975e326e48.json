@@ -1,0 +1,74 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT d.model, n.at, n.notebooks, n.folders, n.ahead_since\n           FROM tablet_notes n JOIN device d ON d.id = n.device_id\n           WHERE d.revoked = 0 ORDER BY n.at DESC",
+  "describe": {
+    "columns": [
+      {
+        "name": "model",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "device",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "name": "at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_notes",
+            "name": "at"
+          }
+        }
+      },
+      {
+        "name": "notebooks",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_notes",
+            "name": "notebooks"
+          }
+        }
+      },
+      {
+        "name": "folders",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_notes",
+            "name": "folders"
+          }
+        }
+      },
+      {
+        "name": "ahead_since",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_notes",
+            "name": "ahead_since"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "8efc7da0cb1726c1f485176dd40feb606f38389fca13a7c70597c8975e326e48"
+}

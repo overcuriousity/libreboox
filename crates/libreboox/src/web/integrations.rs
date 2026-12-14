@@ -1,5 +1,5 @@
-//! Integrations: the overview (`/integrations`, one line per area: Library, Templates, AI,
-//! Tablet) and the Library page (`/integrations/library`): WebDAV accounts and the library folders.
+//! Integrations: the overview (`/integrations`, one line per area: Library, Notes (no page),
+//! Templates, AI, Tablet) and the Library page (`/integrations/library`): WebDAV accounts and the library folders.
 //! Accounts are added in one place, the Library picker's form (`library::picker_account`); the
 //! WebDAV section lists them and opens that form. Templates, AI and Tablet have their own modules.
 //!
@@ -30,6 +30,7 @@ use crate::webdav::{Webdav, secret_id};
 mod books;
 pub use books::{MAX_BATCH as BOOK_BATCH, UPLOAD as BOOK_UPLOAD};
 mod library;
+mod notes;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -293,6 +294,7 @@ async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
 /// One row of the overview: an area, its page and one status line.
 struct Area {
     title: &'static str,
+    /// Empty for an area without a page (Notes).
     href: &'static str,
     /// A status badge before the line (AI).
     badge: Option<Html>,
@@ -358,9 +360,11 @@ async fn tablet_line(st: &AppState) -> String {
 
 async fn overview(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     let (library, warning) = library_line(&st).await?;
+    let (notes, notes_warning) = notes::line(&st).await?;
     let line = |title, href, line| Area { title, href, badge: None, line, warning: false };
     let areas = vec![
         Area { warning, ..line("Library", "/integrations/library", library) },
+        Area { warning: notes_warning, ..line("Notes", "", notes) },
         line("Templates", "/integrations/templates", super::templates::summary(&st).await?),
         Area { badge: Some(super::ai::state_badge(&st)), ..line("AI", "/integrations/ai", String::new()) },
         line("Tablet", "/integrations/tablet", tablet_line(&st).await),

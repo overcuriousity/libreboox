@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tablet_notes SET ahead_since = NULL WHERE notebooks IS NULL OR notebooks <= ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "9b24d1a91f0f5ae3f30336561c44adc09c1507b42aebed0ad4c915c043baca43"
+}

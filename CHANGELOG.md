@@ -7,6 +7,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Added
 
 - Book and template uploads show their progress under the upload box: a bar with the percent and "Uploading n files…", then "Sent n files; checking them…" until the answer. The box takes no new files meanwhile, and an upload that does not finish says so.
+- **Integrations**: a **Notes** row shows how many notebooks libreboox holds in Sync Gateway (and the size of the notes' files) and how many each tablet's companion counted, with the time of that count: "6 notebooks on libreboox (12.4 MiB) · tablet "Go 10.3": 6 notebooks (as of 14:02 UTC)". It warns "not all notes have synced yet" when a tablet has counted more notebooks than libreboox holds for over an hour, and says so when Sync Gateway cannot be read. Notebooks in the notes app's trash do not count. A cue, not a notes browser: only numbers are kept.
+- `POST /api/v1/companion/notes`: the companion's count of notebooks and folders (numbers only), stored per device.
 - A book the tablet deleted from its cloud library is marked "Deleted on the tablet" in the list, with **Publish again** (it comes back as a new book, under a new id); libreboox never publishes it again on its own, and uploading the same bytes says so.
 - Books a tablet uploaded are recognised by content (SHA-256 of libreboox's copy) and by the BOOX fingerprint: uploading or importing the same bytes reports a duplicate, and the same book uploaded by two tablets is listed once.
 - libreboox remembers the ids of the Library records it wrote, so a record the tablet rewrote without the `librebooxBook` field is still its own: not listed twice, and Remove and Hide still work.

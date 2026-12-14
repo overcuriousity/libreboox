@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO gateway_note (doc_id, kind) VALUES (?, ?) ON CONFLICT(doc_id) DO UPDATE SET kind = excluded.kind",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2941276841096cfc7d1746f4b4bf608abdcfed37522682d3f9091a77e180ffa4"
+}

@@ -1,0 +1,28 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT COALESCE(SUM(kind = 1), 0) AS \"notebooks!: i64\", COALESCE(SUM(kind = 0), 0) AS \"folders!: i64\"\n           FROM gateway_note",
+  "describe": {
+    "columns": [
+      {
+        "name": "notebooks!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "folders!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "6ef4544c0ce00bc49d14441694a482904a68ae3f455aeebdb304c6e2b39a2725"
+}
