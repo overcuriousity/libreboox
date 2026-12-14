@@ -475,6 +475,8 @@ fn bare(v: &str) -> String {
 pub struct Judged {
     pub id: &'static str,
     pub label: &'static str,
+    /// Backticks mark code; the web page shows it as code, the companion's JSON gets plain text.
+    #[serde(serialize_with = "plain")]
     pub how: &'static str,
     /// Where it is set, in keywords.
     pub set_by: &'static str,
@@ -482,6 +484,11 @@ pub struct Judged {
     /// The worst line's state (`Info` without lines).
     pub state: State,
     pub lines: Vec<Line>,
+}
+
+/// `how` for the companion: its text view would show the backticks literally.
+fn plain<S: serde::Serializer>(how: &&'static str, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&how.replace('`', ""))
 }
 
 fn block_text(b: Block) -> &'static str {

@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- `check-deploy.sh https://<host>` sends an 8 MiB upload and fails when nginx refuses it (413): without `client_max_body_size 0` the tablet cannot upload note pages, thumbnails or books over 1 MB, and its library shows a sync error.
+
+### Fixed
+
+- Integrations, **Notes**: libreboox counted notebooks in the wrong Sync Gateway channel (`<uid>-NOTE`) and showed 0; the notes app syncs them in `<uid>-NOTE_TREE`. The count is read again from the start.
+- The Integrations overview says "1 book" and "1 WebDAV folder".
+- Check connections on the tablet: the "How" lines no longer show backticks around config keys and variables (the web page shows them as code).
+
 ## [2026.12.12] - 2026-12-14
 
 ### Added

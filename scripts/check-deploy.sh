@@ -121,6 +121,16 @@ check_server() {
     fail "GET /api/1/apks answers $code $(head -c 120 "$tmp/body")"
   fi
 
+  # Note pages, thumbnails and books reach the blob store as PUTs of several MB: nginx must pass
+  # them (client_max_body_size 0). An unsigned 8 MiB PUT has to reach libreboox, which refuses it.
+  head -c 8388608 /dev/zero >"$tmp/big"
+  code=$(get -X PUT --data-binary @"$tmp/big" -H 'Content-Type: application/octet-stream' "$base/check-deploy/size.bin")
+  case "$code" in
+    413) fail "an 8 MiB upload answers 413 from nginx: set client_max_body_size 0 in location / (deploy/nginx.conf)" ;;
+    '' | 000 | 502 | 504) fail "an 8 MiB upload got ${code:-no answer} $(head -c 120 "$tmp/err")" ;;
+    *) ok "an 8 MiB upload reaches libreboox ($code)" ;;
+  esac
+
   # HTTP/1.1, because a WebSocket upgrade does not cross HTTP/2.
   code=$(get --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
     -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' -H 'Sec-WebSocket-Protocol: BLIP_3+CBMobile_3' \

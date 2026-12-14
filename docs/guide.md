@@ -543,5 +543,6 @@ Notebooks sync between the tablets and libreboox on their own (the notes app's c
 |---|---|
 | `/replicate` answers 502 | nginx does not reach libreboox: is `libreboox.service` running on `127.0.0.1:8080`? |
 | `/replicate` answers 503, sync fails | Sync Gateway is down or its database is not libreboox's; see the Status page and `journalctl -u sync-gateway`. |
+| A book or notebook on the tablet shows a cloud with an exclamation mark; uploads over 1 MB fail (the tablet's log: `stream was reset`) | nginx refuses large uploads with 413: `location /` needs `client_max_body_size 0;` (section 3). `scripts/check-deploy.sh https://<host>` checks it. |
 | Everything answers 421 | the `Host` nginx forwards is not `public_url`'s host name. |
 | `sync-gateway` fails with "address already in use" | the package's `sync_gateway` service is running: the drop-in from step 2.3 is missing. |
