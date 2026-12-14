@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.12] - 2026-12-14
+
 ### Added
 
 - Book and template uploads show their progress under the upload box: a bar with the percent and "Uploading n files…", then "Sent n files; checking them…" until the answer. The box takes no new files meanwhile, and an upload that does not finish says so.
@@ -18,6 +20,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Changed
 
+- Bundles libreboox Companion 0.4.0: recovery after a failed or removed setup (Unenroll, then USB setup), messages that no longer point at removed screens, the notes count, and an e-paper layout; the app is called "libreboox" on the tablet. Update the tablet with Set up tablet, **Update the companion**.
 - One verb for taking things away, always with **Undo**: Templates **Delete** is **Remove** (removed templates still stay under **Removed (n)** for 30 days, with **Restore**); Devices **Revoke** is **Remove**, the page says that the tablet loses access at once, and the status reads "Removed"; AI capture **Delete files** is **Remove files**.
 - Every form on the owner pages turns its button off while it waits for the answer (with a spinner after 400 ms), so it is not sent twice.
 - Status in plain words: **Sync service (Sync Gateway)** is "Reachable" or "Not reachable." with "Check that sync-gateway is running", and **Sync database** is "Set up for libreboox" or says what is wrong (it said "Gateway admin", "Database configured", "Yes" and "No.").
