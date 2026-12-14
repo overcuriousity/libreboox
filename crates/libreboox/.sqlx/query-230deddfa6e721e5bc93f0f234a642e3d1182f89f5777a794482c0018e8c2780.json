@@ -1,0 +1,134 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT doc_id AS \"doc_id!\", book_id, name, size, ext, oss_key, created_at, updated_at,\n                      stored AS \"stored: bool\", hash_tag\n               FROM tablet_book WHERE hash_tag = ? AND stored = 1 ORDER BY created_at, doc_id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "doc_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "doc_id"
+          }
+        }
+      },
+      {
+        "name": "book_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "book_id"
+          }
+        }
+      },
+      {
+        "name": "name",
+        "ordinal": 2,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "ext",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "ext"
+          }
+        }
+      },
+      {
+        "name": "oss_key",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "oss_key"
+          }
+        }
+      },
+      {
+        "name": "created_at",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "stored: bool",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "stored"
+          }
+        }
+      },
+      {
+        "name": "hash_tag",
+        "ordinal": 9,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "hash_tag"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "230deddfa6e721e5bc93f0f234a642e3d1182f89f5777a794482c0018e8c2780"
+}

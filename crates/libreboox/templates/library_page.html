@@ -3,20 +3,28 @@
   <div class="oc-page-head"><h1 class="oc-text-page">Library</h1></div>
   <section class="oc-stack" aria-labelledby="books">
     <h2 class="oc-text-section" id="books">Books</h2>
-    <form class="lb-drop" hx-post="/integrations/library/books/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-target="#library-books" hx-swap="outerHTML">
+    {{ lib.summary }}
+    <form class="lb-drop" hx-post="/integrations/library/books/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-include="#lib-search, #lib-view" hx-target="#library-books" hx-swap="outerHTML" data-lb-progress="lib-progress">
       <label class="lb-drop__zone" for="lib-files"><span>Drop books here or</span> <span class="oc-btn oc-btn--primary">{{ oc_kit::ui::Icon::New }}<span>Upload books</span></span><span class="oc-secondary">EPUB or PDF, at most 512 MiB each.</span></label>
-      <input class="lb-drop__input" id="lib-files" type="file" name="file" multiple accept=".epub,.pdf,application/epub+zip,application/pdf">
+      <input class="lb-drop__input" id="lib-files" type="file" name="file" multiple accept=".epub,.pdf,application/epub+zip,application/pdf" data-lb-max="{{ lib.max_book }}" aria-describedby="lib-files-error">
+      <div id="lib-files-error" hidden>{{ lib.too_large }}</div>
     </form>
-    <form id="lib-search" class="oc-form" role="search" hx-get="/integrations/library/books" hx-target="#library-books" hx-swap="outerHTML">
-      <div class="oc-field"><label for="lib-q">Search books</label><input class="oc-input" id="lib-q" type="search" name="q" autocomplete="off" spellcheck="false" hx-get="/integrations/library/books" hx-trigger="input changed delay:300ms, search" hx-target="#library-books" hx-swap="outerHTML"></div>
-    </form>
-    {{ lib.books }}
+    {%- let progress = "lib-progress" %}{% include "upload_progress.html" %}
+    <dialog id="lib-books" class="oc-dialog lb-picker" aria-labelledby="lib-books-title">
+      <h2 class="oc-dialog__title" id="lib-books-title">Books</h2>
+      <div class="oc-dialog__body oc-stack">
+        <form id="lib-search" class="oc-form" role="search" data-lb-keep-open hx-get="/integrations/library/books" hx-include="#lib-view" hx-target="#library-books" hx-swap="outerHTML">
+          <div class="oc-field"><label for="lib-q">Search books</label><input class="oc-input" id="lib-q" type="search" name="q" autocomplete="off" spellcheck="false" hx-get="/integrations/library/books" hx-include="#lib-view" hx-trigger="input changed delay:300ms, search" hx-target="#library-books" hx-swap="outerHTML"></div>
+        </form>
+        {{ lib.books }}
+      </div>
+      <div class="oc-dialog__actions"><button type="button" class="oc-btn" data-oc-dialog-close>Close</button></div>
+    </dialog>
   </section>
   <section class="oc-stack" aria-labelledby="import">
     <h2 class="oc-text-section" id="import">Import from WebDAV</h2>
-    {%- if let Some(e) = self.err("remove") %}{{ e }}{% endif %}
     {%- if accounts.is_empty() %}
-    <div class="oc-row lb-wrap"><span>Import books from a WebDAV server.</span><button type="button" class="oc-btn" data-oc-dialog-open="lib-account">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
+    <div class="oc-row lb-wrap"><span>Import books from a WebDAV server.</span><button type="button" class="oc-btn" data-oc-dialog-open="lib-account" hx-get="/integrations/library/account-form" hx-target="#lib-account-form" hx-swap="outerHTML">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
     {%- else %}
     {{ lib.status }}
     <div class="oc-row lb-wrap lb-head"><h3 class="oc-label" id="library-folders">Folders</h3><button type="button" class="oc-btn" data-oc-dialog-open="lib-picker" hx-get="/integrations/library/picker" hx-target="#library-picker" hx-swap="outerHTML">{{ oc_kit::ui::Icon::New }}<span>Add folders</span></button></div>
@@ -35,28 +43,29 @@
           <span class="oc-secondary"><span class="oc-mono lb-break">{{ a.url }}</span> · <span class="oc-mono">{{ a.user }}</span></span>
         </div>
         <span class="oc-row lb-actions"><button type="button" class="oc-btn" data-oc-dialog-open="lib-account-edit-{{ a.id }}">Edit</button></span>
-        <dialog id="lib-account-edit-{{ a.id }}" class="oc-dialog" aria-labelledby="lib-account-edit-{{ a.id }}-title"{% if a.password_error.is_some() %} open{% endif %}>
+        <dialog id="lib-account-edit-{{ a.id }}" class="oc-dialog" aria-labelledby="lib-account-edit-{{ a.id }}-title"{% if a.password_error.is_some() || a.remove_error.is_some() %} data-lb-show{% endif %}>
           <h2 class="oc-dialog__title" id="lib-account-edit-{{ a.id }}-title">{{ a.label }}</h2>
           <div class="oc-dialog__body oc-stack">
             <p class="oc-secondary"><span class="oc-mono lb-break">{{ a.url }}</span> · <span class="oc-mono">{{ a.user }}</span></p>
             <div class="oc-row"><button type="button" class="oc-btn" hx-post="/integrations/webdav/{{ a.id }}/test" hx-target="#integrations" hx-swap="outerHTML">Test</button></div>
-            <form class="oc-form" hx-post="/integrations/webdav/password" hx-target="#integrations" hx-swap="outerHTML">
+            <form class="oc-form" hx-post="/integrations/webdav/password" hx-target="#integrations" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
               <input type="hidden" name="id" value="{{ a.id }}">
               <div class="oc-field"><label for="dav-pw-{{ a.id }}">New password</label><input class="oc-input" id="dav-pw-{{ a.id }}" name="password" type="password" required autocomplete="new-password"></div>
               {%- if let Some(e) = a.password_error %}{{ e }}{% endif %}
               <div class="oc-form__actions"><button type="submit" class="oc-btn">Replace password</button></div>
             </form>
           </div>
+          {%- if let Some(e) = a.remove_error %}{{ e }}{% endif %}
           <div class="oc-dialog__actions lb-wrap"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/webdav/{{ a.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">Remove</button><button type="button" class="oc-btn" data-oc-dialog-close>Close</button></div>
         </dialog>
       </li>
     {%- endfor %}
     </ul>
-    <div class="oc-form__actions"><button type="button" class="oc-btn" data-oc-dialog-open="lib-account">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
+    <div class="oc-form__actions"><button type="button" class="oc-btn" data-oc-dialog-open="lib-account" hx-get="/integrations/library/account-form" hx-target="#lib-account-form" hx-swap="outerHTML">{{ oc_kit::ui::Icon::New }}<span>Add account</span></button></div>
     <p class="oc-secondary">libreboox only reads from these folders. It never writes, moves or deletes there.</p>
-    <dialog id="lib-interval" class="oc-dialog" aria-labelledby="lib-interval-title"{% if lib.interval_open %} open{% endif %}>
+    <dialog id="lib-interval" class="oc-dialog" aria-labelledby="lib-interval-title"{% if lib.interval_open %} data-lb-show{% endif %}>
       <h2 class="oc-dialog__title" id="lib-interval-title">Check every</h2>
-      <form class="oc-form" hx-post="/integrations/library/interval" hx-target="#integrations" hx-swap="outerHTML">
+      <form class="oc-form" hx-post="/integrations/library/interval" hx-target="#integrations" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
         <div class="oc-dialog__body oc-stack">
           <div class="oc-field"><label for="lib-minutes">Minutes</label><input class="oc-input" id="lib-minutes" name="minutes" type="number" inputmode="numeric" min="5" max="1440" value="{{ lib.minutes }}" required></div>
           {%- if let Some(e) = self.err("library-interval") %}{{ e }}{% endif %}

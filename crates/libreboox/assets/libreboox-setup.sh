@@ -7,7 +7,7 @@
 # URL is your libreboox (https://libreboox.example.org). The setup code comes from libreboox:
 # Devices, Set up tablet; it is valid for 30 minutes. The first form keeps the code out of the
 # process list. With two arguments the second is the mode when it is setup or update, else the
-# setup code. To go back, use Unenroll in libreboox Companion on the tablet, then uninstall it.
+# setup code. To go back, use Unenroll in the libreboox app (the companion) on the tablet, then uninstall it.
 #
 # The script runs the step list libreboox serves and reports each step back. It needs adb (Google's
 # Android SDK Platform-Tools), curl and the usual POSIX tools; it installs nothing on this computer
@@ -44,8 +44,8 @@ die() {
 fail_run() {
     warn ""
     warn "$*"
-    warn "USB debugging is still on. Fix the problem, then run the same command again (steps already done are"
-    warn "recognised), or turn USB debugging off on the tablet: Settings, Developer options."
+    warn "USB debugging is still on. Fix the problem, then run the same command again (it repeats every step;"
+    warn "that does no harm), or turn USB debugging off on the tablet: Settings, Developer options."
     exit 1
 }
 
@@ -125,7 +125,7 @@ id_member() {
 lost() {
     warn ""
     warn "The tablet is not connected any more. Plug the tablet in again and run the same command again:"
-    warn "steps already done are recognised."
+    warn "it repeats every step, which does no harm."
     warn "USB debugging is still on."
     exit 1
 }
@@ -237,9 +237,22 @@ install_app() {
     dev "$2" "$T/act"
 }
 
-# Action `reboot`: the connection dropping is success.
+# Action `reboot`: the connection dropping is success. An adb error with the tablet still connected
+# 10 s later means it did not restart (the browser runner fails then too): `why` says so.
 reboot_tablet() {
-    adb shell "$1" </dev/null >"$T/raw" 2>&1 || true
+    rc=0
+    adb shell "$1" </dev/null >"$T/raw" 2>&1 || rc=$?
+    strip_cr "$T/raw" >>"$T/all"
+    [ "$rc" -ne 0 ] || return 0
+    i=0
+    while connected; do
+        [ "$i" -lt 10 ] || {
+            why="The tablet did not restart: $(tail -n 2 "$T/all" | clean)"
+            return 0
+        }
+        sleep 1
+        i=$((i + 1))
+    done
 }
 
 # After the reboot's report: wait for the sign-in (every 5 s, up to 5 minutes).
@@ -305,7 +318,9 @@ run_step() {
     # 3.-5. Done early, check, wait.
     ok=1
     done_if=$(fld 6)
-    if [ -n "$done_if" ] && grep -Fq -e "$done_if" "$T/act"; then
+    if [ -n "$why" ]; then
+        ok=
+    elif [ -n "$done_if" ] && grep -Fq -e "$done_if" "$T/act"; then
         say "  Already done."
     else
         expect=$(fld 8)
@@ -448,7 +463,7 @@ if ! http GET "/api/v1/setup/steps?mode=$MODE&format=lines" "$STEPS"; then
 else
     case $HTTP_CODE in
     200) ;;
-    401) die "libreboox refused the setup code: it is wrong or older than 30 minutes. Press Set up tablet again for a new one." ;;
+    401) die "libreboox refused the setup code: it is wrong or older than 30 minutes. Press Create setup code again for a new one." ;;
     *) die "libreboox did not hand out the step list: $(error_of "$STEPS") (HTTP $HTTP_CODE)" ;;
     esac
 fi
@@ -476,11 +491,11 @@ done
 say ""
 case $MODE in
 setup) say "Done: the tablet is set up and restarts now." ;;
-update) say "Done: libreboox Companion is updated and the tablet restarts now." ;;
+update) say "Done: the companion (the libreboox app) is updated and the tablet restarts now." ;;
 esac
-say "After the restart libreboox Companion switches USB debugging off. If the companion shows"
+say "After the restart the companion switches USB debugging off. If the libreboox app shows"
 say "\"USB debugging is still on\", turn it off in Settings, Developer options."
 if [ "$SIGNED_IN" = 0 ]; then
     say "The tablet did not sign in to libreboox within 5 minutes. Check that it is on Wi-Fi, then open"
-    say "libreboox Companion on the tablet to see what it says."
+    say "the libreboox app (the companion) on the tablet to see what it says."
 fi

@@ -22,11 +22,6 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Print one single-use enrollment code, valid for 10 minutes.
-    EnrollCode {
-        #[arg(long)]
-        config: PathBuf,
-    },
     /// Write Sync Gateway's config file (legacy format, mode 0600) defining libreboox's database.
     GatewayConfigure {
         #[arg(long)]
@@ -106,12 +101,6 @@ async fn run(cli: Cli) -> Result<(), Error> {
             );
             Ok(())
         }
-        Command::EnrollCode { config } => {
-            let cfg = config::load(&config)?;
-            let store = libreboox::store::Store::open(&cfg.data_dir).await?;
-            println!("{}", store.issue_enrollment_code().await?);
-            Ok(())
-        }
         Command::OwnerPassword { config } => {
             let cfg = config::load(&config)?;
             let store = libreboox::store::Store::open(&cfg.data_dir).await?;
@@ -151,6 +140,8 @@ async fn serve(cfg: config::Config) -> Result<(), Error> {
     });
     // Books from the owner's WebDAV directories, now and every `poll_minutes`.
     tokio::spawn(libreboox::library::run(st.clone()));
+    // The notebooks Sync Gateway holds, counted now and every minute.
+    tokio::spawn(libreboox::notes::run(st.clone()));
     let router = app::build(st.clone()).await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await

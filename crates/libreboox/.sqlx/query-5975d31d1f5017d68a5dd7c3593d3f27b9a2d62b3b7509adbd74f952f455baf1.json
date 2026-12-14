@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_book SET book_id = ?, state = 'stored', error = NULL, published_at = NULL,\n               tablet_deleted_at = NULL, updated_at = ? WHERE book_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "5975d31d1f5017d68a5dd7c3593d3f27b9a2d62b3b7509adbd74f952f455baf1"
+}

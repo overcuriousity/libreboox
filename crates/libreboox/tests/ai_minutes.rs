@@ -113,6 +113,21 @@ async fn minutes_upstream_timeout_fails() {
     assert_eq!(finished(&h, &t).await["status"], 2);
 }
 
+/// The bean has no message field: a failed job's sentence goes in the envelope's `message`.
+#[tokio::test]
+async fn a_failed_job_tells_the_tablet_why_and_a_429_says_rate_limiting() {
+    let (dir, fake) = (tempfile::tempdir().unwrap(), FakeAi::start());
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    fake.script(Script::Status(429));
+    let t = start(&h, json!({"content": "Notes"})).await;
+    let uri = format!("{QUERY}?ticket={t}");
+    let v = h.poll_job(&uri, |v| v["data"]["status"] == 2).await;
+    assert_eq!((v["code"].clone(), v["data"]["result"].clone()), (json!(0), json!("")), "{v}");
+    assert_eq!(v["message"], "The AI endpoint is rate-limiting; try again later.", "{v}");
+    let job = h.st.store.ai_job(&t).await.unwrap().unwrap();
+    assert_eq!(job.error_kind, Some(libreboox::ai::jobs::FailKind::Upstream));
+}
+
 #[tokio::test]
 async fn unknown_ticket_status_minus_one() {
     let (dir, fake) = (tempfile::tempdir().unwrap(), FakeAi::start());

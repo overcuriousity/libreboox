@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_book (book_id, sha256, fingerprint, size, ext, name, account, path, state,\n               error, published_at, created_at, updated_at, source, name_fold, uploaded)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 16
+    },
+    "nullable": []
+  },
+  "hash": "70ce3682f56ef95da19d59529db5ef15260914d3fd6298b56a0339e80be63401"
+}

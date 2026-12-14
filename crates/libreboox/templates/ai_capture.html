@@ -1,17 +1,17 @@
 <section id="ai-capture" class="oc-stack" aria-labelledby="ai-capture-head"{% if oob %} hx-swap-oob="true"{% endif %}>
     <h2 class="oc-text-section" id="ai-capture-head">Capture</h2>
-    <p class="oc-secondary">Records the tablet's AI requests and answers for 24 hours, to check what it sends.</p>
+    <p class="oc-secondary">Records the tablet's AI requests and answers for 24 hours, to check what it sends. The files are deleted when capture ends.</p>
     <details>
       <summary>What is recorded</summary>
-      <p>Route, status, content type and bodies up to 256 KiB. Never keys, identifiers, audio or books.</p>
-      <p>One file a day in <span class="oc-mono">ai-capture/</span> of the data directory, owner-only. Stops at 64 MiB.</p>
+      <p>Route, status, content type and bodies up to 256 KiB: your prompts, the AI's answers and the book text the tablet sends. Never keys, identifiers, audio, images or book files: keys, tokens and ids in a body read <span class="oc-mono">[removed]</span>, and files are noted by size only.</p>
+      <p>One file a day in <span class="oc-mono">ai-capture/</span> of the data directory, owner-only; read them there while capture is on. Writing stops at 64 MiB. Turn off, or the end of the 24 hours, deletes them.</p>
     </details>
     <div aria-live="polite">{{ state }}</div>
     <p class="oc-secondary">{{ files }}</p>
     <div class="oc-form__actions">
-      <form hx-post="/integrations/ai/capture" hx-swap="none"><input type="hidden" name="capture" value="{% if on %}off{% else %}on{% endif %}"><button type="submit" class="oc-btn">{% if on %}Turn off{% else %}Turn on{% endif %}</button></form>
+      <form hx-post="/integrations/ai/capture" hx-swap="none" hx-disabled-elt="find button[type=submit]"><input type="hidden" name="capture" value="{% if on %}off{% else %}on{% endif %}"><button type="submit" class="oc-btn">{% if on %}Turn off{% else %}Turn on{% endif %}</button></form>
       {%- if has_files %}
-      <button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/capture/delete" hx-swap="none">Delete files</button>
+      <button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/capture/remove" hx-swap="none">Remove files</button>
       {%- endif %}
     </div>
 </section>

@@ -1,6 +1,6 @@
 //! Integrations → Tablet: the link to Tablet apps, the block list, and the reference (`crate::reference`): every host and
 //! setting with how it is handled, the features behind the cluster entry, and what each tablet's
-//! companion last measured (Troubleshooting → Check connections), judged against the reference.
+//! companion last measured (Check connections), judged against the reference.
 
 use askama::Template;
 use axum::Router;
@@ -10,7 +10,7 @@ use axum::routing::get;
 use oc_kit::ui::{Html, Icon};
 
 use super::integrations::{badge, utc};
-use super::{Ctx, everyday};
+use super::{Ctx, code_spans, everyday};
 use crate::app::AppState;
 use crate::error::Error;
 use crate::reference::{self, Judged, State as Measure};
@@ -36,6 +36,7 @@ struct View {
 struct FeatureRow {
     f: reference::Feature,
     badge: Html,
+    set_in: Html,
 }
 
 struct LineView {
@@ -95,7 +96,7 @@ async fn view(st: &AppState) -> Result<View, Error> {
         blocklist_hosts: super::blocklist::HOSTS,
         features: reference::features(&integ)
             .into_iter()
-            .map(|f| FeatureRow { badge: state_badge(f.state), f })
+            .map(|f| FeatureRow { badge: state_badge(f.state), set_in: code_spans(f.set_in), f })
             .collect(),
         measured: latest
             .into_iter()

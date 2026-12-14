@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE device SET fingerprint = ?1, bearer_hash = ?2, bearer_expires = ?3, last_signin_at = ?5,\n               last_seen_at = ?5\n             WHERE id = ?4 AND revoked = 0 AND (fingerprint IS NULL OR fingerprint = ?1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 5
+    },
+    "nullable": []
+  },
+  "hash": "9cb486b2ec51daa1ad0277e7ce4021035d33a4a667920b8325cd49aabe099e34"
+}

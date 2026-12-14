@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM gateway_note WHERE doc_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "1510e955bd74a458eccc152bbc26d923c2572ce7a21d8f3bed9813b995443ed6"
+}

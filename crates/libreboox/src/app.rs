@@ -49,6 +49,8 @@ pub struct AppState {
     pub ai: crate::ai::AiState,
     /// The library mirror: "check now" and the one-pass-at-a-time lock.
     pub library: crate::library::Mirror,
+    /// The last read of the notes count from Sync Gateway.
+    pub notes: crate::notes::Notes,
 }
 
 impl AppState {
@@ -90,7 +92,19 @@ impl AppState {
         // No job survives a restart: a poll reads "failed", never "generating" forever.
         crate::ai::jobs::fail_unfinished(&store).await?;
         let library = crate::library::Mirror::default();
-        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, templates, companion_apk, ai, library })
+        Ok(Self {
+            cfg: Arc::new(cfg),
+            store,
+            auth,
+            gateway,
+            settings,
+            accounts,
+            templates,
+            companion_apk,
+            ai,
+            library,
+            notes: crate::notes::Notes::default(),
+        })
     }
 }
 
@@ -128,6 +142,8 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let dep = st.cfg.kit.deployment()?;
     // Old AI jobs and files go now and hourly, by the store's clock (a test's, if it set one).
     crate::ai::jobs::start_pruning(&st.store).await;
+    // AI capture files are deleted once capture has ended, now and every minute.
+    crate::ai::capture::start_sweeping(&st).await;
     // Templates in Trash for 30 days are deleted, hourly.
     oc_kit::trash::spawn_purger(st.templates.clone(), std::time::Duration::from_secs(3600));
     // The tablet learns where to upload books from a Sync Gateway document (R§6.1).

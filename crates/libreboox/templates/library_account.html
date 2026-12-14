@@ -1,5 +1,5 @@
 <div id="lib-account-form">
-  <form class="oc-form" hx-post="/integrations/library/picker/account" hx-target="#lib-account-form" hx-swap="outerHTML">
+  <form class="oc-form" hx-post="/integrations/library/picker/account" hx-target="#lib-account-form" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
     <div class="oc-dialog__body oc-stack">
       <div class="oc-field"><label for="pk-label">Label</label><input class="oc-input" id="pk-label" name="label" value="{{ form.label }}" maxlength="80" required autocomplete="off"></div>
       {%- if let Some(e) = self.err("label") %}{{ e }}{% endif %}

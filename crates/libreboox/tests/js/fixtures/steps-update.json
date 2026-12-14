@@ -7,7 +7,7 @@
       "title": "Check the tablet",
       "action": {
         "kind": "shell",
-        "cmd": "echo \"LBX_INFO Android $(getprop ro.build.version.release), $(getprop ro.product.model), firmware $(getprop ro.build.display.id)\"; ok=1; [ \"$(getprop ro.build.version.sdk)\" -ge 30 ] 2>/dev/null || { echo LBX_FAIL android; ok=0; }; set -- $(df -k /data | tail -n 1); [ \"${4:-0}\" -ge 204800 ] 2>/dev/null || { echo LBX_FAIL space; ok=0; }; pm list packages -e --user 0 dev.aragonite.powersync.client | grep -q powersync && echo 'LBX_INFO PowerSync is installed. If it still holds a connection the companion will not connect: use Return in PowerSync or uninstall it.'; [ $ok = 1 ] && echo LBX_OK"
+        "cmd": "echo \"LBX_INFO Android $(getprop ro.build.version.release), $(getprop ro.product.model), firmware $(getprop ro.build.display.id)\"; ok=1; [ \"$(getprop ro.build.version.sdk)\" -ge 30 ] 2>/dev/null || { echo LBX_FAIL android; ok=0; }; set -- $(df -k /data | tail -n 1); [ \"${4:-0}\" -ge 204800 ] 2>/dev/null || { echo LBX_FAIL space; ok=0; }; pm list packages --user 0 dev.aragonite.powersync | grep -qE '^package:dev[.]aragonite[.]powersync([.]client)?$' && echo 'LBX_INFO PowerSync is installed (also when disabled): uninstall it, or the companion may not connect.'; [ $ok = 1 ] && echo LBX_OK"
       },
       "doneIf": "",
       "check": {
@@ -30,7 +30,7 @@
     },
     {
       "id": "install-companion",
-      "title": "Install libreboox Companion",
+      "title": "Install the companion (the libreboox app)",
       "action": {
         "kind": "install",
         "app": "companion",
@@ -47,11 +47,11 @@
       "hints": [
         {
           "contains": "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
-          "say": "The tablet has libreboox Companion signed with a different key. Unenroll in the companion, uninstall it, and set up again."
+          "say": "The tablet has a libreboox app (the companion) signed with a different key. Press Unenroll in it, uninstall it, and set up again."
         },
         {
           "contains": "INSTALL_FAILED_VERSION_DOWNGRADE",
-          "say": "The tablet has a newer libreboox Companion than libreboox stores. Upload the newer APK under Integrations, Tablet apps."
+          "say": "The tablet has a newer libreboox app (the companion) than libreboox bundles. Update libreboox to a release that bundles a newer companion."
         },
         {
           "contains": "INSTALL_FAILED_INSUFFICIENT_STORAGE",
@@ -63,13 +63,13 @@
         },
         {
           "contains": "Failure [",
-          "say": "Android refused to install libreboox Companion."
+          "say": "Android refused to install the libreboox app (the companion)."
         }
       ]
     },
     {
       "id": "enable-companion",
-      "title": "Make sure BOOX has not frozen libreboox Companion",
+      "title": "Make sure BOOX has not frozen the companion (the libreboox app)",
       "action": {
         "kind": "shell",
         "cmd": "i=0; while [ $i -lt 30 ]; do v=$(dumpsys package dev.overcuriousity.libreboox.companion | grep 'User 0:.*installed=true'); v=${v##*enabled=}; v=${v%% *}; [ \"$v\" = 3 ] && break; sleep 0.5; i=$((i+1)); done; pm enable --user 0 dev.overcuriousity.libreboox.companion"
@@ -108,7 +108,7 @@
       "hints": [
         {
           "contains": "Could not find provider",
-          "say": "libreboox Companion is not installed, or BOOX froze it. Run setup again."
+          "say": "The libreboox app (the companion) is not installed on the tablet, or BOOX froze it. Run setup again."
         },
         {
           "contains": "SecurityException",
@@ -161,7 +161,7 @@
       "hints": [
         {
           "contains": "Could not find provider",
-          "say": "libreboox Companion is not installed, or BOOX froze it. Run setup again."
+          "say": "The libreboox app (the companion) is not installed on the tablet, or BOOX froze it. Run setup again."
         },
         {
           "contains": "SecurityException",

@@ -104,12 +104,18 @@ impl Harness {
         html
     }
 
-    /// A form's answer: a 200 htmx fragment, not cached, that passes `oc-check`.
+    /// A form's answer on the AI page: a 200 htmx fragment, not cached, that passes `oc-check`.
     async fn fragment(&self, uri: &str, body: &str) -> String {
+        self.fragment_from("/integrations/ai", uri, body).await
+    }
+
+    /// [`Harness::fragment`], sent from the page `from`.
+    async fn fragment_from(&self, from: &str, uri: &str, body: &str) -> String {
         let r = self
             .req(Method::POST, uri)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header("hx-request", "true")
+            .header("hx-current-url", format!("{ORIGIN}{from}"))
             .body(Body::from(body.to_owned()))
             .unwrap();
         let res = self.send(r).await;
@@ -240,12 +246,12 @@ async fn capture_on_writes_jsonl_0600() {
     assert_eq!(lines[3]["body"]["omitted"]["content_type"], "multipart/form-data; boundary=x");
     assert!(!h.raw().contains("PK"));
 
-    // Turned off: nothing more is written, the files stay.
+    // Turned off: nothing more is written, and the files are deleted.
     let html = h.turn(false).await;
     assert!(html.contains("Turn on"), "{html}");
     assert!(h.st.settings.current().ai.capture_until.is_none());
     capture::record(&h.st, entry("{}")).await;
-    assert_eq!(h.lines().len(), 6);
+    assert!(h.files().is_empty());
 }
 
 #[tokio::test]
@@ -308,13 +314,70 @@ async fn capture_turns_itself_off_after_24h() {
     assert!(h.page("/devices").await.contains(BANNER));
     h.now.store(NOW + 86_399, Ordering::SeqCst);
     assert!(h.st.ai.capture.active(NOW + 86_399));
+    capture::record(&h.st, entry("{}")).await;
+    assert_eq!(h.files().len(), 1);
     h.now.store(NOW + 86_401, Ordering::SeqCst);
     assert!(!h.st.ai.capture.active(NOW + 86_401));
     capture::record(&h.st, entry("{}")).await;
-    assert!(h.files().is_empty());
+    // The banner's own poll finds capture over: it empties, and the files are deleted.
+    let r = h.req(Method::GET, "/integrations/ai/capture/banner").header("hx-request", "true");
+    let banner = text(h.send(r.body(Body::empty()).unwrap()).await).await;
+    assert_eq!(banner, "<div id=\"ai-capture-alert\"></div>");
+    assert!(!h.dir().exists(), "{:?}", h.files());
     let html = h.page("/integrations/ai").await;
     assert!(!html.contains(BANNER), "{html}");
     assert!(html.contains("Turn on"), "{html}");
+}
+
+#[tokio::test]
+async fn files_left_after_capture_are_deleted_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.turn(true).await;
+    capture::record(&h.st, entry("{}")).await;
+    // Capture ends while libreboox is stopped (the restarted app runs on the real clock).
+    h.st.settings.update(&h.st.store, |i| i.ai.capture_until = Some(1_000)).await.unwrap();
+    let data = h.data.clone();
+    assert!(data.join("ai-capture").exists());
+    drop(h);
+    let st = open(dir.path()).await;
+    let _app = build(st).await.unwrap();
+    assert!(!data.join("ai-capture").exists());
+}
+
+#[tokio::test]
+async fn turn_off_deletes_the_files_and_undo_turns_capture_back_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.turn(true).await;
+    capture::record(&h.st, entry(r#"{"q":"one"}"#)).await;
+    let r = h.turn(false).await;
+    assert!(r.contains("Capture off, its files removed") && r.contains("Undo"), "{r}");
+    assert!(!h.dir().exists());
+    assert!(h.st.settings.current().ai.capture_until.is_none());
+    let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    h.now.store(NOW + 60, Ordering::SeqCst);
+    let r = h.fragment(&format!("/integrations/ai/capture/restore/{token}"), "").await;
+    assert!(r.contains(BANNER), "the banner comes back: {r}");
+    assert_eq!(h.st.settings.current().ai.capture_until, Some(NOW + 86_400), "until it would have ended");
+    assert_eq!(h.lines().len(), 1);
+
+    // Undo of a Remove files after capture ended would keep files past their capture: refused.
+    let r = h.fragment("/integrations/ai/capture/remove", "").await;
+    let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
+    h.now.store(NOW + 86_401, Ordering::SeqCst);
+    let r = h.fragment(&format!("/integrations/ai/capture/restore/{token}"), "").await;
+    assert!(r.contains("no longer possible"), "{r}");
+    assert!(!h.dir().exists());
+}
+
+#[tokio::test]
+async fn turn_off_on_the_ai_page_also_answers_its_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.turn(true).await;
+    let html = h.fragment("/integrations/ai/capture", "capture=off").await;
+    assert!(html.contains("<section id=\"ai-capture\"") && html.contains("Turn on"), "{html}");
 }
 
 #[tokio::test]
@@ -336,8 +399,10 @@ async fn capture_stops_at_64_mib() {
     assert!(!h.st.ai.capture.active(NOW));
     let html = h.page("/integrations/ai").await;
     assert!(html.contains("Full"), "{html}");
-    // Still announced: capture stays on until the owner turns it off or it ends.
+    // Still announced: capture stays on until the owner turns it off or it ends; the banner says
+    // that nothing more is written.
     assert!(html.contains(BANNER), "{html}");
+    assert!(html.contains("but full: nothing more is written"), "{html}");
     capture::record(&h.st, entry("{}")).await;
     assert_eq!(h.lines().len(), n);
 }
@@ -353,20 +418,27 @@ async fn banner_on_every_owner_page_while_on() {
     // NOW + 86 400 is 2027-01-16 08:00 UTC.
     for uri in ["/devices", "/integrations", "/status", "/requests", "/account", "/integrations/ai"] {
         let html = h.page(uri).await;
-        assert!(html.contains("AI capture is on until 08:00 UTC."), "{uri}: {html}");
+        assert!(
+            html.contains("AI capture is on until 2027-01-16 08:00 UTC. Its files are deleted when it ends."),
+            "{uri}: {html}"
+        );
         assert!(html.contains("Turn off"), "{uri}");
+        // The banner asks for itself again, so it goes when capture ends without a reload.
+        assert!(html.contains("hx-get=\"/integrations/ai/capture/banner\" hx-trigger=\"every 60s\""), "{uri}");
     }
-    // The banner's Turn off answers out-of-band swaps only.
-    let r = h.fragment("/integrations/ai/capture", "capture=off").await;
-    assert!(r.contains("id=\"ai-capture-alert\""), "{r}");
+    // The banner's Turn off on another page answers the banner out of band, not the AI page's
+    // section, which that page does not have.
+    let r = h.fragment_from("/status", "/integrations/ai/capture", "capture=off").await;
+    assert!(r.contains("id=\"ai-capture-alert\" hx-swap-oob=\"true\""), "{r}");
     assert!(!r.contains(BANNER), "{r}");
+    assert!(!r.contains("id=\"ai-capture\""), "{r}");
     assert!(h.st.settings.current().ai.capture_until.is_none());
     assert!(!h.page("/status").await.contains(BANNER));
 
     // Signed out, nothing changes.
     let mut h = h;
     h.cookie.clear();
-    for uri in ["/integrations/ai/capture", "/integrations/ai/capture/delete", "/integrations/ai/capture/restore/x"] {
+    for uri in ["/integrations/ai/capture", "/integrations/ai/capture/remove", "/integrations/ai/capture/restore/x"] {
         let r = h
             .req(Method::POST, uri)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -383,8 +455,8 @@ async fn delete_removes_files() {
     let h = harness(dir.path()).await;
     h.turn(true).await;
     capture::record(&h.st, entry(r#"{"q":"one"}"#)).await;
-    assert!(h.page("/integrations/ai").await.contains("Delete files"));
-    let r = h.fragment("/integrations/ai/capture/delete", "").await;
+    assert!(h.page("/integrations/ai").await.contains("Remove files"));
+    let r = h.fragment("/integrations/ai/capture/remove", "").await;
     assert!(r.contains("Undo"), "{r}");
     assert!(!h.dir().exists());
     let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
@@ -399,15 +471,15 @@ async fn delete_removes_files() {
     assert!(again.contains("no longer possible"), "{again}");
 
     // The size limit counts again from nothing after a delete.
-    h.fragment("/integrations/ai/capture/delete", "").await;
+    h.fragment("/integrations/ai/capture/remove", "").await;
     assert!(!h.dir().exists());
     capture::record(&h.st, entry(r#"{"q":"three"}"#)).await;
     assert_eq!(h.lines().len(), 1);
     let html = h.page("/integrations/ai").await;
-    assert!(html.contains("Delete files"), "{html}");
+    assert!(html.contains("Remove files"), "{html}");
 
     // A deletion still waiting for its Undo window when libreboox stops is finished at the next start.
-    h.fragment("/integrations/ai/capture/delete", "").await;
+    h.fragment("/integrations/ai/capture/remove", "").await;
     let pending: Vec<_> = std::fs::read_dir(&h.data)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -595,7 +667,7 @@ async fn restore_counts_the_restored_files() {
     h.turn(true).await;
     capture::record(&h.st, entry(r#"{"q":"one"}"#)).await;
     capture::record(&h.st, entry(r#"{"q":"two"}"#)).await;
-    let r = h.fragment("/integrations/ai/capture/delete", "").await;
+    let r = h.fragment("/integrations/ai/capture/remove", "").await;
     let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
     capture::record(&h.st, entry(r#"{"q":"three"}"#)).await;
     capture::record(&h.st, entry(r#"{"q":"four"}"#)).await;

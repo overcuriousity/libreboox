@@ -146,8 +146,8 @@ pub(crate) struct Ctx {
     pub user: User,
     pub prefs: Prefs,
     pub source: PrefsSource,
-    /// While AI capture is on: when it ends (Unix seconds). Every page announces it.
-    pub capture_until: Option<i64>,
+    /// AI capture's state: while it is on, every page announces it.
+    pub capture: crate::ai::capture::State,
 }
 
 impl FromRequestParts<AppState> for Ctx {
@@ -158,8 +158,8 @@ impl FromRequestParts<AppState> for Ctx {
             CurrentUser::from_request_parts(parts, st).await.map_err(IntoResponse::into_response)?;
         let PagePrefs(prefs, source) =
             PagePrefs::from_request_parts(parts, st).await.map_err(IntoResponse::into_response)?;
-        let capture_until = st.ai.capture.until((st.store.clock)());
-        Ok(Ctx { user, prefs, source, capture_until })
+        let capture = st.ai.capture.state((st.store.clock)());
+        Ok(Ctx { user, prefs, source, capture })
     }
 }
 
@@ -179,7 +179,7 @@ fn tabs(current: &str) -> Vec<Tab> {
 pub(crate) fn everyday(ctx: &Ctx, current: &str, title: &str, body: Html) -> Page {
     let mut top = TopBar::new(BRANDING, HOME, ctx.prefs, Some(ctx.user.clone()));
     top.nav = tabs(current);
-    let banner = ai::banner(ctx.capture_until, false);
+    let banner = ai::banner(ctx.capture, false);
     let mut page =
         Page::new(title, Profile::Everyday, top, Html::join([banner, body, Html::raw(crate::app::FOOTER)]), ctx.source);
     page.tabbar = Some(TabBar { items: tabs(current) });
@@ -193,4 +193,31 @@ pub(crate) fn everyday(ctx: &Ctx, current: &str, title: &str, body: Html) -> Pag
 /// Unix seconds as `YYYY-MM-DD HH:MM` (UTC); "Never" for none.
 pub(crate) fn when(secs: Option<i64>) -> String {
     secs.and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok()).map_or_else(|| "Never".into(), oc_kit::ui::date)
+}
+
+/// Escaped text whose `quoted` parts (config keys, environment variables) become `<code>`.
+fn code_spans(s: &str) -> Html {
+    let mut out = String::new();
+    for (i, part) in s.split('`').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("<code class=\"oc-mono\">{}</code>", integrations::addr(part)));
+        } else {
+            out.push_str(&integrations::addr(part).to_string());
+        }
+    }
+    Html::raw(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_spans;
+
+    #[test]
+    fn quoted_parts_become_code() {
+        assert_eq!(
+            code_spans("Files under config `data_dir` (env `A<B`).").to_string(),
+            "Files under config <code class=\"oc-mono\">data_dir</code> (env <code class=\"oc-mono\">A&#60;B</code>)."
+        );
+        assert_eq!(code_spans("Integrations → Library.").to_string(), "Integrations → Library.");
+    }
 }

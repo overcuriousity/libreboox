@@ -12,7 +12,8 @@
 //!   → one call per chunk, then one call over the chunk summaries; more than [`CHUNKS_MAX`]
 //!   chunks fails. The last call asks for one JSON object in the tablet's language; the answer is
 //!   read leniently (code fences stripped; unreadable → the whole answer is the summary).
-//! - Record `status`: 0 waiting or running, 1 done, 2 failed (`errorCode` 100008).
+//! - Record `status`: 0 waiting or running, 1 done, 2 failed (`errorCode` from the job's
+//!   [`FailKind`]: 100004, 100008 or -1; the sentence in `errorMessage` and `message`).
 //!
 //! Not set up (no summary model): `bookparse/async` answers `not_set_up()`, every other route
 //! here answers as before (`today`). Nothing logs a key, a file name, the text or an answer.
@@ -27,10 +28,10 @@ use oc_kit::OcError;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
-use super::{CapError, CapFlag, FILES, MSG_NOT_SET_UP, NOT_SET_UP, OTHER, UPSTREAM_FAILED, fail, limit, ok, read_json};
+use super::{CapError, CapFlag, FILES, MSG_NOT_SET_UP, OTHER, fail, limit, ok, read_json};
 use crate::ai::capture::{self, Dir, Entry};
 use crate::ai::client::{ChatRequest, Content, Message, Role, Usage};
-use crate::ai::jobs::{self, JobKind, JobStatus, files_dir, new_id};
+use crate::ai::jobs::{self, FailKind, JobError, JobKind, JobStatus, files_dir, new_id};
 use crate::ai::{cloud_config, extract, prompt};
 use crate::app::AppState;
 use crate::error::Error;
@@ -81,17 +82,6 @@ fn upload_internal(e: &Error) -> Response {
     super::log_internal(FILES, super::error_kind(e));
     let body = json!({"error": {"message": super::MSG_INTERNAL}});
     (StatusCode::INTERNAL_SERVER_ERROR, axum::Json(body)).into_response()
-}
-
-/// The `errorCode` of a failed job, from its message (the job keeps one sentence): `100004` not set
-/// up, `100008` the endpoint did not answer or refused, `-1` anything else (too long, unreadable,
-/// restarted, a failure inside libreboox).
-fn error_code(message: &str) -> i64 {
-    match message {
-        MSG_NOT_SET_UP => NOT_SET_UP,
-        super::MSG_NO_ANSWER | super::MSG_REFUSED => UPSTREAM_FAILED,
-        _ => OTHER,
-    }
 }
 
 fn query_params(req: &Request) -> Vec<(String, String)> {
@@ -259,8 +249,9 @@ async fn log(st: &AppState, q: &[(String, String)]) -> Result<Response, Error> {
     Ok(ok(json!({"count": count, "rows": rows, "usageInfo": usage_info(st)})))
 }
 
-/// `ReadingParseResultBean`.
-fn bean(id: &str, status: i64, content: &str, error: Option<&str>, usage: &Value) -> Value {
+/// `ReadingParseResultBean`. A failed job's sentence is its `errorMessage` and `message`, its
+/// `errorCode` follows from its kind ([`super::job_error_code`]).
+fn bean(id: &str, status: i64, content: &str, error: Option<(FailKind, &str)>, usage: &Value) -> Value {
     let usage = json!({
         "prompt_tokens": usage["prompt_tokens"].as_u64().unwrap_or(0),
         "completion_tokens": usage["completion_tokens"].as_u64().unwrap_or(0),
@@ -270,9 +261,9 @@ fn bean(id: &str, status: i64, content: &str, error: Option<&str>, usage: &Value
         "recordId": id,
         "status": status,
         "content": content,
-        "message": "",
-        "errorCode": error.map_or(0, error_code),
-        "errorMessage": error.unwrap_or(""),
+        "message": error.map_or("", |(_, m)| m),
+        "errorCode": error.map_or(0, |(k, _)| super::job_error_code(k)),
+        "errorMessage": error.map_or("", |(_, m)| m),
         "usage": usage,
     })
 }
@@ -289,7 +280,10 @@ async fn record(st: &AppState, key: &str) -> Result<Response, Error> {
             let r = job.result.unwrap_or(Value::Null);
             bean(&job.id, 1, r["content"].as_str().unwrap_or(""), None, &r["usage"])
         }
-        JobStatus::Failed => bean(&job.id, 2, "", Some(job.error.as_deref().unwrap_or(UNREADABLE)), &Value::Null),
+        JobStatus::Failed => {
+            let kind = job.error_kind.unwrap_or(FailKind::Other);
+            bean(&job.id, 2, "", Some((kind, job.error.as_deref().unwrap_or(UNREADABLE))), &Value::Null)
+        }
     };
     Ok(ok(v))
 }
@@ -544,17 +538,16 @@ pub const PART_TOKENS: u32 = 1024;
 pub(crate) const PART_PROMPT: &str = "You summarise one part of a book. Write a concise summary of this part: its events, ideas and arguments in order, naming any chapter titles it contains.";
 pub(crate) const BOOK_PROMPT: &str = "You summarise books. Answer with one JSON object and nothing else, in this form: {\"summary\": \"…\", \"key_points\": [\"…\"], \"chapters\": [{\"title\": \"…\", \"chapter_summary\": \"…\"}], \"follow_up_questions\": [\"…\", \"…\", \"…\"]}. summary: a few paragraphs about the whole book. key_points: its main points. chapters: each chapter in order, with a short summary. follow_up_questions: exactly three questions a reader might ask next.";
 
-/// The job: text, summary, and the stored result `{content, usage}`; the error is the sentence
-/// the tablet shows.
+/// The job: text, summary, and the stored result `{content, usage}`.
 async fn summarise_file(
     st: &AppState,
     path: std::path::PathBuf,
     format: String,
     lang: String,
     name: String,
-) -> Result<Value, String> {
+) -> Result<Value, JobError> {
     let runner = st.ai.books().extract;
-    let text = extract::text_isolated(&runner, &path, &format).await.map_err(|e| e.to_string())?;
+    let text = extract::text_isolated(&runner, &path, &format).await.map_err(|e| JobError::other(e.to_string()))?;
     let (content, usage) = summarise(st, &text, &lang, &name).await?;
     Ok(json!({
         "content": content,
@@ -579,10 +572,10 @@ fn chunks(text: &str) -> Vec<&str> {
 }
 
 /// The `content` string the tablet reads, and the summed usage.
-async fn summarise(st: &AppState, text: &str, lang: &str, name: &str) -> Result<(String, Usage), String> {
+async fn summarise(st: &AppState, text: &str, lang: &str, name: &str) -> Result<(String, Usage), JobError> {
     let parts = chunks(text);
     if parts.len() > CHUNKS_MAX {
-        return Err(TOO_LONG.to_owned());
+        return Err(JobError::other(TOO_LONG));
     }
     let mut usage = Usage::default();
     let book = if parts.len() == 1 {
@@ -612,13 +605,13 @@ async fn call(
     user: String,
     max_tokens: Option<u32>,
     usage: &mut Usage,
-) -> Result<String, String> {
+) -> Result<String, JobError> {
     let settings = crate::ai::upstream(st, Feature::Summary).await.map_err(|e| {
         super::log_internal("/bookparse/async", super::error_kind(&e));
-        super::MSG_INTERNAL.to_owned()
+        JobError::other(super::MSG_INTERNAL)
     });
     let Some((up, model)) = settings? else {
-        return Err(MSG_NOT_SET_UP.to_owned());
+        return Err(JobError::new(FailKind::NotSetUp, MSG_NOT_SET_UP));
     };
     let req = ChatRequest {
         model,
@@ -628,8 +621,9 @@ async fn call(
         ],
         max_tokens,
     };
-    let _permit = st.ai.upstream.acquire().await.map_err(|_| super::MSG_NO_ANSWER.to_owned())?;
-    let reply = st.ai.client.chat(&up, &req).await.map_err(|e| super::upstream_failure(&e).1.to_owned())?;
+    let _permit =
+        st.ai.upstream.acquire().await.map_err(|_| JobError::new(FailKind::Upstream, super::MSG_NO_ANSWER))?;
+    let reply = st.ai.client.chat(&up, &req).await.map_err(|e| super::upstream_job_error(&e))?;
     usage.prompt_tokens += reply.usage.prompt_tokens;
     usage.completion_tokens += reply.usage.completion_tokens;
     usage.total_tokens += reply.usage.total_tokens;
@@ -698,13 +692,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn failed_jobs_keep_their_code() {
-        assert_eq!(error_code(MSG_NOT_SET_UP), 100_004);
-        assert_eq!(error_code(super::super::MSG_NO_ANSWER), 100_008);
-        assert_eq!(error_code(super::super::MSG_REFUSED), 100_008);
-        for other in [TOO_LONG, UNREADABLE, crate::ai::jobs::RESTARTED, super::super::MSG_INTERNAL] {
-            assert_eq!(error_code(other), -1, "{other}");
-        }
+    fn a_failed_jobs_code_follows_its_kind_not_its_message() {
+        let code = |kind, msg| bean("r", 2, "", Some((kind, msg)), &Value::Null)["errorCode"].clone();
+        assert_eq!(code(FailKind::NotSetUp, "any words"), 100_004);
+        assert_eq!(code(FailKind::Upstream, super::super::MSG_RATE_LIMITED), 100_008);
+        assert_eq!(code(FailKind::Other, MSG_NOT_SET_UP), -1);
+        let b = bean("r", 2, "", Some((FailKind::Other, TOO_LONG)), &Value::Null);
+        assert_eq!((b["message"].as_str(), b["errorMessage"].as_str()), (Some(TOO_LONG), Some(TOO_LONG)));
     }
 
     fn analysis(content_: &str) -> (Value, Value) {

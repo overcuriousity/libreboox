@@ -4,11 +4,22 @@ libreboox and Sync Gateway on one Linux server with systemd, nginx in front. One
 
 Which BOOX endpoints libreboox answers, blocks or leaves to BOOX: [endpoints.md](endpoints.md).
 
+## Order
+
+1. **A DNS name** for the server: an A or AAAA record, for example `libreboox.example.org`. It becomes `public_url`.
+2. **A certificate** for that name that the tablet trusts: a publicly trusted one, such as from Let's Encrypt. Android apps generally do not trust certificates the user installs, so a self-signed certificate or one from your own CA is not supported. Section 3 shows how to get one.
+3. **nginx** in front of libreboox, with that certificate (section 3). Until libreboox runs, nginx answers 502.
+4. **The installer** (section 1). It installs and starts libreboox and prints the owner's sign-in.
+5. **Sync Gateway**: the installer sets it up with `--system` (section 2).
+6. **Check** the deployment from outside (section 4).
+7. **Sign in** and change the password (section 5); set up the library, templates and AI in the web app.
+8. **The tablet**: section 6 while it still runs stock BOOX, then the USB setup (section 9).
+
 ## What runs where
 
 | Process | Listens on | Reachable from |
 |---|---|---|
-| nginx | 443 (and 80, which only redirects) | the internet |
+| nginx | 443 (and 80: ACME challenges, otherwise a redirect) | the internet |
 | libreboox | `127.0.0.1:8080` | nginx |
 | Sync Gateway, public API | `127.0.0.1:4984` | libreboox |
 | Sync Gateway, admin API | `127.0.0.1:4985` | libreboox |
@@ -80,7 +91,7 @@ Settings live in `/etc/libreboox/config.toml`; see `config.example.toml`. The fi
 
 Templates are not in this file: upload them in Integrations (web app). The old keys `templates_dir`, `ntp_hosts` and `captive_portal_url` are refused by `check-config`. The tablet keeps BOOX's time server and connectivity check (section 10).
 
-**Templates.** **Integrations, Templates** takes uploads: PDF or PNG, at most 64 MiB each. Each template has **Preview**, **Download** and **Delete** (with **Restore** under **Deleted (n)** for 30 days); uploading a file with the same name replaces it (with **Undo**). They appear in the tablet's Template Hub. The Template Hub page and its files need no sign-in: anyone who knows the host name can fetch them, so upload only templates.
+**Templates.** **Integrations, Templates** takes uploads: PDF or PNG, at most 64 MiB each. Each template has **Preview**, **Download** and **Remove** (with **Undo**, and **Restore** under **Removed (n)** for 30 days); uploading a file with the same name replaces it (with **Undo**). They appear in the tablet's Template Hub. The Template Hub page and its files need no sign-in: anyone who knows the host name can fetch them, so upload only templates.
 
 **WebDAV accounts** live under **Integrations, Library, Import from WebDAV** (section 14). The same address and user cannot be added twice ("This WebDAV account is added already."). A WebDAV account over plain `http` is accepted only for an address on your own network (loopback, private or link-local addresses, `localhost`, single-label names and names under `.lan`, `.local`, `.home.arpa` or `.internal`), because the password goes along with every request. Use `https` for anything else.
 
@@ -158,20 +169,36 @@ The same steps without the installer, for another distribution or to see what it
 
 `sync-gateway.service` runs the package's binary with `--disable_persistent_config=true` (rosmar cannot keep a database defined over the REST API; the config file defines it) and with admin and metrics authentication off (rosmar cannot authenticate). The config reaches it as a systemd credential (`LoadCredential=`). Data is in `/var/lib/sync-gateway/rosmar`. It logs to the journal at warning level and writes no log files; the startup line "No log_file_path property specified" is expected.
 
-The Status page in libreboox shows "Gateway admin" and "Database configured" as "Yes". A "No." has what to do on the line under it and points here. libreboox waits for Sync Gateway on its own; until then replication answers 503 and everything else works. (On a first install libreboox starts before Sync Gateway, so its journal has one "Sync Gateway check failed" line from that start; the Status page checks afresh each time.)
+The Status page in libreboox shows "Sync service (Sync Gateway)" as "Reachable" and "Sync database" as "Set up for libreboox". Otherwise the line under it says what to do and points here. libreboox waits for Sync Gateway on its own; until then replication answers 503 and everything else works. (On a first install libreboox starts before Sync Gateway, so its journal has one "Sync Gateway check failed" line from that start; the Status page checks afresh each time.)
 
 **The admin API has no authentication.** Binding it to `127.0.0.1` is its only protection, plus the unit's IP filter (`IPAddressAllow=localhost`). Anyone with a shell on this server can read and change every note through it. That is accepted because the server has a single owner and no other users. Do not run this setup on a shared server.
 
 ## 3. nginx
 
+The tablet only talks to a certificate it trusts: use a publicly trusted one for the host name of `public_url`, for example from Let's Encrypt. Android apps generally do not trust certificates the user installs, so a self-signed certificate or one from your own CA is not supported.
+
 ```sh
 cp /usr/local/share/libreboox/nginx.conf /etc/nginx/conf.d/libreboox.conf
 ```
 
-Replace `libreboox.example.org` with the host name of `public_url`, set the certificate paths, then `nginx -t && systemctl reload nginx`.
+(Before the installer has run, take `deploy/nginx.conf` from the repository.) Replace `libreboox.example.org` with the host name of `public_url` and set the certificate paths, then `nginx -t && systemctl reload nginx`.
+
+**Getting the certificate with ACME** (certbot here; any ACME client works). The template names the certificate files, so nginx refuses it until they exist. Get the first certificate with nginx stopped, then let renewals use the template's webroot:
+
+```sh
+systemctl stop nginx
+certbot certonly --standalone -d libreboox.example.org
+# ssl_certificate /etc/letsencrypt/live/libreboox.example.org/fullchain.pem;
+# ssl_certificate_key /etc/letsencrypt/live/libreboox.example.org/privkey.pem;
+mkdir -p /var/www/acme
+nginx -t && systemctl start nginx
+certbot reconfigure --cert-name libreboox.example.org --webroot -w /var/www/acme
+```
+
+`certbot reconfigure` needs certbot 2.3 or later; with an older one, set `authenticator = webroot` and `webroot_path = /var/www/acme` in `/etc/letsencrypt/renewal/libreboox.example.org.conf`. Renewals then go through port 80, which nginx keeps open for `/.well-known/acme-challenge/` only, and need `systemctl reload nginx` afterwards (certbot's `--deploy-hook "systemctl reload nginx"`). With a DNS-01 challenge port 80 can stay closed; remove the template's port 80 server then.
 
 What the template does:
-- one TLS server for that host name; 80 redirects to 443;
+- one TLS server for that host name; port 80 serves `/.well-known/acme-challenge/` from `/var/www/acme` and redirects everything else to 443;
 - no body size limit and no request buffering, because note blobs (OSS PUT) are tens of MB and may go to any path; libreboox limits every other body itself;
 - `/replicate` as a WebSocket upgrade with 1 h read and send timeouts and no buffering;
 - `X-Forwarded-For` set to the connecting address, never passed through from the client; libreboox trusts it only from loopback (`trusted_proxies`).
@@ -180,13 +207,13 @@ libreboox sets HSTS and the other security headers itself; nginx adds none.
 
 ## 4. Check
 
-From any machine:
+On the server, where the installer put the script:
 
 ```sh
 bash /usr/local/share/libreboox/check-deploy.sh https://libreboox.example.org
 ```
 
-It needs no credentials and checks: the TLS certificate, HSTS, a refused BOOX route answering in the BOOX JSON envelope, `/replicate` without credentials → 401 (a 502 means nginx does not reach libreboox), the owner UI sending a signed-out browser to sign-in, and Sync Gateway's ports 4984, 4985 and 4986 closed on the public host name. Run on the server itself, it also fails if the package's `sync_gateway` service is running. Each run adds one "refused" row (`GET /api/1/apks`) to the request record.
+From another machine, run a copy of it (`scripts/check-deploy.sh` in the repository, or `check-deploy.sh` in the release bundle) the same way; it needs `bash` and `curl`. It needs no credentials and checks: the TLS certificate, HSTS, a refused BOOX route answering in the BOOX JSON envelope, `/replicate` without credentials → 401 (a 502 means nginx does not reach libreboox), the owner UI sending a signed-out browser to sign-in, and Sync Gateway's ports 4984, 4985 and 4986 closed on the public host name. Run on the server itself, it also fails if the package's `sync_gateway` service is running. Each run adds one "refused" row (`GET /api/1/apks`) to the request record.
 
 ## 5. First sign-in
 
@@ -219,7 +246,7 @@ After the switch these paths answer 404 and show up under Requests as refused or
 
 ## 7. Tablet apps
 
-The USB setup installs **libreboox Companion**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh --system` writes sets it (for a kept config or a user install it prints the line to add), and the default is `/usr/local/share/libreboox/companion.apk`. If the companion cannot be put in place, the installer warns and prints the command that finishes the job. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
+The USB setup installs **libreboox Companion**, the companion app; on the tablet it is named **libreboox**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh --system` writes sets it (for a kept config or a user install it prints the line to add), and the default is `/usr/local/share/libreboox/companion.apk`. If the companion cannot be put in place, the installer warns and prints the command that finishes the job. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
 
 **Integrations, Tablet, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start. A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
 
@@ -300,7 +327,7 @@ One operation from libreboox's web app does all of it: the companion is installe
 3. The tablet asks "Allow USB debugging?": tap **Allow**. The browser keeps its own key, so this is asked once per browser. These two prompts are the only taps.
 4. The page shows each step and its result as text. It ends with the tablet's restart.
 
-**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, open **Command line (Firefox)** and press **Create setup code** (in the Set up or Update the companion tab, for that operation): the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` from the page, plug the tablet in, and run:
+**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, open **Command line (Firefox)** and press **Create setup code** (in the Set up or Update the companion tab, for that operation): the page shows a one-time setup code (once, valid 30 minutes) and the command. To set up several tablets at once, press it again for each: earlier codes keep working (up to 10 open). Download `libreboox-setup.sh` from the page, plug the tablet in, and run:
 
 ```sh
 LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org setup
@@ -308,13 +335,13 @@ LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org 
 
 Passing the code in the environment keeps it out of the process list. The form `sh libreboox-setup.sh https://libreboox.example.org <code> setup` works too. The script does the same steps and prints each one. Allow on the tablet is asked once per computer. The script is a POSIX `sh` script and is tested on Linux; macOS and the BSDs are untested.
 
-**What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; finish. libreboox keeps the companion's version and when setup last finished (shown on the Devices page), nothing else. Running setup again does no harm, so an unplugged cable is fixed by starting over.
+**What happens**, in order: check (Android version, free space, whether PowerSync is installed, even disabled); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; finish. libreboox keeps the companion's version and when setup last finished (shown on the Devices page), nothing else. Running setup again does no harm, so an unplugged cable is fixed by starting over.
 
-**Finish.** The tablet restarts, because the BOOX apps take their new endpoints only after a restart. The companion switches USB debugging off after that restart. The page then waits up to 5 minutes for the tablet's first sign-in and shows "Tablet signed in" or what to check. If the companion cannot switch it off, it shows "USB debugging is still on: turn it off in Developer options": do that. After a failed run the page also says USB debugging is still on.
+**Finish.** The tablet restarts, because the BOOX apps take their new endpoints only after a restart. The companion switches USB debugging off after that restart. The page then waits up to 5 minutes for the tablet to sign in to libreboox or use its account again and shows "Tablet signed in" or what to check. If the companion cannot switch it off, it shows "USB debugging is still on: turn it off in Developer options": do that. After a failed run the page also says USB debugging is still on.
 
 **Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update the companion**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
-**Going back.** There is one way back, in the companion: **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and revokes the device. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
+**Going back.** There is one way back, in the libreboox app on the tablet (the companion): **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and removes the device from libreboox. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
 
 **If the tablet does not connect:**
 
@@ -325,7 +352,10 @@ Passing the code in the environment keeps it out of the process list. The form `
 | Linux: access denied | Add the udev rule below, then unplug and plug the tablet in again. |
 | Nothing happens after choosing the tablet | It waits for Allow on the tablet's screen. If the prompt never came, switch USB debugging off and on. |
 | "USB debugging is still on" | Turn it off in Developer options. |
-| Companion is "not installed" or frozen | BOOX froze it. Run setup again; it enables the companion. |
+| "The libreboox app (the companion) is not installed …" or frozen | BOOX froze it. Run setup again; it enables the companion. |
+| "Open the libreboox app on the tablet (the companion), press Unenroll" | The companion holds a leftover or broken connection (or libreboox no longer knows the tablet). Press **Unenroll** in the companion, then run setup again. |
+| "PowerSync is installed" | Uninstall PowerSync (Settings, Apps), then run setup again. |
+| The restart failed | The tablet stayed on. Restart it by hand; the companion switches USB debugging off after that. |
 
 **Linux udev rule.** The tablet's USB vendor id is `18d1` (check with `lsusb`). Give the logged-in user access:
 
@@ -336,7 +366,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 `uaccess` (systemd-logind) grants the user at the keyboard access without a group. On a system without it, use a group instead: `SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", GROUP="plugdev", MODE="0660"`, add yourself to `plugdev` (create the group if it does not exist) and log in again. Then unplug and plug the tablet in.
 
-The manual way, typing libreboox's address and an enrollment code into the companion, still works as a fallback: **New enrollment code** on the Devices page shows a single-use code valid for 10 minutes; `libreboox enroll-code` prints one too (run it like `owner-password` above). Re-enrolling after a wipe adds a new device row; revoke the old one on the Devices page.
+USB setup is the only way to connect a tablet: the companion has no form for an address or a code. A tablet that was wiped is set up again the same way; it may show up as a new device row, so **Remove** the old one on the Devices page.
 
 ## 10. Blocking BOOX hosts
 
@@ -369,7 +399,13 @@ If the blocker runs on the tablet in Android's VPN slot, choose "always-on VPN" 
 
 ## 11. Firmware updates
 
-libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Unenroll** (the stock BOOX settings come back), update the firmware, then set the tablet up again from section 9 (or reconnect with a new enrollment code). The companion's guide has the steps.
+libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately:
+
+1. If you block BOOX hosts (section 10), switch the blocking off.
+2. Open the libreboox app on the tablet (the companion) and press **Unenroll**. The stock BOOX settings (the cluster entry) come back and libreboox removes the device.
+3. Update the firmware in the tablet's settings, the BOOX way.
+4. Set the tablet up again over USB (section 9: Devices, **Set up tablet**). If it shows up as a new device row, **Remove** the old one.
+5. Switch the blocking on again.
 
 ## 12. Backup and restore
 
@@ -390,15 +426,15 @@ To restore, stop both, replace both directories under `/var/lib/private/` from t
 
 The tablet's AI features run on your own OpenAI-compatible endpoint (any server that offers the OpenAI API). libreboox translates between the tablet and that endpoint. Until you set an endpoint, libreboox makes no outbound call. Then it calls only that endpoint's origin, and it follows no redirect and no proxy from the environment.
 
-**Set up:** **Integrations**, **AI endpoints**.
+**Set up:** **Integrations**, **AI**. The Integrations overview shows the AI's state: Off (no endpoint), Failing, Needs a model (an endpoint but no feature has a model, so the tablet gets "not set up"), Working, or Not checked.
 
 | Field | What to enter |
 |---|---|
-| Endpoints | Add one or more: **Address**, the base URL ending in `/v1` (libreboox adds `chat/completions`, `audio/transcriptions` and `models`; `http` works only for a host on your own network: private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`, because the key is sent as `Authorization: Bearer`), **API key** (stored, never shown again; empty for an endpoint without a key) and an optional **Name** (the address's host otherwise). Each endpoint shows how many models it offers or why it failed, with **Refresh**, **Change key** and **Remove**. An endpoint a feature or tablet model still uses cannot be removed. The same address cannot be added twice, and no two endpoints may be shown under one name (an endpoint without a name is shown as its host, so a second one on that host needs a name). Until an endpoint exists, the model sections say "Add an endpoint first." Anthropic works with the address `https://api.anthropic.com/v1` and a Claude Console API key: its model list gets the `anthropic-version` header it requires, and a list sent in pages is read to the end. |
+| Endpoints | Add one or more: **Address**, the base URL ending in `/v1` (libreboox adds `chat/completions`, `audio/transcriptions` and `models`; `http` works only for a host on your own network: private or loopback address, a single-label name, `.lan`, `.local`, `.home.arpa`, `.internal`, because the key is sent as `Authorization: Bearer`), **API key** (stored, never shown again; empty for an endpoint without a key) and an optional **Name** (the address's host otherwise). Each endpoint shows how many models it offers or why it failed, with **Refresh**, **Change key** (an empty field changes nothing), **Remove key** (with Undo) and **Remove** (with Undo). Adding an endpoint and changing a key wait until the endpoint has listed its models; the form says "Checking the endpoint…" meanwhile. An endpoint a feature or tablet model still uses cannot be removed. The same address cannot be added twice, and no two endpoints may be shown under one name (an endpoint without a name is shown as its host, so a second one on that host needs a name). Until an endpoint exists, the model sections say "Add an endpoint first." Anthropic works with the address `https://api.anthropic.com/v1` and a Claude Console API key: its model list gets the `anthropic-version` header it requires, and a list sent in pages is read to the end. |
 | Chat model | Chat, the reading assistant, follow-up questions. Off: chat and the reading assistant are off; translation and book summary, which otherwise fall back to it, work only with their own model. |
 | Images model | A vision model: reading questions with a picture of the page. |
 | Other features | Translation and Book summary (default: same as Chat), Meeting minutes (default: same as Images), Transcription (default: off; needs `audio/transcriptions` with `verbose_json`). |
-| Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint's model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). |
+| Models on the tablet | Names in the tablet's model picker, each mapped to an endpoint's model; one is the default. None: the tablet shows one model, `libreboox` (the chat model). They answer only while a Chat model is set: with Chat Off the tablet's chat answers "not set up" whatever is picked, so the section says so and **Add a model** is off until a chat model is chosen. |
 | Prompts | What each request is answered with. **Built-in prompts** (Reading, Writing, Asking, Document; chosen by the chat's type, Reading also for the reading assistant): text, a preview of what is sent, **Change** and **Reset to built-in** (with Undo). **Your prompts**: picked by name, the chat by the name the tablet sends, the reading assistant by the scene or highlight type; otherwise the built-in prompt. **Add a prompt** refuses a name that exists; **Edit** changes title, scene and template. Scene (default `conversation`) decides where the tablet's prompt list shows it. **Fixed prompts** (translation, book summary, minutes) are shown as sent. **Seen from the tablet** lists the names the tablet sent and what each gets. libreboox adds only "Answer in" and the tablet's language (and, for the reading assistant, the book's text). Placeholders: `{author}`, `{book}`, `{text}`, `{lang}`, `{words}`. |
 
 Every model is chosen from a list, grouped by endpoint: libreboox asks each endpoint for its models (`GET <address>/models`) when it is added or its key changes, when the page opens and the last list is older than 5 minutes, and on **Refresh**. A saved model the endpoint no longer lists stays chosen and is marked "(not offered now)". An endpoint that does not list its models offers nothing to choose.
@@ -416,7 +452,9 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 | Meeting minutes | minutes (a vision model: it reads the handwritten pages) | Three options: Summary, To-dos, Decisions. |
 | Transcription of recordings | transcription | At most 100 MiB per recording; at most 3 waiting. |
 
-**Not set up.** Without an endpoint, or with a feature's model empty, chat, reading, translation, minutes, book summary and transcription answer "AI is not set up in libreboox." Lists, polls and uploads answer as before (refused; [endpoints.md](endpoints.md), AI). Conversations are stored either way.
+**Not set up.** Without an endpoint, or with a feature's model empty, chat, reading, translation, minutes, book summary and transcription answer with code `100004` and the message "AI is not set up in libreboox." Lists, polls and uploads answer as before (refused; [endpoints.md](endpoints.md), AI). Conversations are stored either way.
+
+**Errors on the tablet.** libreboox sends a sentence with every failure: "AI is not set up in libreboox." (code `100004`); "The AI endpoint did not answer.", "The AI endpoint refused the request." or, when it answered HTTP 429, "The AI endpoint is rate-limiting; try again later." (code `100008`). A failed job's sentence goes with its poll too: in the book summary's `errorMessage`, and in the answer's `message` for minutes and transcription, whose answers have no field for it. Whether and where the tablet shows these sentences is not confirmed yet (it may show its own text instead); the job list on the AI page always shows them.
 
 **Stays off:** live dictation, text-to-speech and cloud OCR (phase 5: they call third parties directly); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
 
@@ -427,29 +465,37 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 
 **Transcription link.** When a transcription is done, the tablet fetches its result from `https://<your libreboox>/api/1/service/asr/result/<id>` without a token. The id is random (128 bits), but anyone who learns the link, for example from a reverse-proxy access log, can read that transcript for up to 7 days.
 
+**Jobs.** Meeting minutes, book summaries and transcriptions run as background jobs in one queue: one at a time, in the order the tablet asked; the others wait (chat, reading and translation answer at once and do not queue). The **Jobs** list on the AI page shows every waiting or running job and the last 20: what it is (a book summary with its book), its state (Waiting, Running, Done, Failed), when it was asked, started and finished, what a waiting job waits behind, and why a job failed. It updates by itself. A restart fails the jobs that were waiting or running ("libreboox restarted.").
+
 **Kept on the server.** Jobs, uploaded books and transcripts: 7 days. Conversations and their messages: until deleted on the tablet. Logs name the route and the error kind only, never a prompt, an answer or a key.
 
 **Capture** (for checking what the tablet sends; section **Capture** on the same page):
-- On for at most 24 hours. Every owner page shows a banner with **Turn off** while it runs.
-- Writes one file a day, `<data_dir>/ai-capture/<YYYY-MM-DD>.jsonl` (owner-only, mode 0600): route, direction, status, a few headers, and bodies up to 256 KiB. Audio, books, images and uploads are noted by size only. Stops at 64 MiB.
+- On for at most 24 hours. Every owner page shows a banner with the end (date and time, UTC) and **Turn off** while it runs; it says when capture is full, and goes when capture ends, without a reload.
+- Writes one file a day, `<data_dir>/ai-capture/<YYYY-MM-DD>.jsonl` (owner-only, mode 0600): route, direction, status, a few headers, and bodies up to 256 KiB. The files hold your prompts, the AI's answers and the book text the tablet sends. Audio, books, images and uploads are noted by size only. Writing stops at 64 MiB ("Full").
 - Keys, tokens, passwords, device ids and the values of other request headers are replaced by `[removed]`. The rule is broad and may hide more than needed, for example an OSS object `key`.
-- Turn it off and **Delete files** after the test. The files hold your prompts and the AI's answers.
+- The files are deleted when capture ends: on **Turn off** (with Undo for 10 seconds, which turns capture back on) and when the 24 hours are over (within a minute, or at the next start). Read them on the server while capture is on; there is no download. **Remove files** removes them earlier (with Undo).
 
 ## 14. Books
 
-libreboox is the tablet's cloud library: books need no other server. **Integrations, Library** lists every book it holds, newest first, with a search field that filters as you type (any part of the title or file name, case does not matter). 50 books show per page.
+libreboox is the tablet's cloud library: books need no other server. **Integrations, Library** starts with a short Books line ("12 books · 2 from the tablet · 1 deleted on the tablet · 1 hidden"), the upload box and **Browse books**; the WebDAV import follows right below.
+
+**Browse books** opens the **Books** dialog: every book, newest first, 50 per page, with a search field that filters as you type (any part of the title or file name, case does not matter) and **Hidden (n)** for the hidden ones. The dialog keeps its search, page and view through every action and upload; **Close** closes it.
 
 **Adding books.**
-- **Upload books** (or drop files on the box): EPUB or PDF, at most 512 MiB each, any number at once. Each file is reported on its own; one bad file does not stop the others ("notes.txt: Not an EPUB or PDF file.", "Copy.epub: Already in the library as 'Snow Crash.epub'."). An uploaded book appears in the cloud library of every tablet signed in to this libreboox; a tap downloads and opens it.
-- **From the tablet**: a book the tablet uploads to its cloud library ("upload to cloud") is stored by libreboox and reaches the other tablets. It shows in the list as "From the tablet" within a minute, with **Download** only, until the tablet test has confirmed what such a record looks like.
+- **Upload books** (or drop files on the box): EPUB or PDF, at most 512 MiB each, any number at once. A file over 512 MiB is refused in the browser before anything is sent. Each file is reported on its own; one bad file does not stop the others ("notes.txt: Not an EPUB or PDF file.", "Copy.epub: Already in the library as 'Snow Crash.epub'."). Uploading bytes that are being removed says so ("… which is being removed. Undo that in Browse books, or upload again in a minute."), and bytes of a book deleted on the tablet point to **Publish again**. An uploaded book appears in the cloud library of every tablet signed in to this libreboox; a tap downloads and opens it.
+- **From the tablet**: a book the tablet uploads to its cloud library ("upload to cloud") is stored by libreboox and reaches the other tablets. It shows as "From the tablet" within a minute, with **Download** only, until the tablet test has confirmed what such a record looks like. libreboox computes its SHA-256 and keeps its BOOX fingerprint, so the same bytes uploaded or imported again are reported as a duplicate, and the same book uploaded by two tablets is listed once.
 - **Import from WebDAV** (optional, below): books from folders on a WebDAV server.
 
 Identical content is added once, whatever its name or where it came from. Reading progress, handwriting and annotations are kept by libreboox and the tablets, never written into the book file.
 
-**Each book** shows its title, file name and size, where it came from ("Uploaded here", "From the tablet", "WebDAV · <folder>", "+n" when more folders hold it) and its state where that is not plain "In library" ("Waiting", "Removing…", "Not added: record already used on the tablet"). **Download** gives libreboox's copy of the file.
-- **Remove** (uploaded books) takes the book out of every tablet's cloud library and deletes libreboox's copy and its annotations. The notice offers **Undo** for 6 seconds; after that it runs within a minute ("Removing…" until then).
-- **Hide** (books from WebDAV folders) does the same, and libreboox remembers the book's content so no folder brings those bytes back. **Hidden (n)** lists hidden books; **Show** brings one back at the next check, as a new book without the old annotations.
-- A book whose Library record on the tablet was not published by libreboox is left on the tablet, and libreboox keeps its copy.
+**Sources.** A book can be held by several sources: files in listed WebDAV folders, and an upload (uploading the bytes of a WebDAV book adds one). The rule is "folder wins": a listed folder that holds a book keeps it in the library, and removing a folder with its books takes every book no listed folder still holds, uploaded or not.
+
+**Each book** shows its title, file name and size, where it came from ("Uploaded here", "From the tablet", "WebDAV · <folder>", "+n" when more folders hold it, "Uploaded here · WebDAV · <folder>", "Kept from WebDAV · <folder>") and its state where that is not plain "In library" ("Waiting", "Removing…", "Deleted on the tablet", "Not added: record already used on the tablet"). **Download** gives libreboox's copy of the file.
+- **Remove** (books no listed folder holds: uploads and kept books) takes the book out of every tablet's cloud library and deletes libreboox's copy and its annotations. The notice offers **Undo** for 6 seconds (longer while the pointer rests on it), and the list shows **Undo** while the book is "Removing…": Undo works until the minute tick starts the removal, within a minute. Remove of an uploaded book that a listed folder also holds only drops the upload; the notice says which folder keeps it.
+- **Hide…** (books in listed WebDAV folders) first says what it does: the book leaves the tablet's Library, its handwriting, notes and reading progress are deleted on this server, and no folder brings those bytes back. **Hidden (n)** lists hidden books; **Show** starts a check at once and the book comes back as a new book, without the old annotations.
+- **Deleted on the tablet**: when the tablet takes a book of libreboox's out of its cloud library, libreboox only shows it; no check brings it back. **Publish again** publishes it as a new book (a new record id; the tablet's deleted record stays as it is, and the old id's objects are deleted).
+- A book whose Library record on the tablet was not published by libreboox is left on the tablet, and libreboox keeps its copy. libreboox remembers the ids of the records it wrote, so a record the tablet rewrote without libreboox's `librebooxBook` field still counts as libreboox's.
+- Remove and Hide are checked on the server: Hide is refused for a book no listed folder holds, Remove for one only a listed folder holds.
 
 To keep a copy of an annotated PDF elsewhere, share it from the tablet (Android **Share**, for example to KDE Connect).
 
@@ -457,23 +503,33 @@ To keep a copy of an annotated PDF elsewhere, share it from the tablet (Android 
 
 Without a WebDAV account this is one line, **Import books from a WebDAV server**, and **Add account**. libreboox only reads from these folders (PROPFIND and GET). It never writes, moves or deletes there; deleting a book on the tablet leaves the WebDAV file alone.
 
-- **WebDAV accounts**: **Add account** (Label, WebDAV address, User, app password). Each account's **Edit** has **Test**, **Replace password** and **Remove** (with Undo; refused while a folder uses the account).
-- **Folders**: **Add folders** opens the picker at the account's root, one level at a time. The path at the top goes back up; **Open ›** goes into a folder; **This folder** is the folder shown. Ticks stay while you move between folders and accounts and collect under **Selected (n)**, each removable. **Include subfolders** applies to every folder added; **Add n folders** adds them. A folder already listed shows "already listed" and cannot be ticked. The picker only lists folders; it creates nothing. Each folder shows its account and path, "With subfolders" or "This folder only", its number of books and its last check ("Not checked yet" until the first) with what went wrong. Its **Edit** switches Include subfolders and has **Remove…** (see Changes).
-- **Include subfolders**: off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 folders and 10 000 books per folder; then the folder shows "Stopped at the limit." and the books found so far are used. Names starting with `.` are skipped.
-- **Checked <time> · every n minutes**: **change** sets 5 to 1440 minutes (default 30). **Check now** runs a pass at once. One pass runs at a time. Removing a folder stops a running check for it.
+- **WebDAV accounts**: **Add account** (Label, WebDAV address, User, app password; the dialog opens empty each time). Each account's **Edit** has **Test** (its result shows as a notice), **Replace password** and **Remove** (with Undo; refused while a folder uses the account, and the refusal shows in the dialog).
+- **Folders**: **Add folders** opens the picker at the account's root, one level at a time. The path at the top goes back up; **Open ›** goes into a folder; **This folder** is the folder shown (not offered when the folder cannot be listed). Ticks stay while you move between folders and accounts and collect under **Selected (n)**, each removable. **Include subfolders** applies to every folder added; **Add n folders** adds them and starts a check at once (a refusal keeps the picker open with its ticks). A folder already listed shows "already listed" and cannot be ticked. The picker only lists folders; it creates nothing. Each folder shows its account and path, "With subfolders" or "This folder only", its number of books, its last check ("Not checked yet" until the first) with what went wrong, and what was skipped there, with names ("Skipped: 2 larger than 512 MiB (a.pdf, b.pdf) · 1 not a valid EPUB/PDF (c.epub) · 3 same content as another file"). Its **Edit** switches Include subfolders (turning it on starts a check; a notice says what changed) and has **Remove…** (see Changes).
+- **Include subfolders**: off reads only the files directly in the folder. On also reads every folder inside it, down to 10 levels and at most 10 000 folders and 10 000 books per folder; then the folder says which limit stopped it ("Stopped at 10 000 files.", "Stopped at 10 000 folders.", "Stopped at 10 levels of subfolders.") and the books found so far are used. Names starting with `.` are skipped.
+- **Checked <time> · every n minutes**: **Change interval** sets 5 to 1440 minutes (default 30). **Check now** runs a pass at once. One pass runs at a time; it takes its lock per file, so removals, the tablet's books and uploads go ahead while it runs. Removing a folder stops a running check for it. While a check or a removal runs the line is refreshed every 3 seconds (every 30 seconds while removals wait for Sync Gateway); the books list reloads only when books changed.
 
-**What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped ("too large"), and so is one that is not a valid EPUB or PDF; the line under the books list counts skipped files by reason.
+**What is read.** Files ending in `.epub` or `.pdf`, any case. Everything else is ignored. Books show in one flat list; folders do not become shelves. A file over 512 MiB is skipped, and so is one that is not a valid EPUB or PDF, or one the tablet uploaded already; the folder card names them.
 
 **Changes**
-- A file with changed content is a new book; the old one stays.
-- A file removed from WebDAV leaves its book in the library.
-- **Remove…** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library. **Remove folder and its books…** asks for the folder's name (the last part of its path, or the account's label for the account's root) and cannot be undone. It takes the books out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations. A book that a folder still listed also holds stays. Nothing is deleted on the WebDAV server. Adding the folder again brings the books back as new books, without the tablet's old handwriting.
+- A file whose content changes replaces its book: the new content is published, and the old book leaves the tablet within a minute, with its reading progress and annotations, unless another listed file or an upload still holds the old content (owner decision 2026-12-14).
+- A file deleted, moved or renamed on WebDAV is forgotten after the next complete listing of its folder; a listing with an unreadable subfolder or a limit forgets nothing. Its book then goes the same way when nothing else holds it. A file moved within the account with the same size and ETag is recognised and not downloaded again; otherwise it is downloaded again and deduplicated by content. Checks of such books wait while a check runs, so a file moved into another listed folder keeps its book.
+- **Remove…** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library, kept on their own ("Kept from WebDAV"): they stay until removed one by one, and a later removal of a parent folder does not take them. Its notice offers **Undo** (10 seconds), which lists the folder again as it was. **Remove folder and its books…** asks for the folder's name (the last part of its path, or the account's label for the account's root) and cannot be undone. It takes the books out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations; a book that a folder still listed also holds stays, an uploaded one does not. Nothing is deleted on the WebDAV server. Adding the folder again brings the books back as new books, without the tablet's old handwriting.
 - Otherwise libreboox keeps its own copy of every book, even after the book is deleted on the tablet. The server needs disk space for the whole library.
 - A file still being uploaded is skipped and tried again at the next check.
-- libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet".
+- libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet". Taking a book off the tablet writes its record only over the version libreboox read; a change the tablet made in between is read again first.
+- A file stored for a new book whose journal row never came (a crash in between) is deleted at start and hourly. Only files libreboox noted for that purpose are deleted; the tablet's own objects never are.
 - libreboox cannot see books stored only on the tablet. The same book copied there by hand may appear twice.
 
-While **Removing books…** shows, a folder's removal is running. If it cannot finish, the line says "Waiting to remove books: <reason>." and libreboox tries again every minute. The reason is "Sync Gateway is not answering", or "a step on this server failed, see the log" for any other failing step.
+While **Removing books…** shows, removals are running. If they cannot finish, the line says "Waiting to remove books." with the reason, and libreboox tries again every minute: "The sync service (Sync Gateway) is not answering; removals wait until it is back.", or "A step on this server failed (see the log); removals are tried again every minute."
+
+## 15. Notes
+
+Notebooks sync between the tablets and libreboox on their own (the notes app's cloud sync, through Sync Gateway); libreboox does not show them. The **Notes** row of the Integrations overview is only a cue that they are there: "6 notebooks on libreboox (12.4 MiB) · tablet "Go 10.3": 6 notebooks (as of 14:02 UTC)".
+
+- **On libreboox**: the notebooks Sync Gateway holds, counted every minute from what changed (notebooks in the notes app's trash do not count), and the size of the notes' files libreboox stores.
+- **Per tablet**: the companion counts the notebooks in the notes app (trash left out) when it opens and with **Check connections**, and sends only the numbers, never titles or content. "notebooks unknown" means the companion could not read the notes app; a tablet without a count is not listed.
+- **"not all notes have synced yet"** (a warning): a tablet has counted more notebooks than libreboox holds for over an hour. Open the notes app on that tablet and check its sync.
+- When Sync Gateway cannot be read, the row says why and shows the last count.
 
 ## Logs and privacy
 

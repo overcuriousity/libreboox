@@ -31,7 +31,7 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
         return envelope::fail(StatusCode::NOT_FOUND);
     };
     let allowed = match route {
-        "enroll" | "revoke" | "probe" => Method::POST,
+        "enroll" | "revoke" | "probe" | "notes" => Method::POST,
         "endpoints" | "status" | "reference" => Method::GET,
         _ => return envelope::fail(StatusCode::NOT_FOUND),
     };
@@ -55,6 +55,7 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
         "status" => Json(json!({"deviceId": device, "summary": "connected"})).into_response(),
         "reference" => Json(reference::request()).into_response(),
         "probe" => probe(st, &device, req).await,
+        "notes" => notes(st, &device, req).await,
         _ => revoke(st, &device).await,
     }
 }
@@ -64,10 +65,10 @@ async fn probe(st: &AppState, device: &str, req: Request) -> Response {
     let Ok(bytes) = to_bytes(req.into_body(), BODY_MAX).await else {
         return envelope::fail(StatusCode::PAYLOAD_TOO_LARGE);
     };
-    let Ok(report) = serde_json::from_slice::<reference::Report>(&bytes) else {
+    let Ok(mut report) = serde_json::from_slice::<reference::Report>(&bytes) else {
         return envelope::fail(StatusCode::BAD_REQUEST);
     };
-    if !report.check() {
+    if !report.sanitize() {
         return envelope::fail(StatusCode::BAD_REQUEST);
     }
     if let Err(e) = reference::save(&st.store, device, &report).await {
@@ -75,6 +76,23 @@ async fn probe(st: &AppState, device: &str, req: Request) -> Response {
     }
     let rows = reference::judge(&st.cfg, st.store.uid(), &st.store.bucket(), Some(&report));
     Json(json!({"rows": rows})).into_response()
+}
+
+/// Stores how many notebooks and folders the companion counted on the tablet (counts only).
+async fn notes(st: &AppState, device: &str, req: Request) -> Response {
+    let Ok(bytes) = to_bytes(req.into_body(), BODY_MAX).await else {
+        return envelope::fail(StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    let Ok(count) = serde_json::from_slice::<crate::notes::Count>(&bytes) else {
+        return envelope::fail(StatusCode::BAD_REQUEST);
+    };
+    if !count.valid() {
+        return envelope::fail(StatusCode::BAD_REQUEST);
+    }
+    match crate::notes::save(&st.store, device, &count).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => internal(&e),
+    }
 }
 
 async fn revoke(st: &AppState, device: &str) -> Response {

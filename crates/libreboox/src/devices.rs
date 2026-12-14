@@ -51,7 +51,7 @@ fn new_id() -> String {
 }
 
 impl Store {
-    /// A single-use code, valid for 10 minutes, stored hashed.
+    /// A single-use code, valid for 10 minutes, stored hashed. Only USB setup hands them out.
     pub async fn issue_enrollment_code(&self) -> Result<String, Error> {
         let expires = (self.clock)() + CODE_TTL;
         for _ in 0..5 {

@@ -1,4 +1,4 @@
-//! Devices: enrollment codes, the device list, revoke with Undo.
+//! Devices: the device list, Remove (the tablet loses access) with Undo. Tablets are added by USB setup (`/setup`).
 
 use askama::Template;
 use axum::Router;
@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use oc_kit::OcError;
-use oc_kit::ui::{Button, CopyButton, Html, HxAttrs, Icon, IconSize, Notice};
+use oc_kit::ui::{Button, Html, HxAttrs, Icon, IconSize, Notice};
 
 use super::{Ctx, everyday, when};
 use crate::app::AppState;
@@ -16,10 +16,12 @@ use crate::error::Error;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/devices", get(page))
-        .route("/devices/code", post(code))
-        .route("/devices/{id}/revoke", post(revoke))
+        .route("/devices/{id}/remove", post(remove))
         .route("/devices/{id}/restore", post(restore))
 }
+
+/// Seconds after a finish from which a report belongs to another run.
+const LATER_RUN: i64 = 10 * 60;
 
 #[derive(Template)]
 #[template(path = "devices.html")]
@@ -44,34 +46,26 @@ impl DeviceList {
         when(*secs)
     }
 
-    fn copy(d: &DeviceSummary) -> CopyButton {
-        CopyButton::new(&d.account, "account")
-    }
-
-    /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3)".
+    /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3)" for a finished setup; a run that
+    /// did not finish says so with its time instead.
     fn setup(&self, d: &DeviceSummary) -> Option<String> {
         let s = self.setups.get(&d.id)?;
-        let mut out = format!("Set up over USB {} UTC", when(Some(s.updated_at)));
+        let Some(done) = s.finished_at else {
+            return Some(format!("Setup not finished (last run {} UTC)", when(Some(s.updated_at))));
+        };
+        let mut out = format!("Set up over USB {} UTC", when(Some(done)));
         if let Some(c) = &s.companion {
             out.push_str(&format!(", companion {c}"));
+        }
+        // A finished run reports its restart seconds later; a report long after is a later run.
+        if s.updated_at > done + LATER_RUN {
+            out.push_str(&format!("; a later run ({} UTC) did not finish", when(Some(s.updated_at))));
         }
         Some(out)
     }
 
     fn icon(d: &DeviceSummary) -> Html {
         if d.revoked { Icon::Danger } else { Icon::Success }.sized(IconSize::Row)
-    }
-}
-
-#[derive(Template)]
-#[template(path = "enroll-code.html")]
-struct EnrollCode {
-    code: String,
-}
-
-impl EnrollCode {
-    fn copy(&self) -> CopyButton {
-        CopyButton::new(&self.code, "code")
     }
 }
 
@@ -84,37 +78,33 @@ async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     Ok(everyday(&ctx, "/devices", "Devices", body).into_response())
 }
 
-/// The code appears in this answer only: it is stored hashed and never put in a URL or a log.
-async fn code(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    let code = st.store.issue_enrollment_code().await?;
-    Ok(Html::render(&EnrollCode { code }).into_response())
-}
-
 async fn found(st: &AppState, id: &str) -> Result<DeviceSummary, Error> {
     st.store.device(id).await?.ok_or(Error::Kit(OcError::NotFound))
 }
 
-async fn revoke(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
     let device = found(&st, &id).await?;
     let notice = if crate::devices::revoke(&st, &id, Revoker::Owner).await? {
         let undo = Button::default("Undo")
             .attrs(HxAttrs::post(format!("/devices/{id}/restore")).target("#device-list").swap("outerHTML"));
-        Notice::success(format!("Revoked '{}'", DeviceList::name(&device)))
+        Notice::success(format!("Removed '{}'. It can no longer reach this server", DeviceList::name(&device)))
             .action(undo)
             .autohide(oc_kit::trash::UNDO_MS)
     } else {
-        Notice::info("Already revoked.").autohide(oc_kit::trash::UNDO_MS)
+        Notice::info("Already removed.").autohide(oc_kit::trash::UNDO_MS)
     };
     Ok(Html::join([Html::render(&list(&st).await?), notice.oob()]).into_response())
 }
 
-/// Undo of an owner's revoke. An active device just gets the list back.
+/// Undo of an owner's Remove. An active device just gets the list back.
 async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
     let device = found(&st, &id).await?;
     let restored = device.revoked && st.store.undo_revoke(&id).await?;
     let mut parts = vec![Html::render(&list(&st).await?)];
     if device.revoked && !restored {
-        parts.push(Notice::danger("Undo is no longer possible. Enroll the device again.").oob());
+        parts.push(
+            Notice::danger("Undo is no longer possible. Set the tablet up again over USB (Set up tablet).").oob(),
+        );
     }
     Ok(Html::join(parts).into_response())
 }

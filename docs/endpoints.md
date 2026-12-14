@@ -62,12 +62,13 @@ These are not Retrofit interfaces, so they are not rows of `inventory.tsv`. All 
 
 | Endpoint | Method | libreboox answers |
 |---|---|---|
-| `/replicate/_blipsync` | GET (WebSocket) | Checks the `SyncGatewaySession` cookie against its own grants, then joins the connection to Sync Gateway on loopback byte for byte. Closes it when the grant expires or the device is revoked. |
+| `/replicate/_blipsync` | GET (WebSocket) | Checks the `SyncGatewaySession` cookie against its own grants, then joins the connection to Sync Gateway on loopback byte for byte. Closes it when the grant expires or the device is removed (Devices, **Remove**, or **Unenroll** in the companion). |
 | `/<uid>/…`, `/<bucket>/…`, any request signed `Authorization: OSS …` | PUT, GET, HEAD, DELETE, bucket listing | OSS-compatible blob store (note pages, shapes, points, resources, PB models). Files under the data directory. Credentials from `config/stss`. |
 | `/sink/log/…` | any | 204, body discarded unread, not recorded. |
 | `/templates/hub` | GET, HEAD | The Template Hub page: the owner's templates, each a button that hands the template to the notes app (`native.downloadLibrary`). One same-origin script. |
 | `/templates/files/<name>` | GET, HEAD | A template file, by the name the hub lists. |
-| `/api/v1/companion/enroll`, `endpoints`, `status`, `revoke`, `reference`, `probe` | POST, GET, GET, POST, GET, POST | The companion's API: enrollment with a one-time code, the cluster entry and settings, status, revoke; the hosts and settings to measure, and the measurement (stored per device, answered with each row judged; `crates/libreboox/src/reference.rs`, which repeats the Hosts table above, a test keeping its listed hosts equal to the block list). |
+| `/api/v1/companion/enroll`, `endpoints`, `status`, `revoke`, `reference`, `probe` | POST, GET, GET, POST, GET, POST | The companion's API: enrollment with a one-time code (handed out by USB setup only), the cluster entry, status, revoke; the hosts and the Private DNS settings to measure, and the measurement (cleaned rather than refused: what was not asked for is dropped, texts are trimmed; stored per device, answered with each row judged; `crates/libreboox/src/reference.rs`, which repeats the Hosts table above, a test keeping its listed hosts equal to the block list). |
+| `/api/v1/companion/notes` | POST | The companion's count of notebooks and folders in the notes app (`{"notebooks", "folders", "measuredAt"}`, numbers only; `null` when the notes app could not be read); 204. The latest per device is shown on the Integrations overview beside the notebooks Sync Gateway holds (`crates/libreboox/src/notes.rs`). |
 | `/api/v1/setup/…` | GET, POST | The USB setup runners' API (owner session or setup code). |
 
 ## Replaced by libreboox
@@ -141,7 +142,7 @@ All AI in the apps goes through one app (ksync) to the main API. libreboox serve
 | Transcription of recordings | `GET service/asr/languages`, `POST service/asr/createTask`, `POST service/asr/getTask` | Six languages; a job for a recording in libreboox's store; its state and result link. Live dictation: "Live transcription is not available." | done, tablet: pending |
 | Transcription result | `GET` (URL at call time) | libreboox hands out `/api/1/service/asr/result/<id>`: the timed paragraphs, no token, 7 days. | done, tablet: pending |
 
-Not set up (no endpoint, or the feature's model empty): chat, reading, translation, minutes, `bookparse/async` and `createTask` answer code `100004`, "AI is not set up in libreboox."; the other calls answer as before (404 or 501, recorded); conversations and `anonymousId` are always served. A failing endpoint gives code `100008`; a failure inside libreboox (its store or settings) code `-1`, "libreboox could not answer."
+Not set up (no endpoint, or the feature's model empty): chat, reading, translation, minutes, `bookparse/async` and `createTask` answer code `100004`, "AI is not set up in libreboox."; the other calls answer as before (404 or 501, recorded); conversations and `anonymousId` are always served. A failing endpoint gives code `100008` with "The AI endpoint did not answer.", "The AI endpoint refused the request." (key, request or redirect refused), or "The AI endpoint is rate-limiting; try again later." (HTTP 429); a failure inside libreboox (its store or settings) code `-1`, "libreboox could not answer." Minutes, book summaries and transcriptions are jobs that run one at a time (the web app's AI page lists them). A failed job's poll carries the job's reason: `queryMinutes` and `getTask` in the answer's `message` (their beans have no field for it), `bookparse/query` in `errorMessage` and `message`, with an error code that follows why it failed (`100004`, `100008` or `-1`).
 
 The research these rest on is static. "tablet: pending" stays until [the tablet checklist](qualification/phase3-ai-checklist.md) confirms the shapes.
 

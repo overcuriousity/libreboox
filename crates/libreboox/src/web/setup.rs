@@ -227,8 +227,9 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
     let Some(id) = installation(id) else {
         return fail(StatusCode::BAD_REQUEST, "installationId is not a UUID.");
     };
-    // Setup's provision and Update's grant both run after the companion's install.
-    let companion = if matches!(body.step.as_str(), "grant" | "provision") && body.ok == Some(true) {
+    // In both modes whoami is the first step after the companion's install that knows the
+    // installation, and it only runs once the bundled companion installed: so that is the version.
+    let companion = if body.step == "whoami" && body.ok == Some(true) {
         st.companion_apk
             .status()
             .await
@@ -243,8 +244,9 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
     }
 }
 
-/// Whether the tablet signed in to the BOOX side since its last ok `finish` report (false without
-/// one). A setup code is accepted here for [`SIGNED_IN_GRACE`] past its 30 minutes.
+/// Whether the tablet signed in to the BOOX side, or used its native bearer, since its last ok
+/// `finish` report (false without one). A setup code is accepted here for [`SIGNED_IN_GRACE`] past
+/// its 30 minutes.
 async fn signed_in(State(st): State<AppState>, _a: SetupAuth<SIGNED_IN_GRACE>, Path(id): Path<String>) -> Response {
     let Some(id) = installation(&id) else {
         return fail(StatusCode::BAD_REQUEST, "The installation id is not a UUID.");

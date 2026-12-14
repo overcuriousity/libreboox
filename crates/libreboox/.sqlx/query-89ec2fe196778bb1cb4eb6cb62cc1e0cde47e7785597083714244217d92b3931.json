@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM library_pending_blob WHERE book_id IN (SELECT book_id FROM library_book)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "89ec2fe196778bb1cb4eb6cb62cc1e0cde47e7785597083714244217d92b3931"
+}

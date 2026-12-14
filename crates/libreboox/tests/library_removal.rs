@@ -455,3 +455,65 @@ async fn delete_own_prefix_bounds() {
     assert!(t.blobs("abc").await.is_empty());
     assert_eq!(t.blobs("abcd").await, [format!("{uid}/reader/abcd/y")]);
 }
+
+#[tokio::test]
+async fn a_folder_removed_with_its_books_takes_an_uploaded_book_too() {
+    let bytes = epub("both");
+    let t = setup(&[("a/both.epub", bytes.clone())], vec![dir("da", "a", false)]).await;
+    let up = libreboox::library::upload::upload(
+        &t.st,
+        "Both.epub",
+        futures_util::stream::iter([Ok::<_, std::io::Error>(axum::body::Bytes::from(bytes))]),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(up, libreboox::library::mirror::NewBook::Added(_)));
+    pass(&t.st).await;
+    t.remove_with_books("da").await;
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.books_removed, 1, "folder wins: {r:?}");
+    assert!(t.book("Both.epub").await.is_none());
+}
+
+#[tokio::test]
+async fn books_of_a_folder_removed_with_its_books_kept_survive_a_later_parent_removal() {
+    let files = [("a/sub/kept.epub", epub("kept")), ("a/other.epub", epub("other"))];
+    let t = setup(&files, vec![dir("da", "a", false), dir("ds", "a/sub", false)]).await;
+    pass(&t.st).await;
+    // "Remove folder, keep books" on a/sub.
+    let sub = t.st.settings.current().library.dirs.iter().find(|d| d.id == "ds").cloned().unwrap();
+    t.st.settings.update(&t.st.store, |i| i.library.dirs.retain(|d| d.id != "ds")).await.unwrap();
+    assert_eq!(libreboox::library::removal::keep_folder(&t.st, &sub).await.unwrap().kept(), 1);
+    assert!(t.st.store.library_file("nc1", "a/sub/kept.epub").await.unwrap().is_none(), "its rows go");
+    let kept = t.book("kept.epub").await.unwrap();
+    assert!(t.st.store.book_flags(&kept.book_id).await.unwrap().unwrap().uploaded, "kept as if uploaded");
+    // Now the parent goes with its books, with Include subfolders on.
+    t.st.settings.update(&t.st.store, |i| i.library.dirs[0].subfolders = true).await.unwrap();
+    t.remove_with_books("da").await;
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.books_removed, 1, "{r:?}");
+    assert!(t.book("kept.epub").await.is_some(), "the kept book stays");
+    assert!(t.book("other.epub").await.is_none());
+}
+
+#[tokio::test]
+async fn undo_of_remove_folder_keep_books_puts_the_folder_its_rows_and_sources_back() {
+    let files = [("a/kept.epub", epub("kept")), ("b/other.epub", epub("other"))];
+    let t = setup(&files, vec![dir("da", "a", false), dir("db", "b", false)]).await;
+    pass(&t.st).await;
+    let a = t.st.settings.current().library.dirs[0].clone();
+    let before = t.st.store.library_file("nc1", "a/kept.epub").await.unwrap().unwrap();
+    t.st.settings.update(&t.st.store, |i| i.library.dirs.retain(|d| d.id != "da")).await.unwrap();
+    let kept = libreboox::library::removal::keep_folder(&t.st, &a).await.unwrap();
+    assert_eq!(kept.kept(), 1);
+    libreboox::library::removal::undo_keep_folder(&t.st, &kept, 0).await.unwrap();
+    let ids: Vec<String> = t.st.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
+    assert_eq!(ids, ["da", "db"], "back in its place");
+    assert_eq!(t.st.store.library_file("nc1", "a/kept.epub").await.unwrap(), Some(before));
+    let book = t.book("kept.epub").await.unwrap();
+    assert!(!t.st.store.book_flags(&book.book_id).await.unwrap().unwrap().uploaded, "a folder's book again");
+    // Removed with its books now, it goes like any folder's book.
+    t.remove_with_books("da").await;
+    assert_eq!(run_removals(&t.st).await.unwrap().books_removed, 1);
+    assert!(t.book("kept.epub").await.is_none());
+}

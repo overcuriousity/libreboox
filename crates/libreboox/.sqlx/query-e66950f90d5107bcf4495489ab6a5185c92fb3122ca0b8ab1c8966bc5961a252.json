@@ -1,0 +1,26 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT sha256 AS \"s!\" FROM library_book",
+  "describe": {
+    "columns": [
+      {
+        "name": "s!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "sha256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e66950f90d5107bcf4495489ab6a5185c92fb3122ca0b8ab1c8966bc5961a252"
+}

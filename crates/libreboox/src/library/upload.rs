@@ -4,12 +4,10 @@
 //! journalled with source `upload`.
 //!
 //! The upload streams into `blobs/tmp/` while its SHA-256 is computed and its size capped; an
-//! upload that is refused or breaks off leaves nothing. A book is stored without the mirror's lock
-//! (the journal's unique SHA-256 keeps a pass and an upload from both adding the same bytes) and
-//! published under it. When a pass holds the lock for longer than [`PUBLISH_WAIT`], "Check now" is
-//! asked: the next pass publishes the book.
-
-use std::time::Duration;
+//! upload that is refused or breaks off leaves nothing. A book is stored without the mirror's work
+//! lock (adds are serialised, and the journal's unique SHA-256 keeps a pass and an upload from both
+//! adding the same bytes) and published under it at once: the lock is held per step, never for a
+//! whole pass. Bytes that are a book already give that book an upload source.
 
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -17,12 +15,9 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use super::book::ext_of;
-use super::mirror::{BookSource, MAX_BOOK, NewBook, publish_one, store_new_book};
+use super::mirror::{BookSource, Existing, MAX_BOOK, NewBook, publish_one, store_new_book};
 use crate::app::AppState;
 use crate::boox::oss;
-
-/// How long an upload waits for a running pass before leaving the publishing to the next one.
-pub const PUBLISH_WAIT: Duration = Duration::from_secs(10);
 /// Longest book file name, in bytes.
 pub const MAX_NAME: usize = 255;
 
@@ -82,6 +77,7 @@ pub async fn upload<E: std::fmt::Display>(
     while let Some(chunk) = body.next().await {
         let chunk = chunk.map_err(|e| UploadError::Io(format!("The upload broke off: {e}")))?;
         if too_large {
+            // Read to the end of the part only so the next file of the request can be read.
             continue;
         }
         len += chunk.len() as u64;
@@ -109,19 +105,23 @@ pub async fn upload<E: std::fmt::Display>(
         if let Err(e) = st.store.unhide(&book.sha256).await {
             tracing::warn!("Library: an uploaded book stays listed as hidden too: {e}");
         }
-        match tokio::time::timeout(PUBLISH_WAIT, st.library.lock()).await {
-            Ok(_one) => {
-                if let Err(e) = publish_one(st, book).await {
-                    // Stays `stored`: the next pass publishes it.
-                    tracing::warn!("Library: an uploaded book waits for the next check: {e}");
-                    st.library.check_now();
-                }
+        {
+            let _w = st.library.lock().await;
+            if let Err(e) = publish_one(st, book).await {
+                // Stays `stored`: the next pass publishes it.
+                tracing::warn!("Library: an uploaded book waits for the next check: {e}");
+                st.library.check_now();
             }
-            Err(_) => st.library.check_now(),
         }
         if let Ok(Some(b)) = st.store.book_by_id(&book.book_id).await {
             return Ok(NewBook::Added(Box::new(b)));
         }
+    }
+    // The owner uploaded these bytes: the book has an upload source from now on.
+    if let NewBook::Duplicate { existing: Existing::Book { book_id, removing: false, .. }, .. } = &stored
+        && let Err(e) = st.store.set_uploaded(book_id, true).await
+    {
+        tracing::warn!("Library: an uploaded book could not be recorded as uploaded: {e}");
     }
     Ok(stored)
 }

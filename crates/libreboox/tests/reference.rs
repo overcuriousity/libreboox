@@ -112,7 +112,9 @@ async fn measurement_is_judged_against_the_reference() {
             host("test.boox.com", "error", &[], "skipped"),
         ],
     };
-    assert!(r.check());
+    let mut checked = r.clone();
+    assert!(checked.sanitize());
+    assert_eq!(checked, r, "a plausible report stays as it is");
     let rows = reference::judge(&cfg, &uid, &bucket, Some(&r));
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").state, State::Ok);
     assert_eq!(line(&rows, "shop", "shopBookUrl").state, State::Fail, "a field elsewhere breaks it");
@@ -157,18 +159,37 @@ async fn measurement_is_judged_against_the_reference() {
     assert!(plain.iter().all(|r| !r.set_by.is_empty()), "every area says where it is set");
     assert_eq!(rows.iter().find(|r| r.id == "shop").unwrap().state, State::Fail, "a row takes its worst line");
 
-    // Hosts the reference did not ask for, bad addresses and unknown results are refused.
-    for bad in [
-        Report { hosts: vec![host("example.com", "none", &[], "skipped")], ..r.clone() },
-        Report { hosts: vec![host("data.boox.com", "ok", &["not-an-ip"], "open")], ..r.clone() },
-        Report { hosts: vec![host("data.boox.com", "maybe", &[], "open")], ..r.clone() },
-        Report { version: 2, ..r.clone() },
-    ] {
-        assert!(!bad.check(), "{bad:?}");
-    }
-    let mut odd = r.clone();
+    // An odd value never loses the whole report: hosts the reference did not ask for, addresses that
+    // are no IP address, unknown results and settings not asked for are dropped; the rest stays.
+    let mut odd = Report {
+        server_addresses: vec!["fe80::1%wlan0".into(), "nonsense".into()],
+        hosts: vec![
+            host("example.com", "none", &[], "skipped"),
+            host("data.boox.com", "ok", &["not-an-ip", "fe80::2%wlan0", "203.0.113.5"], "open"),
+            host("eur.boox.com", "maybe", &[], "open"),
+        ],
+        ..r.clone()
+    };
     odd.settings.insert("adb_enabled".into(), "1".into());
-    assert!(!odd.check(), "only the asked settings");
+    odd.settings.insert("private_dns_specifier".into(), "dns\u{1b}[31m.example\n".into());
+    let entry = odd.cluster.as_mut().unwrap();
+    for i in 0..80 {
+        entry.insert(format!("aaa.extra{i:02}"), format!("v{i}"));
+    }
+    assert!(odd.sanitize());
+    assert_eq!(odd.server_addresses, vec!["fe80::1"], "the zone is cut off");
+    assert_eq!(odd.hosts, vec![host("data.boox.com", "ok", &["fe80::2", "203.0.113.5"], "open")]);
+    assert_eq!(odd.settings.get("adb_enabled"), None);
+    assert_eq!(odd.settings["private_dns_specifier"], "dns [31m.example ");
+    let entry = odd.cluster.as_ref().unwrap();
+    assert_eq!(entry.len(), 64);
+    assert!(entry.contains_key("clusterHost.onyxHostBaseUrl"), "judged fields are kept first");
+    let mut long = r.clone();
+    long.settings.insert("private_dns_specifier".into(), "é".repeat(2000));
+    assert!(long.sanitize());
+    assert!(long.settings["private_dns_specifier"].len() <= 2048);
+    let mut other = Report { version: 2, ..r.clone() };
+    assert!(!other.sanitize(), "another version is refused");
 }
 
 #[tokio::test]
@@ -222,23 +243,24 @@ async fn companion_gets_reference_and_posts_probe() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let main = v["rows"].as_array().unwrap().iter().find(|r| r["id"] == "main").unwrap();
     assert_eq!(main["state"], "info", "the cluster entry covers a reachable data.boox.com: {main}");
-    // Settings other than Private DNS are not asked for any more: a report naming one is refused.
+    // Settings other than Private DNS are not asked for any more: a report naming one keeps the rest.
     let old = json!({"version": 1, "settings": {"ntp_server": "pool.ntp.org"}});
+    assert_eq!(call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(old)).await.0, StatusCode::OK);
+    assert!(reference::latest(&store).await.unwrap()[0].3.settings.is_empty());
+    let other = json!({"version": 2});
     assert_eq!(
-        call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(old)).await.0,
+        call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(other)).await.0,
         StatusCode::BAD_REQUEST
     );
     assert!(main["how"].as_str().unwrap().contains("LIBREBOOX__PUBLIC_URL"));
+    let bad = json!({"version": 1, "settings": {"private_dns_specifier": "dns.example"},
+        "hosts": [{"host": "evil.example", "dns": "none", "tcp": "skipped"}]});
+    assert_eq!(call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(bad)).await.0, StatusCode::OK);
     let stored = reference::latest(&store).await.unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].1, "Go 10.3");
     assert_eq!(stored[0].3.settings["private_dns_specifier"], "dns.example");
-
-    let bad = json!({"version": 1, "hosts": [{"host": "evil.example", "dns": "none", "tcp": "skipped"}]});
-    assert_eq!(
-        call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(bad)).await.0,
-        StatusCode::BAD_REQUEST
-    );
+    assert!(stored[0].3.hosts.is_empty(), "a host not asked for is not kept");
     let big = json!({"version": 1, "settings": {"private_dns_specifier": "x".repeat(70_000)}});
     assert_eq!(
         call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(big)).await.0,

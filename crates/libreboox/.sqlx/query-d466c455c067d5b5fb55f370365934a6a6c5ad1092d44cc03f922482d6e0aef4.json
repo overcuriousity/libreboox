@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT source, uploaded AS \"uploaded!: bool\", tablet_deleted_at FROM library_book WHERE book_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "source",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "name": "uploaded!: bool",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "uploaded"
+          }
+        }
+      },
+      {
+        "name": "tablet_deleted_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book",
+            "name": "tablet_deleted_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "d466c455c067d5b5fb55f370365934a6a6c5ad1092d44cc03f922482d6e0aef4"
+}

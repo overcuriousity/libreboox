@@ -198,7 +198,8 @@ main() {
     say "  Status:   systemctl status $app"
     say "  Logs:     journalctl -u $app -f"
     say "  Gateway:  $gw_note"
-    say "Next: nginx, as $prefix/share/$app/guide.md describes."
+    say "Next: nginx with a publicly trusted certificate for $cc_url, as section 3 of"
+    say "  $prefix/share/$app/guide.md describes. The address works only once nginx serves it."
     show_owner
   }
 
@@ -212,7 +213,7 @@ main() {
     while [ ! -s "$pwfile" ] && [ "$n" -lt 10 ]; do sleep 1; n=$((n + 1)); done
     if [ -s "$pwfile" ]; then
       say ""
-      say "Sign in at $cc_url"
+      say "Once nginx serves it, sign in at $cc_url"
       if [ "$pw_before" = 0 ]; then
         say "  User:     owner"
       else

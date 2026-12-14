@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE ai_job SET status = 'failed', error = ?1, error_kind = 'other', updated_at = ?2, finished_at = ?2\n             WHERE status IN ('waiting', 'running')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "dcde7dfaf01559bcecd4269933617bd0562b6020fa347f28b1b5c05f7973a8b1"
+}

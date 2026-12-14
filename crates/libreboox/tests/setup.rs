@@ -259,7 +259,16 @@ async fn steps_per_mode_match_the_spec() {
     assert_eq!(wait.until, "state=connected");
     assert_eq!(wait.fail, ["state=failed", "state=idle"]);
     let idle = provision.hints.iter().find(|h| h.contains == "state=idle").unwrap();
-    assert_eq!(idle.say, "The companion stopped before it connected; run the command again for a fresh code.");
+    assert_eq!(idle.say, "The companion stopped before it connected. Run setup again.");
+    assert_eq!(wait.timeout_secs, 180, "enroll and connect get three minutes");
+    // Only a genuinely connected companion is done early; its other refusals fail with a hint.
+    assert_eq!(provision.done_if, "reason=connected-already");
+    let say = |c: &str| provision.hints.iter().find(|h| h.contains == c).map(|h| h.say.as_str()).unwrap_or_default();
+    assert!(say("reason=needs-unenroll").contains("press Unenroll"));
+    assert!(say("forgotten=true").starts_with("libreboox no longer knows this tablet."));
+    assert!(say("powersync").contains("Uninstall it") && !say("powersync").contains("Return"));
+    let at = |c: &str| provision.hints.iter().position(|h| h.contains == c).unwrap();
+    assert!(at("forgotten=true") < at("reason=needs-unenroll"), "the more specific hint first");
     let install = &setup.steps[1];
     assert!(matches!(install.action, Action::Install { app: AppKind::Companion, .. }));
     let incompatible = install.hints.iter().find(|h| h.contains == "INSTALL_FAILED_UPDATE_INCOMPATIBLE").unwrap();
@@ -385,30 +394,46 @@ async fn bad_expired_or_missing_setup_codes_get_401_on_every_route() {
 }
 
 #[tokio::test]
-async fn a_new_setup_code_invalidates_the_owners_earlier_ones() {
+async fn several_setup_codes_stay_open_for_tablets_set_up_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
-    // Another owner's session (here: a user id that does not exist) is not this owner's to delete.
+    // Another owner's session (here: a user id that does not exist) is never touched.
     sqlx::query("INSERT INTO setup_session (code_hash, owner_id, created_at, expires_at) VALUES ('other', 999, ?, ?)")
         .bind(T0)
         .bind(T0 + 1800)
         .execute(h.store.pool())
         .await
         .unwrap();
-    let first = h.new_code().await;
     let uri = "/api/v1/setup/steps?mode=setup";
-    assert!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0.is_success());
+    let first = h.new_code().await;
     let second = h.new_code().await;
     assert_ne!(first, second);
+    assert!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0.is_success(), "the first run goes on");
+    assert!(h.json(Method::GET, uri, Auth::Code(&second), None).await.0.is_success());
+    // Each still counts its own enrollment codes.
+    assert_eq!(h.json(Method::POST, "/api/v1/setup/enroll-code", Auth::Code(&first), None).await.0, StatusCode::OK);
+    // Only the newest OPEN_MAX stay open.
+    for _ in 0..libreboox::setup::session::OPEN_MAX - 1 {
+        h.new_code().await;
+    }
     assert_eq!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0, StatusCode::UNAUTHORIZED);
     assert!(h.json(Method::GET, uri, Auth::Code(&second), None).await.0.is_success());
-    let owners: Vec<i64> = sqlx::query_scalar("SELECT owner_id FROM setup_session ORDER BY owner_id")
-        .fetch_all(h.store.pool())
+    let mine: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_session WHERE owner_id <> 999")
+        .fetch_one(h.store.pool())
         .await
         .unwrap();
-    assert_eq!(owners.len(), 2, "this owner's newest session and the other owner's: {owners:?}");
-    assert_eq!(owners[1], 999);
+    assert_eq!(mine, libreboox::setup::session::OPEN_MAX);
+    let other: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_session WHERE owner_id = 999")
+        .fetch_one(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(other, 1);
+    // Expired codes go when the next one is made.
+    h.now.store(T0 + 31 * 60, Ordering::SeqCst);
+    h.new_code().await;
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_session").fetch_one(h.store.pool()).await.unwrap();
+    assert_eq!(left, 1);
 }
 
 #[tokio::test]
@@ -547,9 +572,15 @@ async fn setup_info_holds_the_companion_version_only() {
     let h = harness(dir.path()).await;
     h.store_companion().await;
     let code = h.new_code().await;
-    for step in ["whoami", "grant", "provision"] {
+    // Provision (done early or not) and grant say nothing about the version; whoami, right after
+    // the install, does.
+    for step in ["grant", "provision"] {
         h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
     }
+    assert_eq!(h.store.setup_info(INSTALL).await.unwrap().unwrap().companion, None);
+    h.report(&code, json!({"installationId": INSTALL, "step": "whoami", "ok": false})).await;
+    assert_eq!(h.store.setup_info(INSTALL).await.unwrap().unwrap().companion, None);
+    h.report(&code, json!({"installationId": INSTALL, "step": "whoami", "ok": true})).await;
     let info = h.store.setup_info(INSTALL).await.unwrap().unwrap();
     assert_eq!(info.companion.as_deref(), Some("0.1.0 (1)"));
     assert_eq!(info.finished_at, None);
@@ -558,7 +589,8 @@ async fn setup_info_holds_the_companion_version_only() {
     assert_eq!(cols, ["installation_id", "companion", "updated_at", "finished_at"]);
 }
 
-async fn native_sign_in(h: &Harness, account: &str, login: &str) {
+/// A BOOX sign-in; its bearer.
+async fn native_sign_in(h: &Harness, account: &str, login: &str) -> String {
     let form = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("account", account)
         .append_pair("code", login)
@@ -569,11 +601,24 @@ async fn native_sign_in(h: &Harness, account: &str, login: &str) {
         .header("DeviceUniqueId", "AA:BB")
         .body(Body::from(form))
         .unwrap();
+    let res = h.send(r).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v: Value = serde_json::from_str(&text(res).await).unwrap();
+    v["data"]["token"].as_str().expect("a bearer").to_owned()
+}
+
+/// A request the apps make with their bearer (here `users/me`).
+async fn native_request(h: &Harness, bearer: &str) {
+    let r = Request::get("/api/1/users/me")
+        .header(header::HOST, HOST)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
     assert_eq!(h.send(r).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
-async fn signed_in_turns_true_after_a_sign_in_since_finish() {
+async fn signed_in_turns_true_once_the_tablet_uses_its_bearer_after_finish() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     // An earlier enrollment and sign-in of the same installation, before this setup.
@@ -593,8 +638,10 @@ async fn signed_in_turns_true_after_a_sign_in_since_finish() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v, json!({"signedIn": false}));
     h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
+    // The companion signs in while it connects, before finish; the bearer stays valid for 180 days.
     h.now.store(T0 + 150, Ordering::SeqCst);
-    native_sign_in(&h, &account, &login).await;
+    let bearer = native_sign_in(&h, &account, &login).await;
+    native_request(&h, &bearer).await;
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.1, json!({"signedIn": false}), "before finish");
     h.now.store(T0 + 160, Ordering::SeqCst);
     h.report(&code, json!({"installationId": INSTALL, "step": "finish", "ok": true})).await;
@@ -602,8 +649,9 @@ async fn signed_in_turns_true_after_a_sign_in_since_finish() {
     let other = format!("/api/v1/setup/signed-in/{}", "7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c");
     assert_eq!(h.json(Method::GET, &other, Auth::Code(&code), None).await.1, json!({"signedIn": false}));
 
+    // After the restart the apps use that bearer without signing in again: that counts.
     h.now.store(T0 + 200, Ordering::SeqCst);
-    native_sign_in(&h, &account, &login).await;
+    native_request(&h, &bearer).await;
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.1, json!({"signedIn": true}));
     assert_eq!(h.json(Method::GET, &uri, Auth::Cookie, None).await.1, json!({"signedIn": true}));
 
@@ -723,8 +771,22 @@ async fn devices_page_shows_the_usb_setup() {
     let page = h.page("/devices").await;
     assert!(!page.contains("Set up over USB"), "{page}");
     let code = h.new_code().await;
-    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
+    h.report(&code, json!({"installationId": INSTALL, "step": "whoami", "ok": true})).await;
+    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": false})).await;
+    // A run that failed is not shown as a setup.
     let page = h.page("/devices").await;
-    assert!(page.contains("Set up over USB") && page.contains("companion 0.1.0 (1)"), "{page}");
+    assert!(!page.contains("Set up over USB"), "{page}");
+    assert!(page.contains("Setup not finished (last run 2027-01-15 08:00 UTC)"), "{page}");
+    h.now.store(T0 + 60, Ordering::SeqCst);
+    h.report(&code, json!({"installationId": INSTALL, "step": "finish", "ok": true})).await;
+    let page = h.page("/devices").await;
+    assert!(page.contains("Set up over USB 2027-01-15 08:01 UTC, companion 0.1.0 (1)"), "{page}");
+    assert!(!page.contains("did not finish") && !page.contains("not finished"), "{page}");
     assert!(!page.contains("mode=undo") && !page.contains("apps disabled"), "{page}");
+    // A later run that fails keeps the finished setup and says so.
+    h.now.store(T0 + 1500, Ordering::SeqCst);
+    let (status, _) = h.report(&code, json!({"installationId": INSTALL, "step": "check", "ok": false})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let page = h.page("/devices").await;
+    assert!(page.contains("Set up over USB 2027-01-15 08:01 UTC, companion 0.1.0 (1); a later run (2027-01-15 08:25 UTC) did not finish"), "{page}");
 }

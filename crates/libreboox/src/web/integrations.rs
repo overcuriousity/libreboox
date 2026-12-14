@@ -1,5 +1,5 @@
-//! Integrations: the overview (`/integrations`, one line per area: Library, Templates, AI,
-//! Tablet) and the Library page (`/integrations/library`): WebDAV accounts and the library folders.
+//! Integrations: the overview (`/integrations`, one line per area: Library, Notes (no page),
+//! Templates, AI, Tablet) and the Library page (`/integrations/library`): WebDAV accounts and the library folders.
 //! Accounts are added in one place, the Library picker's form (`library::picker_account`); the
 //! WebDAV section lists them and opens that form. Templates, AI and Tablet have their own modules.
 //!
@@ -30,6 +30,7 @@ use crate::webdav::{Webdav, secret_id};
 mod books;
 pub use books::{MAX_BATCH as BOOK_BATCH, UPLOAD as BOOK_UPLOAD};
 mod library;
+mod notes;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -174,6 +175,8 @@ struct Row {
     detail: Option<String>,
     /// Why the new password was refused.
     password_error: Option<Html>,
+    /// Why Remove was refused (a folder uses the account); shown in its dialog.
+    remove_error: Option<Html>,
 }
 
 /// What the forms hold when they are rendered again after a refusal (never a password).
@@ -182,6 +185,8 @@ struct Draft {
     library: library::LibraryDraft,
     /// The account whose new password was refused.
     password_refused: Option<String>,
+    /// The account whose Remove was refused.
+    remove_refused: Option<String>,
     /// Input name → message.
     errors: Vec<(&'static str, String)>,
 }
@@ -195,10 +200,6 @@ struct AddDraft {
 }
 
 impl Draft {
-    fn error(name: &'static str, msg: impl Into<String>) -> Self {
-        Self { errors: vec![(name, msg.into())], ..Self::default() }
-    }
-
     fn refused(mut self, e: Error) -> Result<Self, Error> {
         match e {
             Error::Invalid { field, .. } => {
@@ -249,6 +250,8 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
                 status,
                 detail,
                 password_error: password_error(&a.id),
+                remove_error: (d.remove_refused.as_deref() == Some(a.id.as_str()))
+                    .then(|| Html::from(Notice::danger(USED_FOR_LIBRARY))),
             }
         })
         .collect::<Vec<_>>();
@@ -291,6 +294,7 @@ async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
 /// One row of the overview: an area, its page and one status line.
 struct Area {
     title: &'static str,
+    /// Empty for an area without a page (Notes).
     href: &'static str,
     /// A status badge before the line (AI).
     badge: Option<Html>,
@@ -320,10 +324,10 @@ async fn library_line(st: &AppState) -> Result<(String, bool), Error> {
         .iter()
         .filter(|s| listed(&s.dir_id))
         .find_map(|s| s.error.clone().filter(|e| !crate::library::mirror::is_note(e)));
-    let waiting = if st.store.removals().await?.is_empty() {
+    let waiting = if st.store.removals().await?.is_empty() && st.store.book_removal_count().await? == 0 {
         None
     } else {
-        st.library.removal_wait().map(|why| format!("Waiting to remove books: {why}."))
+        st.library.removal_wait().map(|why| format!("Waiting to remove books. {why}"))
     };
     if let Some(problem) = failing.or(folder_error).or(waiting) {
         return Ok((problem, true));
@@ -356,9 +360,11 @@ async fn tablet_line(st: &AppState) -> String {
 
 async fn overview(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     let (library, warning) = library_line(&st).await?;
+    let (notes, notes_warning) = notes::line(&st).await?;
     let line = |title, href, line| Area { title, href, badge: None, line, warning: false };
     let areas = vec![
         Area { warning, ..line("Library", "/integrations/library", library) },
+        Area { warning: notes_warning, ..line("Notes", "", notes) },
         line("Templates", "/integrations/templates", super::templates::summary(&st).await?),
         Area { badge: Some(super::ai::state_badge(&st)), ..line("AI", "/integrations/ai", String::new()) },
         line("Tablet", "/integrations/tablet", tablet_line(&st).await),
@@ -476,8 +482,12 @@ async fn test(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> 
         Ok(dav) => dav.check().await.map_err(|e| e.to_string()),
         Err(why) => Err(why),
     };
+    let notice = match &outcome {
+        Ok(()) => done(format!("'{}' works.", a.label)),
+        Err(why) => Notice::danger(format!("'{}' failed: {why}", a.label)),
+    };
     st.accounts.record(&id, (st.store.clock)(), outcome);
-    answer(&st, Draft::default(), vec![]).await
+    answer(&st, Draft::default(), vec![notice]).await
 }
 
 async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
@@ -489,7 +499,7 @@ async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -
         Ok(()) => {}
         // A library folder uses it.
         Err(Error::Invalid { field: Field::LibraryDir, .. }) => {
-            return answer(&st, Draft::error("remove", USED_FOR_LIBRARY), vec![]).await;
+            return answer(&st, Draft { remove_refused: Some(id), ..Draft::default() }, vec![]).await;
         }
         Err(e) => return Err(e),
     }

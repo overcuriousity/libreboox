@@ -288,6 +288,8 @@ async fn transcription_failure_marks_failed() {
         done["data"],
         json!({"taskId": id, "taskKey": "k", "taskStatus": "FAILED", "meetingJoinUrl": "", "result": {}})
     );
+    // `AliTaskInfo` has no message field: the sentence is the envelope's.
+    assert_eq!(done["message"], "The AI endpoint refused the request.");
     assert_eq!(result(&h, &id).await.0, StatusCode::NOT_FOUND);
     let job = h.st.store.ai_job(&id).await.unwrap().unwrap();
     assert_eq!(job.error.as_deref(), Some("The AI endpoint refused the request."));

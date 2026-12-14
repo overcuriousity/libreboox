@@ -49,7 +49,8 @@ impl Default for Books {
     }
 }
 
-/// An endpoint, tablet model or prompt removed on the AI page, with its position, kept for Undo.
+/// An endpoint, an API key, a tablet model or prompt removed on the AI page (or a built-in prompt
+/// reset), with its position, kept for Undo.
 /// A removed endpoint's key is deleted from the secret table at once and kept here only.
 #[derive(Clone)]
 pub(crate) enum Removed {
@@ -58,6 +59,8 @@ pub(crate) enum Removed {
     Prompt(Prompt, usize),
     /// A built-in prompt's id and the owner's text it had.
     Builtin(String, String),
+    /// An endpoint's id and the API key it had.
+    Key(String, String),
 }
 
 /// A model list is used this long (seconds) before the AI page asks the endpoint again.

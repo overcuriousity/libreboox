@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
-import { capture, providerCommand, quoteExtra, runSteps, stripCr } from "../../assets/setup-runner.mjs";
+import { capture, listProblem, providerCommand, quoteExtra, runSteps, stripCr } from "../../assets/setup-runner.mjs";
 import { COMPANION, Server, Tablet } from "./fake-tablet.mjs";
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8"));
@@ -195,7 +195,7 @@ test("provision: a failure shows its hint; idle after started is a failure; a ti
   const { result } = await run(w, SETUP);
   assert.equal(result.ok, false);
   assert.equal(result.step, "provision");
-  assert.match(result.say, /PowerSync still holds a connection/);
+  assert.match(result.say, /PowerSync is installed on the tablet\. Uninstall it/);
   assert.equal(result.usbDebuggingOn, true);
   assert.deepEqual(reportsOf(w.server).slice(-1), ["provision:false"]);
 
@@ -220,7 +220,35 @@ test("provision: a failure shows its hint; idle after started is a failure; a ti
   assert.equal(r3.result.ok, false);
   assert.equal(r3.result.step, "provision");
   const waited = w3.clock.t - 1_800_000_000_000;
-  assert.ok(waited >= 60_000 && waited <= 62_000, `waited ${waited} ms`);
+  assert.equal(prov.wait.timeoutSecs, 180);
+  assert.ok(waited >= 180_000 && waited <= 182_000, `waited ${waited} ms`);
+});
+
+test("provision refusals: Unenroll for a leftover state, uninstall for PowerSync; connected-already is done", async () => {
+  for (const [refusal, say] of [
+    ["needs-unenroll, phase=broken", /^Open the libreboox app on the tablet \(the companion\), press Unenroll, then run setup again\.$/],
+    ["needs-unenroll, phase=needs_signin, forgotten=true", /^libreboox no longer knows this tablet\. Open the libreboox app on the tablet/],
+    ["powersync-installed, package=dev.aragonite.powersync.client", /^PowerSync is installed on the tablet\. Uninstall it/],
+  ]) {
+    const w = world({ provisionRefusal: refusal });
+    const { result } = await run(w, SETUP);
+    assert.equal(result.ok, false, refusal);
+    assert.equal(result.step, "provision");
+    assert.match(result.say, say, refusal);
+    assert.ok(!w.tablet.log.some((c) => c.includes("--method finish")), "nothing after provision ran");
+  }
+  const w = world({ provisionRefusal: "connected-already, phase=active" });
+  const { result } = await run(w, SETUP);
+  assert.equal(result.ok, true, "genuinely connected: done early");
+});
+
+test("a step list of another version or mode is refused before the tablet is touched, like the script", () => {
+  assert.equal(listProblem(SETUP, "setup"), null);
+  assert.equal(listProblem(UPDATE, "update"), null);
+  assert.match(listProblem(SETUP, "update"), /not in the expected form/);
+  assert.match(listProblem({ ...SETUP, version: 1 }, "setup"), /not in the expected form/);
+  assert.match(listProblem({ version: 2, mode: "setup" }, "setup"), /not in the expected form/);
+  assert.match(listProblem(null, "setup"), /not in the expected form/);
 });
 
 test("an install failure shows the step's hint and the last output", async () => {
@@ -246,7 +274,7 @@ test("the companion frozen: whoami fails with its hint", async () => {
   const list = { ...UPDATE, steps: UPDATE.steps.filter((s) => s.id !== "enable-companion") };
   const { result } = await run(w, list);
   assert.equal(result.step, "whoami");
-  assert.match(result.say, /not installed, or BOOX froze it/);
+  assert.match(result.say, /not installed on the tablet, or BOOX froze it/);
 });
 
 test("signed-in is polled every 5 s for up to 5 minutes", async () => {

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tablet_notes (device_id, at, measured_at, notebooks, folders, ahead_since) VALUES (?, ?, ?, ?, ?, ?)\n         ON CONFLICT(device_id) DO UPDATE SET at = excluded.at, measured_at = excluded.measured_at,\n             notebooks = excluded.notebooks, folders = excluded.folders,\n             ahead_since = CASE WHEN excluded.ahead_since IS NULL THEN NULL\n                                ELSE COALESCE(tablet_notes.ahead_since, excluded.ahead_since) END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 6
+    },
+    "nullable": []
+  },
+  "hash": "496bfd3af70031878ef8fe060dd91ff70c081e89f5e8cf72d4416db8a0267562"
+}

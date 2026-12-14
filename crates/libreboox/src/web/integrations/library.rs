@@ -3,22 +3,23 @@
 //! Same pattern as the accounts: most changes answer the whole page (`#integrations`); a listed
 //! folder's subfolders answer the folder list (`#library-dirs`) and the status out of band, so the
 //! picker keeps its state; "Check now" and the status poll answer only the `#library-status`
-//! fragment. The books list is `super::books`.
+//! fragment with the folder cards' states out of band (the poll answers 204 when nothing changed,
+//! and asks the books list to reload only when the books changed). The books are `super::books`.
 
 use askama::Template;
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use oc_kit::OcError;
-use oc_kit::ui::{Html, HxAttrs, Notice, TypedConfirm};
+use oc_kit::ui::{Button, Html, HxAttrs, Notice, TypedConfirm};
 use serde::Deserialize;
 
 use super::{AddDraft, AddForm, Ctx, Draft, Error, addr, answer, client, create_account, done, new_id, not_found, utc};
 use crate::app::AppState;
-use crate::library::mirror::is_note;
+use crate::library::mirror::{MAX_BOOK, is_note};
 use crate::settings::{Integrations, LibraryDir, normalize_dir_path};
 use crate::store::library::RemovalRow;
 use crate::webdav::WebdavError;
@@ -28,9 +29,11 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/integrations/library/browse", get(picker))
         .route("/integrations/library/picker", get(picker))
         .route("/integrations/library/picker/account", post(picker_account))
+        .route("/integrations/library/account-form", get(account_form))
         .route("/integrations/library/dirs/batch", post(batch))
         .route("/integrations/library/dirs/{id}/subfolders", post(subfolders))
         .route("/integrations/library/dirs/{id}/remove", post(remove))
+        .route("/integrations/library/dirs/{id}/restore", post(restore))
         .route("/integrations/library/interval", post(interval))
         .route("/integrations/library/check", post(check))
         .route("/integrations/library/status", get(status))
@@ -58,8 +61,7 @@ pub(super) struct DirRow {
     pub(super) label: String,
     pub(super) path: Html,
     pub(super) subfolders: bool,
-    pub(super) books: i64,
-    /// Its last check ([`DirStateView`]).
+    /// Its book count and last check ([`DirStateView`]).
     pub(super) state: Html,
     /// The dialog that removes it with its books, after its name is typed (INT-02).
     pub(super) purge: TypedConfirm,
@@ -81,6 +83,10 @@ struct DirsView {
 struct DirStateView {
     id: String,
     oob: bool,
+    /// How many books its files hold.
+    books: usize,
+    /// "2 too large (a.pdf, b.pdf)", "3 same content as another book".
+    skipped: Vec<String>,
     /// "Checked …" or "Not checked yet".
     checked: String,
     /// A neutral note (a limit, unreadable subfolders).
@@ -102,7 +108,13 @@ enum Part {
 /// What the Library page needs: the books list, the folder list, the picker, the account form and
 /// the status fragments.
 pub(super) struct LibraryView {
+    /// The counts and **Browse books** (`#lib-summary`).
+    pub(super) summary: Html,
     pub(super) books: Html,
+    /// The largest upload, in bytes, checked in the browser before anything is sent.
+    pub(super) max_book: u64,
+    /// The notice that names files over it (filled by `owner.js`).
+    pub(super) too_large: Html,
     pub(super) dirs: Html,
     pub(super) picker: Html,
     /// The picker dialog opens with the page (after an account was added, or a batch refused).
@@ -123,10 +135,16 @@ struct StatusView {
     /// "Checked …" or "Not checked yet".
     checked: String,
     minutes: u32,
-    /// A folder's books are still being removed.
+    /// Books are still being removed (a folder's, or single ones).
     removing: bool,
     /// Why the removal cannot finish now.
     waiting: Option<String>,
+    /// Seconds between polls while checking or removing: longer while removals wait for Sync
+    /// Gateway.
+    poll: u32,
+    /// What this answer showed and the books list it went with; the poll sends both back.
+    sig: String,
+    books_sig: String,
 }
 
 /// The form that adds a WebDAV account, in the page's `lib-account` dialog.
@@ -153,18 +171,79 @@ fn path_html(path: &str) -> Html {
     addr(&format!("/{path}"))
 }
 
-fn reason(note: &str) -> Option<&'static str> {
-    match note {
-        "too_large" => Some("too large"),
-        "invalid" => Some("not a valid EPUB/PDF"),
-        "fingerprint_taken" => Some("same fingerprint as another book"),
-        _ => None,
+/// What a listed folder's files gave: books, and files skipped by reason (named, a few each).
+#[derive(Default)]
+struct DirStats {
+    books: std::collections::HashSet<String>,
+    too_large: Vec<String>,
+    invalid: Vec<String>,
+    fingerprint: Vec<String>,
+    on_tablet: usize,
+    same: usize,
+}
+
+impl DirStats {
+    fn skipped(&self) -> Vec<String> {
+        let named = |n: &[String], what: &str| {
+            (!n.is_empty()).then(|| {
+                let mut shown = n.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+                if n.len() > 3 {
+                    shown.push_str(&format!(" +{} more", n.len() - 3));
+                }
+                format!("{} {what} ({shown})", n.len())
+            })
+        };
+        let mut out: Vec<String> = [
+            named(&self.too_large, "larger than 512 MiB"),
+            named(&self.invalid, "not a valid EPUB/PDF"),
+            named(&self.fingerprint, "same fingerprint as another book"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if self.same > 0 {
+            out.push(format!("{} same content as another file", self.same));
+        }
+        if self.on_tablet > 0 {
+            out.push(format!("{} uploaded by the tablet already", self.on_tablet));
+        }
+        out
     }
 }
 
-/// Each listed folder's last check, by folder id.
+/// Each listed folder's books and skipped files, from the files' rows (a file belongs to the
+/// deepest listed folder that reads it).
+async fn dir_stats(st: &AppState, integ: &Integrations) -> Result<std::collections::HashMap<String, DirStats>, Error> {
+    let hashes: std::collections::HashSet<String> = st.store.book_hashes().await?.into_iter().collect();
+    let dups: std::collections::HashSet<(String, String)> = st.store.duplicate_files().await?.into_iter().collect();
+    let mut out: std::collections::HashMap<String, DirStats> = std::collections::HashMap::new();
+    for f in st.store.all_library_files().await? {
+        let Some(d) = crate::settings::dir_of(&integ.library, &f.account, &f.path) else {
+            continue;
+        };
+        let s = out.entry(d.id.clone()).or_default();
+        let leaf = || f.path.rsplit('/').next().unwrap_or(&f.path).to_owned();
+        match (f.note.as_deref(), &f.sha256) {
+            (None, Some(sha)) if hashes.contains(sha) => {
+                s.books.insert(sha.clone());
+                if dups.contains(&(f.account.clone(), f.path.clone())) {
+                    s.same += 1;
+                }
+            }
+            (Some("too_large"), _) => s.too_large.push(leaf()),
+            (Some("invalid"), _) => s.invalid.push(leaf()),
+            (Some("fingerprint_taken"), _) => s.fingerprint.push(leaf()),
+            (Some("on_tablet"), _) => s.on_tablet += 1,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Each listed folder's books and last check, by folder id.
 async fn dir_states(st: &AppState, integ: &Integrations, oob: bool) -> Result<Vec<(String, Html)>, Error> {
     let stored = st.store.dir_statuses().await?;
+    let mut stats = dir_stats(st, integ).await?;
     Ok(integ
         .library
         .dirs
@@ -179,52 +258,58 @@ async fn dir_states(st: &AppState, integ: &Integrations, oob: bool) -> Result<Ve
             let checked = s
                 .and_then(|s| s.checked_at)
                 .map_or_else(|| "Not checked yet".to_owned(), |ms| format!("Checked {}", utc(ms / 1000)));
-            (d.id.clone(), Html::render(&DirStateView { id: d.id.clone(), oob, checked, note, error }))
+            let s = stats.remove(&d.id).unwrap_or_default();
+            let view = DirStateView {
+                id: d.id.clone(),
+                oob,
+                books: s.books.len(),
+                skipped: s.skipped(),
+                checked,
+                note,
+                error,
+            };
+            (d.id.clone(), Html::render(&view))
         })
         .collect())
 }
 
-/// Today's one-line summary of the WebDAV files that are not books (shown under the books list).
-pub(super) async fn skipped(st: &AppState) -> Result<Vec<String>, Error> {
-    let mut skipped: Vec<String> = st
-        .store
-        .skipped_counts()
-        .await?
-        .into_iter()
-        .filter_map(|(note, n)| reason(&note).map(|r| format!("{n} {r}")))
-        .collect();
-    let duplicates = st.store.duplicate_count().await?;
-    if duplicates > 0 {
-        skipped.push(format!("{duplicates} same content as another book"));
-    }
-    let blocked = st.store.blocked_count().await?;
-    if blocked > 0 {
-        skipped.push(format!("{blocked} record already used on the tablet"));
-    }
-    Ok(skipped)
-}
-
 /// The status fragment: the last check, the interval, Check now, waiting removals. `checking`
-/// forces the "Checking" state (a pass was just asked for).
-async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, Error> {
+/// forces the "Checking" state (a pass was just asked for). With [`Part::Answer`] the folder cards'
+/// states come along out of band. Also returns its signature and the books list's.
+async fn status_parts(st: &AppState, checking: bool, part: Part) -> Result<(Html, String, String), Error> {
+    use sha2::Digest;
     let integ = st.settings.current();
     let listed = |id: &str| integ.library.dirs.iter().any(|d| d.id == id);
     let last =
         st.store.dir_statuses().await?.into_iter().filter(|s| listed(&s.dir_id)).filter_map(|s| s.checked_at).max();
-    let removing = !st.store.removals().await?.is_empty();
-    let status = Html::render(&StatusView {
+    let removing = !st.store.removals().await?.is_empty() || st.store.book_removal_count().await? > 0;
+    let waiting = removing.then(|| st.library.removal_wait()).flatten();
+    let poll = if waiting.as_deref() == Some(crate::library::removal::WAIT_GATEWAY) { 30 } else { 3 };
+    let mut view = StatusView {
         oob: part == Part::Oob,
         checking: checking || st.library.checking(),
         checked: last.map_or_else(|| "Not checked yet".to_owned(), |ms| format!("Checked {}", utc(ms / 1000))),
         minutes: integ.library.poll_minutes,
         removing,
-        waiting: removing.then(|| st.library.removal_wait()).flatten(),
-    });
-    if part != Part::Answer {
-        return Ok(status);
+        waiting,
+        poll,
+        sig: String::new(),
+        books_sig: st.store.books_signature().await?,
+    };
+    let states = if part == Part::Answer { dir_states(st, &integ, true).await? } else { vec![] };
+    let mut h = sha2::Sha256::new();
+    h.update(Html::render(&view).as_str());
+    for (_, s) in &states {
+        h.update(s.as_str());
     }
-    let states = dir_states(st, &integ, true).await?;
-    Ok(Html::join(std::iter::once(status).chain(states.into_iter().map(|(_, h)| h))))
+    view.sig = hex::encode(h.finalize())[..16].to_owned();
+    let (sig, books_sig) = (view.sig.clone(), view.books_sig.clone());
+    let status = Html::render(&view);
+    Ok((Html::join(std::iter::once(status).chain(states.into_iter().map(|(_, h)| h))), sig, books_sig))
+}
+
+async fn status_html(st: &AppState, checking: bool, part: Part) -> Result<Html, Error> {
+    Ok(status_parts(st, checking, part).await?.0)
 }
 
 /// What is typed to remove a folder with its books: its last path segment, or the account's label
@@ -250,7 +335,6 @@ async fn dirs_html(st: &AppState, integ: &Integrations) -> Result<Html, Error> {
             DirRow {
                 id: x.id.clone(),
                 name: purge_name(&x.path, &label),
-                books: 0,
                 purge: TypedConfirm {
                     id: format!("lib-purge-{}", x.id),
                     title: "Remove folder and its books".into(),
@@ -271,12 +355,6 @@ async fn dirs_html(st: &AppState, integ: &Integrations) -> Result<Html, Error> {
             }
         })
         .collect::<Vec<DirRow>>();
-    let mut dirs = dirs;
-    for d in &mut dirs {
-        if let Some(x) = integ.library.dirs.iter().find(|x| x.id == d.id) {
-            d.books = st.store.folder_book_count(&x.account, &x.path).await?;
-        }
-    }
     Ok(Html::render(&DirsView { dirs, has_accounts: !integ.nextcloud.is_empty() }))
 }
 
@@ -290,7 +368,10 @@ pub(super) async fn view(
     let integ = st.settings.current();
     let refused: Vec<_> = errors.iter().filter(|(n, _)| *n == "library-dir").cloned().collect();
     Ok(LibraryView {
+        summary: super::books::summary_html(st, false).await?,
         books: super::books::list_html(st, &super::books::ListQuery::default()).await?,
+        max_book: MAX_BOOK,
+        too_large: Html::from(Notice::danger("")),
         dirs: dirs_html(st, &integ).await?,
         interval_open: d.interval_refused(),
         picker_open: d.picker.is_some() || !refused.is_empty(),
@@ -450,7 +531,8 @@ async fn browse_view(
         let s = here(p);
         PickRow { value: s.attr(), checked: sel.contains(&s), name: addr(name), open, listed: listed(p) }
     };
-    let mut rows = vec![row(&path, "This folder", None)];
+    // A folder that could not be listed cannot be ticked: it may not exist.
+    let mut rows = if error.is_some() { vec![] } else { vec![row(&path, "This folder", None)] };
     rows.extend(names.iter().map(|p| row(p, &leaf(p), Some(to_href(p)))));
     let shown: Vec<Sel> = std::iter::once(path.clone()).chain(names.iter().cloned()).map(|p| here(&p)).collect();
     let carried = sel.iter().filter(|s| !shown.contains(s)).map(Sel::attr).collect();
@@ -530,6 +612,11 @@ async fn picker_account(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<Add
     }
 }
 
+/// A fresh account form, for each opening of the Add account dialog (no earlier errors).
+async fn account_form(_ctx: Ctx) -> Response {
+    Html::render(&AccountFormView::new(None, vec![])).into_response()
+}
+
 /// Sends an answer of the whole section to `#integrations`, whatever the request targeted.
 fn whole_section(mut res: Response) -> Response {
     let h = res.headers_mut();
@@ -542,8 +629,11 @@ fn whole_section(mut res: Response) -> Response {
 /// as `subfolders` says.
 async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Response, Error> {
     let (mut sel, mut subfolders) = (Vec::<Sel>::new(), false);
+    let (mut at_account, mut at_path) = (None, String::new());
     for (k, v) in url::form_urlencoded::parse(&body) {
         match k.as_ref() {
+            "account" => at_account = Some(v.into_owned()),
+            "path" => at_path = v.into_owned(),
             "sel[]" => {
                 let s = Sel::parse(&v)?;
                 if !sel.contains(&s) {
@@ -557,6 +647,7 @@ async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Res
     for s in &sel {
         super::account(&st, &s.account)?;
     }
+    let ticked = sel.clone();
     let mut wanted: Vec<LibraryDir> = sel
         .into_iter()
         .map(|s| LibraryDir { id: String::new(), account: s.account, path: s.path, subfolders })
@@ -588,20 +679,32 @@ async fn batch(State(st): State<AppState>, _ctx: Ctx, body: Bytes) -> Result<Res
         .await;
     match result {
         Ok(()) => {
-            let text = if count == 1 { "Added 1 folder.".to_owned() } else { format!("Added {count} folders.") };
+            st.library.check_now();
+            let text = if count == 1 {
+                "Added 1 folder. Checking now.".to_owned()
+            } else {
+                format!("Added {count} folders. Checking now.")
+            };
             answer(&st, Draft::default(), vec![done(text)]).await
         }
         Err(e) => {
-            let d = Draft::default().refused(e)?;
+            // The picker opens again where it was, with every tick and the reason.
+            let mut d = Draft::default().refused(e)?;
+            if let Some(account) = at_account.or_else(|| ticked.first().map(|s| s.account.clone())) {
+                let mut picker = browse_view(&st, &account, &at_path, ticked, subfolders).await?;
+                picker.errors = d.errors.iter().filter(|(n, _)| *n == "library-dir").cloned().collect();
+                d.library.picker = Some(Html::render(&picker));
+            }
             answer(&st, d, vec![]).await
         }
     }
 }
 
 /// The folder list, and the status out of band.
-async fn dirs_answer(st: &AppState) -> Result<Response, Error> {
+async fn dirs_answer(st: &AppState, notices: Vec<Notice>) -> Result<Response, Error> {
     let status = status_html(st, false, Part::Oob).await?;
-    Ok(Html::join([dirs_html(st, &st.settings.current()).await?, status]).into_response())
+    let parts = [dirs_html(st, &st.settings.current()).await?, status];
+    Ok(Html::join(parts.into_iter().chain(notices.into_iter().map(Notice::oob))).into_response())
 }
 
 #[derive(Deserialize, Default)]
@@ -627,7 +730,15 @@ async fn subfolders(
             }
         })
         .await?;
-    dirs_answer(&st).await
+    let name =
+        st.settings.current().library.dirs.iter().find(|d| d.id == id).map(|d| d.path.clone()).unwrap_or_default();
+    let text = if on {
+        st.library.check_now();
+        format!("Include subfolders is on for /{name}. Checking now.")
+    } else {
+        format!("Include subfolders is off for /{name}. Books from its subfolders stay in the library.")
+    };
+    dirs_answer(&st, vec![done(text)]).await
 }
 
 #[derive(Deserialize, Default)]
@@ -662,8 +773,9 @@ async fn remove(
         let notice = Notice::danger(format!("Type {name} to confirm."));
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, Html::from(notice)).into_response());
     }
+    let index = integ.library.dirs.iter().position(|d| d.id == id).unwrap_or(0);
     st.settings.update(&st.store, |i| i.library.dirs.retain(|d| d.id != id)).await?;
-    let text = if with_books {
+    let notice = if with_books {
         let row = RemovalRow {
             id: dir.id.clone(),
             account: dir.account.clone(),
@@ -672,13 +784,44 @@ async fn remove(
             requested_at: st.store.now().saturating_mul(1000),
         };
         st.store.insert_removal(&row).await?;
-        format!("Removed '{label} · /{}'. Its books leave the tablet's Library within a minute or two.", dir.path)
+        done(format!("Removed '{label} · /{}'. Its books leave the tablet's Library within a minute or two.", dir.path))
     } else {
-        format!("Removed '{label} · /{}'. Books already in the library stay there.", dir.path)
+        let kept = crate::library::removal::keep_folder(&st, &dir).await?;
+        let now = st.store.now();
+        st.library.stash_kept(kept, index, now, now + KEEP_UNDO_SECS);
+        let undo = Button::default("Undo").attrs(
+            HxAttrs::post(format!("/integrations/library/dirs/{id}/restore")).target("#integrations").swap("outerHTML"),
+        );
+        Notice::success(format!(
+            "Removed '{label} · /{}'. Its books stay in the library until removed one by one.",
+            dir.path
+        ))
+        .action(undo)
+        .autohide(oc_kit::trash::UNDO_MS)
     };
     // The dialog with the typed name posts to its error line; the folder is gone, so the section
     // is answered.
-    Ok(whole_section(answer(&st, Draft::default(), vec![done(text)]).await?))
+    Ok(whole_section(answer(&st, Draft::default(), vec![notice]).await?))
+}
+
+/// How long "Remove folder, keep books" can be undone, in seconds (the notice shows for less).
+const KEEP_UNDO_SECS: i64 = 10;
+
+/// Undo of "Remove folder, keep books": the folder is listed again where it was.
+async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+    const TOO_LATE: &str = "Undo is no longer possible. Add the folder again.";
+    let Some((kept, index)) = st.library.take_kept(&id, st.store.now()) else {
+        if st.settings.current().library.dirs.iter().any(|d| d.id == id) {
+            return answer(&st, Draft::default(), vec![]).await;
+        }
+        return answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]).await;
+    };
+    match crate::library::removal::undo_keep_folder(&st, &kept, index).await {
+        Ok(()) => answer(&st, Draft::default(), vec![]).await,
+        // Its account was removed meanwhile.
+        Err(Error::Invalid { .. }) => answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]).await,
+        Err(e) => Err(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -710,10 +853,25 @@ async fn check(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error>
     Ok(status_html(&st, true, Part::Answer).await?.into_response())
 }
 
-/// The status poll. Once the check is over, the books list is asked to reload (`lb-books`).
-async fn status(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    let mut res = status_html(&st, false, Part::Answer).await?.into_response();
-    if !st.library.checking() {
+#[derive(Deserialize, Default)]
+struct StatusQuery {
+    /// The signature of the status the page shows.
+    #[serde(default)]
+    v: String,
+    /// The books list signature it went with.
+    #[serde(default)]
+    b: String,
+}
+
+/// The status poll: 204 when nothing changed (no swap, nothing announced again). When the books
+/// changed, the books list is asked to reload (`lb-books`).
+async fn status(State(st): State<AppState>, _ctx: Ctx, Query(q): Query<StatusQuery>) -> Result<Response, Error> {
+    let (html, sig, books) = status_parts(&st, false, Part::Answer).await?;
+    if q.v == sig && q.b == books {
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    }
+    let mut res = html.into_response();
+    if !q.b.is_empty() && q.b != books {
         res.headers_mut()
             .insert(HeaderName::from_static("hx-trigger"), axum::http::HeaderValue::from_static("lb-books"));
     }

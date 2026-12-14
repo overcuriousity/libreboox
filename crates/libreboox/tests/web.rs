@@ -174,12 +174,6 @@ async fn text(res: Response) -> String {
     String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
 }
 
-/// The enrollment code inside a fragment: the value of its copy button.
-fn shown_code(html: &str) -> String {
-    let start = html.find("data-oc-copy=\"").expect("a copy button") + "data-oc-copy=\"".len();
-    html[start..start + html[start..].find('"').unwrap()].to_owned()
-}
-
 #[tokio::test]
 async fn first_start_creates_the_owner_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -199,7 +193,7 @@ async fn pages_require_sign_in() {
         let to = res.headers()[header::LOCATION].to_str().unwrap();
         assert!(to.starts_with("/auth/sign-in"), "{uri}: {to}");
     }
-    for uri in ["/devices/code", "/devices/abc/revoke", "/devices/abc/restore"] {
+    for uri in ["/devices/abc/remove", "/devices/abc/restore"] {
         let res = h.post(uri, "").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
@@ -234,7 +228,7 @@ async fn every_page_renders_under_the_everyday_profile_with_a_labelled_tab_bar()
 }
 
 #[tokio::test]
-async fn devices_page_leads_with_set_up_tablet_and_keeps_the_enrollment_code_quiet() {
+async fn devices_page_offers_set_up_tablet_and_no_manual_enrollment() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/devices").await;
@@ -243,8 +237,11 @@ async fn devices_page_leads_with_set_up_tablet_and_keeps_the_enrollment_code_qui
         page.contains("<form method=\"get\" action=\"/setup\"><button type=\"submit\" class=\"oc-btn oc-btn--primary\">Set up tablet</button></form>"),
         "{page}"
     );
-    assert!(page.contains("<button type=\"button\" class=\"oc-btn\" hx-post=\"/devices/code\""), "{page}");
-    assert!(page.find("Set up tablet</button>").unwrap() < page.find("New enrollment code").unwrap(), "{page}");
+    assert!(!page.contains("/devices/code") && !page.contains("enrollment code"), "{page}");
+    let res = h.post("/devices/code", "").await;
+    assert!(matches!(res.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), "{}", res.status());
+    let codes = sqlx::query_scalar!("SELECT COUNT(*) FROM enrollment").fetch_one(h.store.pool()).await.unwrap();
+    assert_eq!(codes, 0);
 }
 
 #[tokio::test]
@@ -254,6 +251,19 @@ async fn integrations_links_the_block_list() {
     let page = h.page("/integrations/tablet").await;
     assert!(page.contains("To block BOOX hosts"), "{page}");
     assert!(page.contains("href=\"/blocklist.txt\"") && page.contains("href=\"/blocklist-hosts.txt\""), "{page}");
+}
+
+/// The reference keeps its config keys, as code, and says once what the cluster entry is.
+#[tokio::test]
+async fn the_tablet_page_shows_code_not_backticks() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/integrations/tablet").await;
+    assert!(!page.contains('`'), "{page}");
+    assert!(page.contains("<code class=\"oc-mono\">data_dir</code>"), "{page}");
+    assert!(
+        page.contains("The cluster entry is the tablet setting from which the BOOX apps take their server addresses.")
+    );
 }
 
 #[tokio::test]
@@ -318,7 +328,7 @@ async fn sub_pages_show_breadcrumb() {
         ("/integrations/templates", "Templates"),
         ("/integrations/ai", "AI"),
         ("/integrations/tablet", "Tablet"),
-        ("/integrations/apps", "Tablet apps"),
+        ("/integrations/apps", "<a href=\"/integrations/tablet\">Tablet</a> › Tablet apps"),
     ] {
         let page = h.page(uri).await;
         let crumb = format!("<a href=\"/integrations\">Integrations</a> › {name}</nav>");
@@ -463,37 +473,15 @@ async fn account_changes_the_password_and_signs_out_other_browsers() {
 }
 
 #[tokio::test]
-async fn enroll_code_shown_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let page = h.page("/devices").await;
-    assert!(page.contains("hx-post=\"/devices/code\""), "{page}");
-    let res = h.post("/devices/code", "").await;
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
-    let fragment = text(res).await;
-    assert!(fragment.contains("Shown once") && fragment.contains("10 minutes"), "{fragment}");
-    let code = shown_code(&fragment);
-    assert_eq!(code.len(), 8, "{code}");
-    // Stored only as its hash; never on a page again.
-    let stored: Vec<String> =
-        sqlx::query_scalar!(r#"SELECT code_hash AS "h!" FROM enrollment"#).fetch_all(h.store.pool()).await.unwrap();
-    assert_eq!(stored, vec![libreboox::store::token_hash(&code)]);
-    assert!(!h.page("/devices").await.contains(&code));
-    // And it enrolls.
-    let body = json!({"code": code, "installationId": INSTALL, "nativeDeviceId": "s", "model": "Go 10.3"});
-    assert_eq!(h.json(Method::POST, "/api/v1/companion/enroll", None, Some(body)).await.0, StatusCode::OK);
-}
-
-#[tokio::test]
-async fn devices_page_lists_model_account_and_last_sign_in() {
+async fn devices_page_lists_model_and_last_sign_in_without_the_internal_account() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     assert!(h.page("/devices").await.contains("No devices yet."));
     let (_, p) = h.enroll().await;
     let account = p["account"]["account"].as_str().unwrap().to_owned();
     let page = h.page("/devices").await;
-    assert!(page.contains("Go 10.3") && page.contains(&account), "{page}");
+    // The per-device account is libreboox's own, meaningless to the owner: not shown.
+    assert!(page.contains("Go 10.3") && !page.contains(&account), "{page}");
     assert!(page.contains("Never"), "no sign-in yet: {page}");
     let form = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("account", &account)
@@ -513,17 +501,22 @@ async fn devices_page_lists_model_account_and_last_sign_in() {
 }
 
 #[tokio::test]
-async fn revoke_then_undo_restores_device() {
+async fn remove_then_undo_restores_device() {
     let fake = FakeGateway::start("neocloud").await;
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &fake.url, true).await;
     let (id, p) = h.enroll().await;
     let companion = p["companionToken"].as_str().unwrap().to_owned();
 
-    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    let res = h.post(&format!("/devices/{id}/remove"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = text(res).await;
-    assert!(html.contains("Revoked") && html.contains("Undo"), "{html}");
+    assert!(
+        html.contains("Removed &#39;Go 10.3&#39;")
+            && html.contains("can no longer reach this server")
+            && html.contains("Undo"),
+        "{html}"
+    );
     assert!(html.contains(&format!("hx-post=\"/devices/{id}/restore\"")), "{html}");
     assert!(html.contains("data-oc-autohide"), "{html}");
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
@@ -541,7 +534,7 @@ async fn revoke_then_undo_restores_device() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(fake.calls().contains(&ended), "{:?}", fake.calls());
-    assert!(h.page("/devices").await.contains("Revoked"));
+    assert!(h.page("/devices").await.contains(">Removed<"));
 
     h.now.fetch_add(9, Ordering::SeqCst);
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
@@ -551,7 +544,7 @@ async fn revoke_then_undo_restores_device() {
     assert_eq!(s, StatusCode::OK);
 
     // Undo is offered for 10 s only.
-    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    assert_eq!(h.post(&format!("/devices/{id}/remove"), "").await.status(), StatusCode::OK);
     h.now.fetch_add(11, Ordering::SeqCst);
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -559,14 +552,14 @@ async fn revoke_then_undo_restores_device() {
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
 
     // Revoking a revoked device changes nothing and offers no Undo.
-    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    let res = h.post(&format!("/devices/{id}/remove"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = text(res).await;
-    assert!(html.contains("Already revoked.") && !html.contains("/restore"), "{html}");
+    assert!(html.contains("Already removed.") && !html.contains("/restore"), "{html}");
     assert_eq!(h.post(&format!("/devices/{id}/restore"), "").await.status(), StatusCode::OK);
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
 
-    assert_eq!(h.post("/devices/nope/revoke", "").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(h.post("/devices/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
 }
 
 /// The companion's own revoke (the owner's phone app, "Return").
@@ -582,7 +575,7 @@ async fn undo_never_reverses_a_companion_revoke_after_an_owner_revoke() {
     let (id, p) = h.enroll().await;
     companion_revoke(&h, p["companionToken"].as_str().unwrap()).await;
     h.now.fetch_add(11, Ordering::SeqCst);
-    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    let res = h.post(&format!("/devices/{id}/remove"), "").await;
     assert!(!text(res).await.contains("/restore"));
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -634,6 +627,8 @@ async fn requests_table_lists_recorded_rows() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     assert!(h.page("/requests").await.contains("Nothing recorded yet."));
+    let empty = h.page("/requests?category=telemetry").await;
+    assert!(empty.contains("No requests match this filter.") && !empty.contains("Nothing recorded"), "{empty}");
     // One recorded through the app, the rest with chosen times.
     let r = h.req(Method::GET, "/api/1/apks/12345678").body(Body::empty()).unwrap();
     assert_eq!(h.send(r).await.status(), StatusCode::NOT_FOUND);
@@ -657,6 +652,10 @@ async fn requests_table_lists_recorded_rows() {
     assert!(telemetry.contains("/api/1/statistics/update") && !telemetry.contains("/old"));
     let unknown = h.page("/requests?category=unknown").await;
     assert!(unknown.contains("/old") && !unknown.contains("/api/1/apks/{id}"));
+    // Rows exist, but none in this category: the filter is what is empty.
+    sqlx::query("DELETE FROM unknown_request WHERE category = 'telemetry'").execute(h.store.pool()).await.unwrap();
+    let telemetry = h.page("/requests?category=telemetry").await;
+    assert!(telemetry.contains("No requests match this filter."), "{telemetry}");
 }
 
 #[tokio::test]
@@ -676,10 +675,10 @@ async fn status_shows_gateway_down() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/status").await;
-    let gateway = section(&page, "Gateway admin");
-    assert!(gateway.contains("oc-status--danger") && gateway.contains(">No.<"), "{gateway}");
-    let db = section(&page, "Database configured");
-    assert!(db.contains("oc-status--danger") && db.contains(">No.<"), "{db}");
+    let gateway = section(&page, "Sync service (Sync Gateway)");
+    assert!(gateway.contains("oc-status--danger") && gateway.contains(">Not reachable.<"), "{gateway}");
+    let db = section(&page, "Sync database");
+    assert!(db.contains("oc-status--danger") && db.contains(">Not set up for libreboox.<"), "{db}");
     assert!(section(&page, "Stored objects").contains(">0<"), "{page}");
 }
 
@@ -692,16 +691,16 @@ async fn status_shows_gateway_up_and_blob_totals() {
         sqlx::query!("INSERT INTO blob (key, size) VALUES (?, ?)", key, size).execute(h.store.pool()).await.unwrap();
     }
     let page = h.page("/status").await;
-    let gateway = section(&page, "Gateway admin");
-    assert!(gateway.contains("oc-status--success") && gateway.contains(">Yes<"), "{gateway}");
-    let db = section(&page, "Database configured");
-    assert!(db.contains("oc-status--success") && db.contains(">Yes<"), "{db}");
+    let gateway = section(&page, "Sync service (Sync Gateway)");
+    assert!(gateway.contains("oc-status--success") && gateway.contains(">Reachable<"), "{gateway}");
+    let db = section(&page, "Sync database");
+    assert!(db.contains("oc-status--success") && db.contains(">Set up for libreboox<"), "{db}");
     assert!(section(&page, "Stored objects").contains(">2<"), "{page}");
     assert!(section(&page, "Stored bytes").contains("2.4 MiB"), "{page}");
 
     fake.state.lock().unwrap().sync = "function(doc){}".into();
-    let db = section(&h.page("/status").await, "Database configured").to_owned();
-    assert!(db.contains(">No.<"), "{db}");
+    let db = section(&h.page("/status").await, "Sync database").to_owned();
+    assert!(db.contains(">Not set up for libreboox.<"), "{db}");
 }
 
 #[tokio::test]
@@ -714,7 +713,7 @@ async fn status_never_waits_more_than_3_s_for_the_gateway() {
     let started = Instant::now();
     let page = tokio::time::timeout(Duration::from_secs(6), h.page("/status")).await.expect("page hangs");
     assert!(started.elapsed() < Duration::from_millis(4_000), "{:?}", started.elapsed());
-    assert!(section(&page, "Gateway admin").contains(">No.<"));
+    assert!(section(&page, "Sync service (Sync Gateway)").contains(">Not reachable.<"));
     drop(silent);
 }
 
@@ -976,7 +975,7 @@ async fn integrations_requires_sign_in() {
         "/integrations/webdav/x/remove",
         "/integrations/webdav/x/restore",
         "/integrations/templates/upload",
-        "/integrations/templates/x.pdf/delete",
+        "/integrations/templates/x.pdf/remove",
     ] {
         let res = h.post(uri, "label=a&url=http%3A%2F%2Fx%2F&user=u&password=p&ntp=x").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
@@ -1172,7 +1171,7 @@ async fn owner_undo_keeps_the_grants_and_a_final_revoke_deletes_them() {
         .await
         .unwrap();
 
-    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    assert_eq!(h.post(&format!("/devices/{id}/remove"), "").await.status(), StatusCode::OK);
     assert_eq!(grant_count(&h).await, 1);
     h.now.fetch_add(5, Ordering::SeqCst);
     assert_eq!(h.store.purge_revoked_grants().await.unwrap(), 0, "purged inside the Undo window");
@@ -1180,7 +1179,7 @@ async fn owner_undo_keeps_the_grants_and_a_final_revoke_deletes_them() {
     assert!(!h.store.list_devices().await.unwrap()[0].revoked);
     assert_eq!(grant_count(&h).await, 1);
 
-    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    assert_eq!(h.post(&format!("/devices/{id}/remove"), "").await.status(), StatusCode::OK);
     h.now.fetch_add(11, Ordering::SeqCst);
     assert_eq!(h.store.purge_revoked_grants().await.unwrap(), 1);
     assert_eq!(grant_count(&h).await, 0);
@@ -1320,7 +1319,7 @@ async fn library_add_remove_dir() {
     // Removing a folder keeps its books.
     h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
     let html = h.fragment(&format!("/integrations/library/dirs/{id}/remove"), "").await;
-    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
     assert_eq!(h.settings.current().library.dirs.len(), 1);
     assert_eq!(h.post("/integrations/library/dirs/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
     let books = h.store.recent_books(20).await.unwrap();
@@ -1341,13 +1340,41 @@ async fn remove_keep_books_default() {
     let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
     // No choice sent, and "keep" sent: the folder goes, its books stay, nothing is queued.
     let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[0]), "").await;
-    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
     let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[1]), &form(&[("books", "keep")])).await;
-    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
     assert!(h.settings.current().library.dirs.is_empty());
     assert!(h.store.removals().await.unwrap().is_empty());
     assert_eq!(h.store.recent_books(20).await.unwrap().len(), 1);
     assert!(!html.contains("Removing books"), "{html}");
+}
+
+/// "Remove folder, keep books" has Undo: the folder comes back where it was, for 10 s.
+#[tokio::test]
+async fn remove_folder_keep_books_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    h.add_dir(&acc, "books", true).await;
+    h.add_dir(&acc, "more", false).await;
+    let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[0]), "").await;
+    let undo = format!("hx-post=\"/integrations/library/dirs/{}/restore\"", ids[0]);
+    assert!(html.contains(&undo) && html.contains(">Undo<"), "{html}");
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
+    h.now.fetch_add(9, Ordering::SeqCst);
+    h.fragment(&format!("/integrations/library/dirs/{}/restore", ids[0]), "").await;
+    let dirs = h.settings.current().library.dirs.clone();
+    assert_eq!(dirs.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), ids, "back in its place");
+    assert!(dirs[0].subfolders && dirs[0].path == "books");
+    // Once only, and not after 10 s.
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/restore", ids[0]), "").await;
+    assert!(!html.contains("no longer possible"), "still listed: {html}");
+    h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[1]), "").await;
+    h.now.fetch_add(11, Ordering::SeqCst);
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/restore", ids[1]), "").await;
+    assert!(html.contains("Undo is no longer possible. Add the folder again."), "{html}");
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
 }
 
 #[tokio::test]
@@ -1475,7 +1502,9 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
     h.store.insert_book(&book("b1", "Old.epub", "published", 1)).await.unwrap();
     h.store.insert_book(&book("b2", "Mid.epub", "record", 2)).await.unwrap();
     h.store.insert_book(&book("b3", "New.pdf", "blocked", 3)).await.unwrap();
-    for (name, note) in [("x1", "too_large"), ("x2", "too_large"), ("x3", "invalid"), ("x4", "fingerprint_taken")] {
+    for (name, note) in
+        [("a/x1", "too_large"), ("a/x2", "too_large"), ("a/x3", "invalid"), ("b/x4", "fingerprint_taken")]
+    {
         let f = libreboox::store::library::FileRow {
             account: acc.clone(),
             path: name.into(),
@@ -1488,10 +1517,10 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
         };
         h.store.upsert_library_file(&f).await.unwrap();
     }
-    // Same bytes as a book: its own file is not a duplicate, a copy elsewhere is.
-    for (account, path) in [("acc", "Old.epub"), ("acc", "copy/Old.epub"), (acc.as_str(), "Old.epub")] {
+    // Same bytes as a book in two files of folder c: one book there, one copy skipped.
+    for path in ["c/Old.epub", "c/copy/Old.epub"] {
         let f = libreboox::store::library::FileRow {
-            account: account.into(),
+            account: acc.clone(),
             path: path.into(),
             size: 10,
             etag: None,
@@ -1502,6 +1531,7 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
         };
         h.store.upsert_library_file(&f).await.unwrap();
     }
+    h.settings.update(&h.store, |i| i.library.dirs[2].subfolders = true).await.unwrap();
     let html = library_books(&h).await;
     let (new, mid, old) =
         (html.find("New.pdf").unwrap(), html.find("Mid.epub").unwrap(), html.find("Old.epub").unwrap());
@@ -1509,15 +1539,20 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
     assert!(html.contains("Not added: record already used on the tablet"), "{html}");
     assert!(html.contains("Waiting"), "{html}");
     assert!(!html.contains("In library"), "the plain state is not repeated: {html}");
-    for want in [
-        "2 too large",
-        "1 not a valid EPUB/PDF",
-        "1 same fingerprint as another book",
-        "1 record already used on the tablet",
-        "2 same content as another book",
-    ] {
-        assert!(html.contains(want), "{want}: {html}");
-    }
+    assert!(!html.contains("Skipped"), "skipped files are named on their folder: {html}");
+    // Each folder card names what it skipped.
+    let html = library_status(&h).await;
+    let card = |id: &str| {
+        let start = html.find(&format!("id=\"lib-dir-state-{id}\"")).expect(&html);
+        let rest = &html[start..];
+        rest[..rest.find("</span><span id=").unwrap_or(rest.len())].to_owned()
+    };
+    let a = card(&ids[0]);
+    assert!(a.contains("Skipped: 2 larger than 512 MiB (x1, x2) · 1 not a valid EPUB/PDF (x3)"), "{a}");
+    let b = card(&ids[1]);
+    assert!(b.contains("Skipped: 1 same fingerprint as another book (x4)"), "{b}");
+    let c = card(&ids[2]);
+    assert!(c.contains("1 book ·") && c.contains("Skipped: 1 same content as another file"), "{c}");
 }
 
 #[tokio::test]
@@ -1533,13 +1568,19 @@ async fn removal_waits_visibly_when_gateway_down() {
     assert!(html.contains("Removing books…") && !html.contains("Waiting"), "{html}");
     h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_GATEWAY.to_owned()));
     let html = library_status(&h).await;
-    assert!(html.contains("Waiting to remove books: Sync Gateway is not answering."), "{html}");
-    assert!(html.contains("every minute"), "{html}");
+    assert!(
+        html.contains(
+            "Waiting to remove books. The sync service (Sync Gateway) is not answering; removals wait until it is back."
+        ),
+        "{html}"
+    );
+    assert!(html.contains("every 30s"), "the poll backs off: {html}");
     assert!(!html.contains("Removing books…"), "{html}");
     // Another failing step is named as such, not blamed on Sync Gateway.
     h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_LOCAL.to_owned()));
     let html = library_status(&h).await;
-    assert!(html.contains("Waiting to remove books: a step on this server failed, see the log. "), "{html}");
+    assert!(html.contains("Waiting to remove books. A step on this server failed (see the log); removals are tried again every minute."), "{html}");
+    assert!(html.contains("every 3s"), "{html}");
     assert!(!html.contains("Sync Gateway"), "{html}");
 }
 
@@ -1923,16 +1964,16 @@ async fn status_says_what_to_do_when_sync_gateway_is_not_ready() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/status").await;
-    assert!(
-        section(&page, "Gateway admin").contains("Sync Gateway does not answer. See the deployment guide, section 2.")
-    );
-    assert!(section(&page, "Database configured").contains("Needs Sync Gateway first."), "{page}");
+    assert!(section(&page, "Sync service (Sync Gateway)").contains(
+        "Check that sync-gateway is running (systemctl status sync-gateway). See the deployment guide, section 2."
+    ));
+    assert!(section(&page, "Sync database").contains("The sync service has to be reachable first."), "{page}");
     let fake = FakeGateway::start("neocloud").await;
     fake.state.lock().unwrap().sync = "function(doc){}".into();
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &fake.url, true).await;
-    let db = section(&h.page("/status").await, "Database configured").to_owned();
-    assert!(db.contains(">No.<") && db.contains("See the deployment guide, section 2."), "{db}");
+    let db = section(&h.page("/status").await, "Sync database").to_owned();
+    assert!(db.contains(">Not set up for libreboox.<") && db.contains("See the deployment guide, section 2."), "{db}");
 }
 
 /// The owner pages' own stylesheet, as the page links it.
@@ -1948,16 +1989,18 @@ async fn owner_css(h: &Harness) -> String {
     text(h.get(&href).await).await
 }
 
-/// "No." is a sentence of its own; what to do follows on its own line.
+/// "Not reachable." is a sentence of its own; what to do follows on its own line.
 #[tokio::test]
 async fn status_no_is_followed_by_its_hint_on_its_own_line() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/status").await;
-    let gateway = section(&page, "Gateway admin");
-    assert!(gateway.starts_with("<dt>Gateway admin</dt>\n<dd class=\"lb-lines\">"), "{gateway}");
+    let gateway = section(&page, "Sync service (Sync Gateway)");
+    assert!(gateway.starts_with("<dt>Sync service (Sync Gateway)</dt>\n<dd class=\"lb-lines\">"), "{gateway}");
     assert!(
-        gateway.contains("<span>No.</span></span><span class=\"oc-secondary\">Sync Gateway does not answer."),
+        gateway.contains(
+            "<span>Not reachable.</span></span><span class=\"oc-secondary\">Check that sync-gateway is running"
+        ),
         "{gateway}"
     );
     let css = owner_css(&h).await;
@@ -2008,8 +2051,14 @@ async fn no_books_is_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let html = library_books(&h).await;
-    assert_eq!(html.matches("No books yet.").count(), 1, "{html}");
+    let list = &html[..html.find("<div id=\"lib-summary\"").expect(&html)];
+    assert_eq!(list.matches("No books yet.").count(), 1, "{html}");
     assert!(!html.contains("<ul"), "{html}");
+    // The page's Books line says it once too, without a Browse books button.
+    let page = h.page("/integrations/library").await;
+    let summary = &page[page.find("id=\"lib-summary\"").unwrap()..];
+    let summary = &summary[..summary.find("</div>").unwrap()];
+    assert!(summary.contains("No books yet.") && !summary.contains("Browse books"), "{summary}");
 }
 
 /// Each folder card says when it was checked and what went wrong; the status has no folder lines.
@@ -2041,7 +2090,9 @@ async fn each_folder_card_shows_its_check() {
     assert!(!status.contains("Not checked yet") && !status.contains("Read only ·"), "{status}");
     for id in &ids {
         assert!(
-            html.contains(&format!("<span id=\"lib-dir-state-{id}\" class=\"lb-break\" hx-swap-oob=\"true\">")),
+            html.contains(&format!(
+                "<span id=\"lib-dir-state-{id}\" class=\"oc-stack lb-tight\" hx-swap-oob=\"true\">"
+            )),
             "{html}"
         );
     }
@@ -2158,4 +2209,105 @@ async fn account_edit_dialog_has_test_replace_remove() {
     );
     // The add form lives in its own dialog, once.
     assert_eq!(page.matches("<dialog id=\"lib-account\"").count(), 1, "{page}");
+}
+
+#[tokio::test]
+async fn tablet_pages_link_the_usb_setup_and_setup_leads_back_to_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let tablet = h.page("/integrations/tablet").await;
+    assert!(tablet.contains("<a href=\"/setup\">USB setup</a>"), "{tablet}");
+    let apps = h.page("/integrations/apps").await;
+    assert!(apps.contains("<a href=\"/setup\">USB setup</a>"), "{apps}");
+    assert!(
+        apps.contains(
+            "<a href=\"/integrations\">Integrations</a> › <a href=\"/integrations/tablet\">Tablet</a> › Tablet apps"
+        ),
+        "{apps}"
+    );
+    let setup = h.page("/setup").await;
+    assert!(setup.contains("<a href=\"/devices\">Devices</a> › Set up tablet"), "{setup}");
+}
+
+/// The poll answers 204 while nothing changed and asks the books list to reload only when books
+/// changed.
+#[tokio::test]
+async fn status_poll_sends_only_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    // A waiting removal keeps the status polling.
+    h.store.insert_book(&book("b0", "Gone.epub", "published", 4)).await.unwrap();
+    h.store.request_book_removal("b0", false, 0).await.unwrap();
+    let html = library_status(&h).await;
+    let url = &html[html.find("hx-get=\"").expect(&html) + 8..];
+    let url = url[..url.find('"').unwrap()].replace("&amp;", "&");
+    assert!(url.contains("v=") && url.contains("&b="), "{url}");
+    let get = |u: String| {
+        let h = &h;
+        async move { h.send(h.req(Method::GET, &u).header("hx-request", "true").body(Body::empty()).unwrap()).await }
+    };
+    assert_eq!(get(url.clone()).await.status(), StatusCode::NO_CONTENT);
+    h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
+    let res = get(url.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["hx-trigger"], "lb-books");
+    let html = text(res).await;
+    assert!(html.contains("Removing books…"), "{html}");
+    assert!(!html.contains("role=\"status\""), "the status line is not re-announced: {html}");
+    // Only the status changed (removals now wait): no books reload.
+    let url = &html[html.find("hx-get=\"").unwrap() + 8..];
+    let url = url[..url.find('"').unwrap()].replace("&amp;", "&");
+    h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_LOCAL.to_owned()));
+    let res = get(url.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("hx-trigger").is_none());
+    let html = text(res).await;
+    assert!(html.contains("role=\"status\""), "the wait reason is announced: {html}");
+}
+
+#[tokio::test]
+async fn picker_offers_no_unlistable_folder_and_counts_one_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let html = picker(&h, &acc, "Missing", &[]).await;
+    assert!(!html.contains("This folder"), "a folder that cannot be listed cannot be ticked: {html}");
+    let html = picker(&h, &acc, "Books", &[(acc.as_str(), "Books/Notes")]).await;
+    assert!(html.contains("Add 1 folder</button>"), "{html}");
+}
+
+/// Every form that posts through htmx disables its submit button while it waits; an upload box
+/// sends on change and shows its progress instead.
+#[test]
+fn owner_forms_show_that_they_are_busy() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let mut forms = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let html = std::fs::read_to_string(&path).unwrap();
+        for tag in html.split("<form").skip(1).map(|rest| &rest[..rest.find('>').unwrap()]) {
+            if !tag.contains("hx-post") {
+                continue;
+            }
+            forms += 1;
+            let upload = tag.contains("lb-drop") && tag.contains("data-lb-progress=");
+            assert!(upload || tag.contains("hx-disabled-elt="), "{}: <form{tag}>", path.display());
+        }
+    }
+    assert!(forms > 10, "{forms}");
+}
+
+#[tokio::test]
+async fn upload_boxes_have_a_progress_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    for (page, id) in [("/integrations/templates", "tpl-progress"), ("/integrations/library", "lib-progress")] {
+        let html = h.page(page).await;
+        assert!(html.contains(&format!("data-lb-progress=\"{id}\"")), "{page}");
+        let bar = &html[html.find(&format!("id=\"{id}\" hidden")).expect(page)..];
+        assert!(
+            bar.contains("<progress max=\"100\" value=\"0\"") && bar.contains("The upload did not finish."),
+            "{bar}"
+        );
+    }
 }
