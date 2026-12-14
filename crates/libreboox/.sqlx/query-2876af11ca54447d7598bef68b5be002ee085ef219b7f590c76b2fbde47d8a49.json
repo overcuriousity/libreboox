@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT (SELECT COUNT(*) FROM library_book) AS \"a!: i64\",\n                      (SELECT COALESCE(MAX(updated_at), 0) FROM library_book) AS \"b!: i64\",\n                      (SELECT COALESCE(SUM(uploaded + COALESCE(tablet_deleted_at, 0)), 0) FROM library_book) AS \"c!: i64\",\n                      (SELECT COUNT(*) FROM tablet_book WHERE stored = 1) AS \"d!: i64\",\n                      (SELECT COALESCE(MAX(updated_at), 0) FROM tablet_book) AS \"e!: i64\",\n                      (SELECT COUNT(*) FROM tablet_book WHERE sha256 IS NOT NULL) AS \"f!: i64\",\n                      (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) FROM library_book_removal) AS \"g!: i64\",\n                      (SELECT COUNT(*) FROM library_hidden) AS \"h!: i64\"",
+  "query": "SELECT (SELECT COUNT(*) FROM library_book) AS \"a!: i64\",\n                      (SELECT COALESCE(MAX(updated_at), 0) FROM library_book) AS \"b!: i64\",\n                      (SELECT COALESCE(SUM(uploaded), 0) FROM library_book) AS \"c!: i64\",\n                      (SELECT COUNT(*) FROM tablet_book WHERE stored = 1) AS \"d!: i64\",\n                      (SELECT COALESCE(MAX(updated_at), 0) FROM tablet_book) AS \"e!: i64\",\n                      (SELECT COUNT(*) FROM tablet_book WHERE sha256 IS NOT NULL) AS \"f!: i64\",\n                      (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) FROM library_book_removal) AS \"g!: i64\",\n                      (SELECT COUNT(*) FROM library_hidden) AS \"h!: i64\"",
   "describe": {
     "columns": [
       {
@@ -66,5 +66,5 @@
       false
     ]
   },
-  "hash": "1b55da7e796c5b689745fa6f0fc8b8eb152bbd72f5252d2ae4ac2cdf2262cdb4"
+  "hash": "2876af11ca54447d7598bef68b5be002ee085ef219b7f590c76b2fbde47d8a49"
 }

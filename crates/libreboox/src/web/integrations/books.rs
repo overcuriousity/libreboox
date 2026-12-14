@@ -25,7 +25,7 @@ use crate::app::AppState;
 use crate::boox::oss;
 use crate::library::book::native_key;
 use crate::library::catalog::{self, CatalogRow, PAGE_SIZE, Source};
-use crate::library::mirror::{Existing, NewBook, republish as republish_book};
+use crate::library::mirror::{Existing, NewBook};
 use crate::library::upload::upload;
 
 const BOOKS: &str = "/integrations/library/books";
@@ -56,7 +56,6 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/integrations/library/books/{id}/file", get(file))
         .route("/integrations/library/books/{id}/delete", post(delete))
         .route("/integrations/library/books/{id}/undo", post(undo))
-        .route("/integrations/library/books/{id}/republish", post(republish))
         .route("/integrations/library/deleted/{sha}/publish", post(publish))
 }
 
@@ -169,9 +168,6 @@ fn row(r: CatalogRow, hidden: bool) -> Row {
             actions.push(Action::new("Undo", format!("{BOOKS}/{}/undo", r.book_id)));
         }
     } else {
-        if r.tablet_deleted {
-            actions.push(Action::new("Publish again", format!("{BOOKS}/{}/republish", r.book_id)));
-        }
         if !matches!(r.source, Source::Tablet) {
             actions.push(Action::new("Delete", format!("{BOOKS}/{}/delete", r.book_id)));
         }
@@ -196,9 +192,6 @@ pub(super) async fn summary_html(st: &AppState, oob: bool) -> Result<Html, Error
     };
     if s.from_tablet > 0 {
         line.push_str(&format!(" · {} from the tablet", s.from_tablet));
-    }
-    if s.tablet_deleted > 0 {
-        line.push_str(&format!(" · {} deleted on the tablet", s.tablet_deleted));
     }
     if s.hidden > 0 {
         line.push_str(&format!(" · {} deleted", s.hidden));
@@ -325,11 +318,6 @@ fn duplicate_words(name: &str, existing: &Existing) -> String {
                 "Already in the library as '{name}', which is being removed. Undo that in Browse books, or upload again in a minute."
             )
         }
-        Existing::Book { tablet_deleted: true, .. } => {
-            format!(
-                "Already in the library as '{name}', deleted on the tablet. Publish again in Browse books brings it back."
-            )
-        }
         Existing::Book { .. } => format!("Already in the library as '{name}'."),
         Existing::Tablet => format!("Already in the library as '{name}', from the tablet."),
     }
@@ -396,23 +384,6 @@ async fn undo(
         answer(&st, &q, vec![]).await
     } else {
         answer(&st, &q, vec![Notice::warning("Undo is no longer possible.")]).await
-    }
-}
-
-/// Publishes a book the tablet deleted again, as a new book.
-async fn republish(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Path(id): Path<String>,
-    Form(q): Form<ListQuery>,
-) -> Result<Response, Error> {
-    let Some(b) = st.store.book_by_id(&id).await? else {
-        return Err(not_found());
-    };
-    let title = catalog::title(&b.name).to_owned();
-    match republish_book(&st, &id).await? {
-        Some(_) => answer(&st, &q, vec![done(format!("Published '{title}' again, as a new book."))]).await,
-        None => answer(&st, &q, vec![Notice::warning(format!("'{title}' is not deleted on the tablet."))]).await,
     }
 }
 

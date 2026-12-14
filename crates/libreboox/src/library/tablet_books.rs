@@ -8,9 +8,10 @@
 //! file, so the same bytes are not added again. A deleted record, or one whose `status` is no
 //! longer 0, leaves the list.
 //!
-//! A record of libreboox's whose `status` is no longer 0, or that was deleted, marks its book as
-//! deleted on the tablet (owner decision 2026-12-14: only shown, never published again unasked);
-//! `status` 0 again clears the mark. Nothing is written to Sync Gateway or the blob store.
+//! A record of libreboox's whose `status` is no longer 0, or that was deleted, asks for its book's
+//! Delete (owner decision 2026-12-14: deleted on the tablet is deleted on libreboox), which the
+//! minute tick runs (`library::removal`). A book the tablet uploaded and then deleted loses its
+//! objects in libreboox's store. Nothing is written to Sync Gateway.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -80,14 +81,18 @@ async fn apply(st: &AppState, uid: &str, doc: &Value) -> Result<(), Error> {
         || st.store.book_by_id(book_id).await?.is_some();
     if ours {
         st.store.forget_tablet_book(id).await?;
-        // A removal of libreboox's own writes `status` 1 before the book's rows go.
-        if st.store.book_by_id(book_id).await?.is_some() && st.store.book_removal_state(book_id).await?.is_none() {
-            let at = st.store.now().saturating_mul(1000);
-            st.store.set_tablet_deleted(book_id, (!live).then_some(at)).await?;
+        // Deleted on the tablet: deleted here too, at the next minute's tick. libreboox's own
+        // removal writes `status` 1 under the work lock and forgets the book before this reads it.
+        if !live && st.store.book_by_id(book_id).await?.is_some() {
+            st.store.request_tablet_deletion(book_id, st.store.now().saturating_mul(1000)).await?;
         }
         return Ok(());
     }
     if !live {
+        // A book the tablet uploaded and then deleted: its objects in libreboox's store go too.
+        if st.store.tablet_book(book_id).await?.is_some() {
+            crate::boox::oss::delete_own_prefix(st, &format!("{uid}/reader/{book_id}/")).await?;
+        }
         return st.store.forget_tablet_book(id).await;
     }
     let (Some(name), Some(ext)) = (doc["name"].as_str(), doc["type"].as_str()) else {

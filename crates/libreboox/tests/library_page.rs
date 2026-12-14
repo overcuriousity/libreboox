@@ -301,22 +301,3 @@ async fn delete_takes_any_book_and_waits_with_undo() {
     let r = row(&html, "Uploaded.epub");
     assert!(r.contains("Removing…") && r.contains(&format!("{BOOKS}/{}/undo", up.book_id)), "{r}");
 }
-
-#[tokio::test]
-async fn a_book_deleted_on_the_tablet_offers_publish_again() {
-    let d = tempfile::tempdir().unwrap();
-    let o = Owner::new(d.path(), true).await;
-    let bytes = epub("del");
-    o.upload(UPLOAD, &[("Deleted.epub", &bytes)]).await;
-    let b = o.st.store.recent_books(10).await.unwrap().remove(0);
-    o.st.store.set_tablet_deleted(&b.book_id, Some(9)).await.unwrap();
-    let html = text(o.get(BOOKS).await).await;
-    let r = row(&html, "Deleted.epub");
-    assert!(r.contains("Deleted on the tablet") && r.contains(">Publish again<"), "{r}");
-    assert!(r.contains(&format!("{BOOKS}/{}/republish", b.book_id)), "{r}");
-    let page = o.page(PAGE).await;
-    assert!(page.contains("1 deleted on the tablet"), "{page}");
-    // The same bytes again point to it.
-    let html = unescape(&text(o.upload(UPLOAD, &[("Again.epub", &bytes)]).await).await);
-    assert!(html.contains("deleted on the tablet. Publish again"), "{html}");
-}
