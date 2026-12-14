@@ -105,5 +105,10 @@ section .oc-empty { padding-block: 0; }
   font-size: 0.875em;
 }
 
-/* Measured lines under a reference row: one per line, badge first. */
-.lb-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-1); }
+/* The tablet reference: the area cell spans its items, its keywords on their own line. */
+.lb-ref th[scope="rowgroup"] { vertical-align: top; text-align: left; font-weight: 600; width: 8rem; min-width: 7rem; white-space: normal; }
+.lb-ref td { white-space: normal; overflow-wrap: anywhere; }
+.lb-ref td.lb-wrap { min-width: 7rem; max-width: 11rem; }
+.lb-ref td.lb-via { overflow-wrap: normal; }
+.lb-ref td:last-child { white-space: nowrap; }
+.lb-ref .lb-setby { display: block; font-weight: normal; overflow-wrap: anywhere; }

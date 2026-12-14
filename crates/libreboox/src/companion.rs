@@ -74,7 +74,7 @@ async fn probe(st: &AppState, device: &str, req: Request) -> Response {
     if let Err(e) = reference::save(&st.store, device, &report).await {
         return internal(&e);
     }
-    let rows = reference::judge(&st.cfg, &st.settings.current(), st.store.uid(), &st.store.bucket(), &report);
+    let rows = reference::judge(&st.cfg, &st.settings.current(), st.store.uid(), &st.store.bucket(), Some(&report));
     Json(json!({"rows": rows})).into_response()
 }
 

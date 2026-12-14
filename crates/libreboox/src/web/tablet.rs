@@ -17,7 +17,7 @@ use super::{Ctx, everyday};
 use crate::app::AppState;
 use crate::boox::cluster::DEFAULT_NTP;
 use crate::error::Error;
-use crate::reference::{self, Block, Judged, State as Measure};
+use crate::reference::{self, Judged, State as Measure};
 use crate::settings::Field;
 
 const PAGE: &str = "/integrations/tablet";
@@ -56,19 +56,25 @@ struct FeatureRow {
     badge: Html,
 }
 
-struct LineView {
-    badge: Html,
-    text: String,
+impl View {
+    fn err(&self, name: &str) -> Option<Html> {
+        self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
+    }
 }
 
+struct LineView {
+    badge: Html,
+    item: String,
+    via: &'static str,
+    expected: String,
+    result: String,
+}
+
+/// An area of the table: its first line carries the area cell (`rowspan` = `lines.len()`).
 struct RowView {
     label: &'static str,
-    how: &'static str,
-    block: &'static str,
-    badge: Html,
+    set_by: &'static str,
     lines: Vec<LineView>,
-    /// Opened by default (not as expected).
-    open: bool,
 }
 
 struct Measured {
@@ -80,27 +86,28 @@ struct Measured {
 
 fn state_badge(s: Measure) -> Html {
     match s {
-        Measure::Ok => badge("success", Icon::Success, "As expected"),
+        Measure::Ok => badge("success", Icon::Success, "OK"),
         Measure::Warn => badge("warning", Icon::Warning, "Check"),
         Measure::Fail => badge("danger", Icon::Danger, "Wrong"),
         Measure::Info => badge("none", Icon::Info, "Info"),
     }
 }
 
-fn row_view(j: Judged) -> RowView {
+fn row_view(j: Judged, measured: bool) -> RowView {
     RowView {
         label: j.label,
-        how: j.how,
-        block: j.block,
-        badge: state_badge(j.state),
-        open: matches!(j.state, Measure::Warn | Measure::Fail),
-        lines: j.lines.into_iter().map(|l| LineView { badge: state_badge(l.state), text: l.text }).collect(),
-    }
-}
-
-impl View {
-    fn err(&self, name: &str) -> Option<Html> {
-        self.errors.iter().find(|(n, _)| *n == name).map(|(_, m)| Html::from(Notice::danger(m.clone())))
+        set_by: j.set_by,
+        lines: j
+            .lines
+            .into_iter()
+            .map(|l| LineView {
+                badge: if measured { state_badge(l.state) } else { Html::raw("") },
+                item: l.item,
+                via: l.via,
+                expected: l.expected,
+                result: l.result,
+            })
+            .collect(),
     }
 }
 
@@ -127,10 +134,10 @@ async fn view(st: &AppState, form: Option<TabletForm>, errors: Vec<(&'static str
         measured: latest
             .into_iter()
             .map(|(id, model, at, r)| {
-                let rows = reference::judge(&st.cfg, &integ, st.store.uid(), &st.store.bucket(), &r);
-                let count = |s: Measure| rows.iter().filter(|j| j.state == s).count();
+                let rows = reference::judge(&st.cfg, &integ, st.store.uid(), &st.store.bucket(), Some(&r));
+                let count = |s: Measure| rows.iter().flat_map(|j| &j.lines).filter(|l| l.state == s).count();
                 let summary = format!(
-                    "{} as expected, {} to check, {} wrong.",
+                    "{} OK, {} to check, {} wrong.",
                     count(Measure::Ok),
                     count(Measure::Warn),
                     count(Measure::Fail)
@@ -143,24 +150,13 @@ async fn view(st: &AppState, form: Option<TabletForm>, errors: Vec<(&'static str
                     ),
                     received: utc(at),
                     summary,
-                    rows: rows.into_iter().map(row_view).collect(),
+                    rows: rows.into_iter().map(|j| row_view(j, true)).collect(),
                 }
             })
             .collect(),
-        reference: reference::ROWS
-            .iter()
-            .map(|r| RowView {
-                label: r.label,
-                how: r.how,
-                block: match r.block {
-                    Block::Listed => "On the block list",
-                    Block::NotYet => "Not on the block list yet",
-                    Block::No => "Not on the block list",
-                },
-                badge: state_badge(Measure::Info),
-                lines: r.hosts.iter().map(|h| LineView { badge: Html::raw(""), text: (*h).to_owned() }).collect(),
-                open: false,
-            })
+        reference: reference::judge(&st.cfg, &integ, st.store.uid(), &st.store.bucket(), None)
+            .into_iter()
+            .map(|j| row_view(j, false))
             .collect(),
     })
 }

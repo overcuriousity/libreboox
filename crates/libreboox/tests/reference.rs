@@ -117,7 +117,7 @@ async fn measurement_is_judged_against_the_reference() {
         ],
     };
     assert!(r.check());
-    let rows = reference::judge(&cfg, &integ, &uid, &bucket, &r);
+    let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&r));
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").state, State::Ok);
     assert_eq!(line(&rows, "shop", "shopBookUrl").state, State::Fail, "a field elsewhere breaks it");
     assert_eq!(line(&rows, "log", "onyxLogHostBaseUrl").state, State::Fail, "a missing field too");
@@ -127,7 +127,16 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!(line(&rows, "main", "eur.boox.com").state, State::Ok, "at libreboox counts as kept away");
     let reachable = line(&rows, "main", "en-lon.boox.com");
     assert_eq!(reachable.state, State::Warn);
-    assert!(reachable.text.contains("does not stop it"), "{}", reachable.text);
+    assert_eq!(
+        (reachable.via, reachable.expected.as_str(), reachable.result.as_str()),
+        ("block list", "blocked", "open (203.0.113.5)")
+    );
+    let wrong = line(&rows, "shop", "shopBookUrl");
+    assert_eq!((wrong.via, wrong.result.as_str()), ("cluster entry", "push.boox.com"), "the table shows no scheme");
+    assert!(wrong.text.contains("https://push.boox.com"), "the companion gets the full value");
+    assert_eq!(line(&rows, "main", "onyxHostBaseUrl").result, "libreboox");
+    assert_eq!(line(&rows, "main", "eur.boox.com").result, "DNS → libreboox");
+    assert_eq!(line(&rows, "main", "en-data.boox.com").result, "DNS → 0.0.0.0");
     assert_eq!(line(&rows, "replication", "cb.boox.com").state, State::Ok);
     assert_eq!(line(&rows, "ntp", "ntp1.boox.com").state, State::Warn, "blocked while still needed");
     assert_eq!(line(&rows, "ntp", "ntp2.boox.com").state, State::Info);
@@ -136,14 +145,21 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!(line(&rows, "engines", "microsofttranslator").state, State::Info);
     assert_eq!(line(&rows, "dev", "59.41.197.202").state, State::Ok);
     assert_eq!(line(&rows, "dev", "test.boox.com").state, State::Info, "a failed lookup proves nothing");
-    assert_eq!(line(&rows, "dev", "cloud.o-in.me").text, "cloud.o-in.me: not measured");
-    assert!(line(&rows, "private-dns", "private_dns_specifier").text.ends_with("dns.example"));
-    assert_eq!(line(&rows, "private-dns", "private_dns_mode").text, "private_dns_mode = not set (Android's default)");
+    assert_eq!(line(&rows, "dev", "cloud.o-in.me").result, "not measured");
+    assert_eq!(line(&rows, "private-dns", "private_dns_specifier").result, "dns.example");
+    assert_eq!(line(&rows, "private-dns", "private_dns_mode").result, "unset");
     let unreadable = line(&rows, "captive", "captive_portal_mode");
-    assert_eq!(
-        (unreadable.state, unreadable.text.as_str()),
-        (State::Info, "captive_portal_mode: Android does not let apps read it")
-    );
+    assert_eq!((unreadable.state, unreadable.result.as_str()), (State::Info, "unreadable"));
+    assert_eq!(line(&rows, "ntp", "ntp_server").expected, "ptbtime1.ptb.de, ptbtime2.ptb.de, ptbtime3.ptb.de");
+
+    // Without a measurement: the expectations, nothing measured.
+    let plain = reference::judge(&cfg, &integ, &uid, &bucket, None);
+    assert!(plain.iter().flat_map(|r| &r.lines).all(|l| l.result == "—" && l.state == State::Info));
+    assert_eq!(line(&plain, "main", "onyxHostBaseUrl").expected, "libreboox");
+    assert_eq!(line(&plain, "shop", "shopBookUrl").expected, "libreboox /sink/shop");
+    assert_eq!(line(&plain, "oss", "ossNoteBucket").expected, "own bucket");
+    assert_eq!(line(&plain, "replication", "messageCouchbase.onyxCouchbaseWSSHost").expected, "libreboox /replicate");
+    assert!(plain.iter().all(|r| !r.set_by.is_empty()), "every area says where it is set");
     assert_eq!(rows.iter().find(|r| r.id == "shop").unwrap().state, State::Fail, "a row takes its worst line");
 
     // Hosts the reference did not ask for, bad addresses and unknown results are refused.

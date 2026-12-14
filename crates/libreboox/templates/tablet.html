@@ -12,38 +12,37 @@
   <p class="oc-secondary">Setup changes no network setting. To block BOOX hosts, give your firewall or DNS blocker the <a href="{{ blocklist }}">block list</a> or the <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this server, and switch blocking off before you return the tablet to stock.</p>
   <section class="oc-stack" aria-labelledby="tab-measured">
     <h2 class="oc-text-section" id="tab-measured">Measured on the tablet</h2>
-    <p class="oc-secondary">The companion reads the cluster entry the tablet uses and its network settings, and for every host looks it up and opens a connection to port 443 without sending anything. Run it on the tablet: companion, Troubleshooting, Check connections.</p>
+    <p class="oc-secondary">Companion: Troubleshooting → Check connections. Hosts: DNS lookup and a connection to port 443, nothing sent. Via: cluster entry (set from config `public_url`), block list (your blocker), Android setting. Set by: config key, environment variable or web setting.</p>
     {%- if measured.is_empty() %}
-    <div class="oc-empty"><p>No tablet has sent a measurement yet. Below is what libreboox expects.</p></div>
-    <ul class="oc-list lb-list" role="list">
-    {%- for r in reference %}
-      <li class="oc-list__item"><div class="oc-list__main oc-stack lb-tight">
-        <span class="oc-list__title">{{ r.label }}</span>
-        <span class="oc-secondary lb-break">{{ r.how }}</span>
-        {%- if !r.lines.is_empty() %}<span class="oc-secondary lb-break">{{ r.block }}: {% for l in r.lines %}<span class="oc-mono">{{ l.text }}</span>{% if !loop.last %}, {% endif %}{% endfor %}</span>{% endif %}
-      </div></li>
-    {%- endfor %}
-    </ul>
+    <div class="oc-empty"><p>No tablet has sent a measurement yet. Expected:</p></div>
+      <div class="oc-table-wrap">
+        <table class="oc-table lb-ref">
+          <thead><tr><th scope="col">Area</th><th scope="col">Item</th><th scope="col">Via</th><th scope="col">Expected</th><th scope="col">Measured</th><th scope="col">State</th></tr></thead>
+          <tbody>
+          {%- for r in reference %}
+          {%- for l in r.lines %}
+            <tr>{% if loop.first %}<th scope="rowgroup" rowspan="{{ r.lines.len() }}">{{ r.label }}<span class="oc-secondary lb-setby">{{ r.set_by }}</span></th>{% endif %}<td class="oc-mono">{{ l.item }}</td><td class="lb-via">{{ l.via }}</td><td class="oc-mono lb-wrap">{{ l.expected }}</td><td class="oc-mono lb-wrap">{{ l.result }}</td><td>{{ l.badge }}</td></tr>
+          {%- endfor %}
+          {%- endfor %}
+          </tbody>
+        </table>
+      </div>
     {%- endif %}
     {%- for m in measured %}
     <h3 class="oc-label">{{ m.device }}</h3>
     <p class="oc-secondary">Received {{ m.received }}. {{ m.summary }}</p>
-    <ul class="oc-list lb-list" role="list" aria-label="{{ m.device }}">
-    {%- for r in m.rows %}
-      <li class="oc-list__item"><div class="oc-list__main oc-stack lb-tight">
-        <span class="oc-list__title">{{ r.label }} {{ r.badge }}</span>
-        <details{% if r.open %} open{% endif %}>
-          <summary>Measured and how</summary>
-          <ul class="lb-lines" role="list">
+      <div class="oc-table-wrap">
+        <table class="oc-table lb-ref">
+          <thead><tr><th scope="col">Area</th><th scope="col">Item</th><th scope="col">Via</th><th scope="col">Expected</th><th scope="col">Measured</th><th scope="col">State</th></tr></thead>
+          <tbody>
+          {%- for r in m.rows %}
           {%- for l in r.lines %}
-            <li class="lb-break">{{ l.badge }} {{ l.text }}</li>
+            <tr>{% if loop.first %}<th scope="rowgroup" rowspan="{{ r.lines.len() }}">{{ r.label }}<span class="oc-secondary lb-setby">{{ r.set_by }}</span></th>{% endif %}<td class="oc-mono">{{ l.item }}</td><td class="lb-via">{{ l.via }}</td><td class="oc-mono lb-wrap">{{ l.expected }}</td><td class="oc-mono lb-wrap">{{ l.result }}</td><td>{{ l.badge }}</td></tr>
           {%- endfor %}
-          </ul>
-          <p class="oc-secondary lb-break">{{ r.how }}{% if !r.block.is_empty() %} {{ r.block }}.{% endif %}</p>
-        </details>
-      </div></li>
-    {%- endfor %}
-    </ul>
+          {%- endfor %}
+          </tbody>
+        </table>
+      </div>
     {%- endfor %}
   </section>
   <section class="oc-stack" aria-labelledby="tab-features">

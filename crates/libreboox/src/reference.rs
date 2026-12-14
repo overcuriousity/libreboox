@@ -46,6 +46,8 @@ pub struct Row {
     /// Android `Settings.Global` keys that route it.
     pub settings: &'static [&'static str],
     pub block: Block,
+    /// Where it is set, in keywords (the table's "Set by").
+    pub set_by: &'static str,
     /// How it is handled and what sets it: config keys, environment variables, web settings.
     pub how: &'static str,
 }
@@ -59,6 +61,7 @@ pub const ROWS: &[Row] = &[
         fields: &["clusterHost.onyxHostBaseUrl"],
         settings: &[],
         block: Block::Listed,
+        set_by: "public_url · LIBREBOOX__PUBLIC_URL · block list",
         how: "Cluster entry onyxHostBaseUrl = libreboox's base URL, from config `public_url` (env `LIBREBOOX__PUBLIC_URL`); libreboox answers by path (AI: Integrations → AI). The Onyx hosts: your blocker, from the block list.",
     },
     Row {
@@ -68,6 +71,7 @@ pub const ROWS: &[Row] = &[
         fields: &["clusterHost.onyxContentHostBaseUrl", "clusterHost.onyxSend2BooxHostBaseUrl"],
         settings: &[],
         block: Block::Listed,
+        set_by: "public_url · LIBREBOOX__PUBLIC_URL · block list",
         how: "Cluster entry onyxContentHostBaseUrl and onyxSend2BooxHostBaseUrl = the base URL (`public_url`). The Onyx hosts: your blocker.",
     },
     Row {
@@ -77,6 +81,7 @@ pub const ROWS: &[Row] = &[
         fields: &["clusterHost.onyxMaterialHostBaseUrl"],
         settings: &[],
         block: Block::No,
+        set_by: "public_url · Integrations → Templates",
         how: "Cluster entry onyxMaterialHostBaseUrl = `public_url` + /templates/hub; templates: Integrations → Templates. Older firmware has no such field.",
     },
     Row {
@@ -91,6 +96,7 @@ pub const ROWS: &[Row] = &[
         ],
         settings: &[],
         block: Block::Listed,
+        set_by: "public_url · [app.gateway] public_url, admin_url · LIBREBOOX__APP__GATEWAY__* · block list",
         how: "Cluster entry replication fields = wss://<`public_url` host>/replicate, tunnelled to Sync Gateway: config `[app.gateway] public_url` and `admin_url` (env `LIBREBOOX__APP__GATEWAY__PUBLIC_URL`, `LIBREBOOX__APP__GATEWAY__ADMIN_URL`). The Onyx hosts: your blocker.",
     },
     Row {
@@ -111,6 +117,7 @@ pub const ROWS: &[Row] = &[
         ],
         settings: &[],
         block: Block::No,
+        set_by: "public_url · data_dir",
         how: "Cluster entry ossConfig: every endpoint = the base URL (`public_url`), every bucket = libreboox's own; files under config `data_dir`/blobs. aliyuncs.com is shared by every Aliyun customer: never block it whole.",
     },
     Row {
@@ -120,6 +127,7 @@ pub const ROWS: &[Row] = &[
         fields: &["clusterHost.shopBookUrl"],
         settings: &[],
         block: Block::Listed,
+        set_by: "public_url · block list",
         how: "Cluster entry shopBookUrl = `public_url` + /sink/shop (404, refused). push.boox.com: your blocker.",
     },
     Row {
@@ -129,6 +137,7 @@ pub const ROWS: &[Row] = &[
         fields: &["clusterHost.onyxLogHostBaseUrl"],
         settings: &[],
         block: Block::Listed,
+        set_by: "public_url · block list",
         how: "Cluster entry onyxLogHostBaseUrl = `public_url` + /sink/log (discarded unread). The Onyx hosts: your blocker.",
     },
     Row {
@@ -138,6 +147,7 @@ pub const ROWS: &[Row] = &[
         fields: &["clusterHost.onyxCloudDataHostBaseUrl"],
         settings: &[],
         block: Block::No,
+        set_by: "public_url",
         how: "Cluster entry onyxCloudDataHostBaseUrl = `public_url` + /sink/data (an empty provider list, everything else refused).",
     },
     Row {
@@ -147,6 +157,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::Listed,
+        set_by: "block list",
         how: "Not in the cluster entry: built into the apps. Your blocker (this exact host only).",
     },
     Row {
@@ -167,6 +178,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::Listed,
+        set_by: "block list",
         how: "Built into the apps, not in the cluster entry. Your blocker.",
     },
     Row {
@@ -176,6 +188,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &["ntp_server"],
         block: Block::NotYet,
+        set_by: "Integrations → Tablet → Time server",
         how: "Android setting ntp_server. libreboox hands the companion Integrations → Tablet, Time server (empty: ptbtime1–3.ptb.de); the companion does not write the setting yet, so these hosts stay off the block list.",
     },
     Row {
@@ -185,6 +198,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &["captive_portal_http_url", "captive_portal_https_url", "captive_portal_mode"],
         block: Block::NotYet,
+        set_by: "Integrations → Tablet → Captive portal check",
         how: "Android captive-portal settings (stock: en-ntp.boox.com/generate_204). libreboox serves /generate_204 and hands the companion Integrations → Tablet, Captive portal check (empty: `public_url` + /generate_204); the companion does not write the settings yet.",
     },
     Row {
@@ -202,6 +216,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::Listed,
+        set_by: "block list · firewall (IPs)",
         how: "Not used by release builds as far as known. Your blocker; the two IP addresses need a firewall rule.",
     },
     Row {
@@ -211,6 +226,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::Listed,
+        set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. Your blocker.",
     },
     Row {
@@ -220,6 +236,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::Listed,
+        set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. Your blocker.",
     },
     Row {
@@ -229,6 +246,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::Listed,
+        set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. Your blocker.",
     },
     Row {
@@ -243,6 +261,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::No,
+        set_by: "your blocker (optional)",
         how: "Called directly, only when chosen in an app (for example Bing in the reader's translation). Never reaches libreboox; not on the block list (general-purpose hosts). Add them to your blocker yourself if wanted.",
     },
     Row {
@@ -252,6 +271,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         settings: &[],
         block: Block::No,
+        set_by: "your blocker (optional)",
         how: "Only on user action; never reaches libreboox. Not on the block list.",
     },
 ];
@@ -339,11 +359,33 @@ pub enum State {
     Info,
 }
 
-/// One measured line under a row.
+/// One measured item under a row, in keywords for the table and as a sentence for the companion.
 #[derive(Debug, Clone, Serialize)]
 pub struct Line {
     pub state: State,
+    /// The host, cluster entry field or setting.
+    pub item: String,
+    /// What routes it: `cluster entry`, `block list`, `not listed`, `not listed yet`, `Android setting`.
+    pub via: &'static str,
+    /// What libreboox expects, in a word or two.
+    pub expected: String,
+    /// What was measured, in a word or two (`—` without a measurement).
+    pub result: String,
+    /// The same as a sentence.
     pub text: String,
+}
+
+impl Line {
+    fn new(state: State, item: &str, via: &'static str, expected: &str, result: String) -> Self {
+        let text = format!("{item}: {result} (expected: {expected})");
+        Line { state, item: item.to_owned(), via, expected: bare(expected), result: bare(&result), text }
+    }
+}
+
+/// A value for the table without `http://` or `https://`: the item already says which one, and
+/// a page lists no outside address. `text` keeps the full value.
+fn bare(v: &str) -> String {
+    v.replace("https://", "").replace("http://", "")
 }
 
 /// A row with its measured lines.
@@ -352,6 +394,8 @@ pub struct Judged {
     pub id: &'static str,
     pub label: &'static str,
     pub how: &'static str,
+    /// Where it is set, in keywords.
+    pub set_by: &'static str,
     pub block: &'static str,
     /// The worst line's state (`Info` without lines).
     pub state: State,
@@ -363,6 +407,22 @@ fn block_text(b: Block) -> &'static str {
         Block::Listed => "On the block list",
         Block::NotYet => "Not on the block list yet",
         Block::No => "Not on the block list",
+    }
+}
+
+fn via(b: Block) -> &'static str {
+    match b {
+        Block::Listed => "block list",
+        Block::NotYet => "not listed yet",
+        Block::No => "not listed",
+    }
+}
+
+fn host_expected(b: Block) -> &'static str {
+    match b {
+        Block::Listed => "blocked",
+        Block::NotYet => "reachable",
+        Block::No => "any",
     }
 }
 
@@ -384,19 +444,18 @@ fn sinkhole(a: &IpAddr) -> bool {
 /// What one host's facts mean: blocked, at libreboox, or reachable.
 fn host_line(f: &HostFacts, block: Block, server: &[IpAddr]) -> Line {
     let addrs: Vec<IpAddr> = f.addresses.iter().filter_map(|a| a.parse().ok()).collect();
-    let (blocked, at_libreboox, what) = match (f.dns.as_str(), f.tcp.as_str()) {
-        ("none", _) => (true, false, "does not resolve (blocked by DNS)".to_owned()),
-        ("ok", _) if !addrs.is_empty() && addrs.iter().all(sinkhole) => {
-            (true, false, format!("resolves to {} (blocked by DNS)", f.addresses.join(", ")))
-        }
+    let first = f.addresses.first().cloned().unwrap_or_default();
+    let (blocked, at_libreboox, result) = match (f.dns.as_str(), f.tcp.as_str()) {
+        ("none", _) => (true, false, "no DNS answer".to_owned()),
+        ("ok", _) if !addrs.is_empty() && addrs.iter().all(sinkhole) => (true, false, format!("DNS → {first}")),
         ("ok", _) if !addrs.is_empty() && addrs.iter().all(|a| server.contains(a)) => {
-            (true, true, format!("resolves to libreboox's address ({})", f.addresses.join(", ")))
+            (true, true, "DNS → libreboox".to_owned())
         }
-        ("error", _) => (false, false, "lookup failed (no network?)".to_owned()),
-        (_, "open") => (false, false, format!("reachable ({}, port 443 open)", shown(f))),
-        (_, "refused") => (true, false, format!("connection refused ({})", shown(f))),
-        (_, "timeout") => (true, false, format!("no connection: timed out ({})", shown(f))),
-        (_, "unreachable") => (true, false, format!("no connection: unreachable ({})", shown(f))),
+        ("error", _) => (false, false, "lookup failed".to_owned()),
+        (_, "open") => (false, false, if first.is_empty() { "open".to_owned() } else { format!("open ({first})") }),
+        (_, "refused") => (true, false, "refused".to_owned()),
+        (_, "timeout") => (true, false, "timeout".to_owned()),
+        (_, "unreachable") => (true, false, "unreachable".to_owned()),
         _ => (false, false, "not measured".to_owned()),
     };
     let unknown = f.dns == "error" || (f.dns != "none" && f.tcp == "skipped" && !blocked);
@@ -407,18 +466,7 @@ fn host_line(f: &HostFacts, block: Block, server: &[IpAddr]) -> Line {
         Block::NotYet if blocked && !at_libreboox => State::Warn,
         Block::NotYet | Block::No => State::Info,
     };
-    let text = match (block, state) {
-        (Block::Listed, State::Warn) => format!("{}: {what}. Your blocker does not stop it.", f.host),
-        (Block::NotYet, State::Warn) => {
-            format!("{}: {what}. Blocked while the tablet may still need it (clock, connectivity check).", f.host)
-        }
-        _ => format!("{}: {what}.", f.host),
-    };
-    Line { state, text }
-}
-
-fn shown(f: &HostFacts) -> String {
-    if f.addresses.is_empty() { f.host.clone() } else { f.addresses.join(", ") }
+    Line::new(state, &f.host, via(block), host_expected(block), result)
 }
 
 /// The value a cluster field should hold (`part.key` of [`crate::boox::cluster::cluster`]).
@@ -427,20 +475,39 @@ fn expected_field(cluster: &Value, field: &str) -> Option<String> {
     cluster.get(part)?.get(key)?.as_str().map(str::to_owned)
 }
 
-fn field_line(field: &str, want: Option<&str>, got: Option<&str>) -> Line {
-    let name = field.split_once('.').map_or(field, |(_, k)| k);
-    match (want, got) {
-        (Some(w), Some(g)) if w == g => Line { state: State::Ok, text: format!("{name} = {g}") },
-        (Some(w), Some(g)) => Line {
-            state: State::Fail,
-            text: format!("{name} = {g}, libreboox expects {w}. Update the endpoints in the companion."),
-        },
-        (_, None) if field == "clusterHost.onyxMaterialHostBaseUrl" => {
-            Line { state: State::Info, text: format!("{name}: not in this firmware's cluster entry") }
-        }
-        (_, None) => Line { state: State::Fail, text: format!("{name}: missing from the tablet's cluster entry") },
-        (None, Some(g)) => Line { state: State::Info, text: format!("{name} = {g}") },
+/// A field as the table names it: the key, with its part for the two sync parts whose key repeats
+/// `clusterHost`'s.
+fn field_name(field: &str) -> &str {
+    match field.split_once('.') {
+        Some(("couchbase" | "messageCouchbase", _)) => field,
+        Some((_, k)) => k,
+        None => field,
     }
+}
+
+/// libreboox's value for a field in a few words: `libreboox` plus any path, or `own bucket`.
+fn short_expected(cfg: &Config, want: &str) -> String {
+    for base in [cfg.base(), cfg.wss_base()] {
+        if let Some(rest) = want.strip_prefix(&base) {
+            return if rest.is_empty() { "libreboox".to_owned() } else { format!("libreboox {rest}") };
+        }
+    }
+    if want.contains("://") { want.to_owned() } else { "own bucket".to_owned() }
+}
+
+fn field_line(cfg: &Config, field: &str, want: Option<&str>, got: Option<&str>) -> Line {
+    let name = field_name(field);
+    let expected = want.map_or_else(|| "—".to_owned(), |w| short_expected(cfg, w));
+    let (state, result) = match (want, got) {
+        (Some(w), Some(g)) if w == g => (State::Ok, "libreboox".to_owned()),
+        (Some(_), Some(g)) => (State::Fail, g.to_owned()),
+        (_, None) if field == "clusterHost.onyxMaterialHostBaseUrl" => {
+            (State::Info, "absent (older firmware)".to_owned())
+        }
+        (_, None) => (State::Fail, "missing".to_owned()),
+        (None, Some(g)) => (State::Info, g.to_owned()),
+    };
+    Line::new(state, name, "cluster entry", &expected, result)
 }
 
 /// libreboox's value for an Android setting, when it has one.
@@ -454,71 +521,88 @@ fn expected_setting(cfg: &Config, integ: &Integrations, key: &str) -> Option<Vec
 }
 
 fn setting_line(cfg: &Config, integ: &Integrations, key: &str, got: Option<&String>) -> Line {
-    if got.is_some_and(|g| g == UNREADABLE) {
-        return Line { state: State::Info, text: format!("{key}: Android does not let apps read it") };
-    }
-    let got_text = got.map_or_else(|| "not set (Android's default)".to_owned(), |v| v.clone());
-    match expected_setting(cfg, integ, key) {
-        Some(want) if got.is_some_and(|g| want.contains(g)) => {
-            Line { state: State::Ok, text: format!("{key} = {got_text}") }
-        }
-        Some(want) => Line {
-            state: State::Warn,
-            text: format!(
-                "{key} = {got_text}; libreboox hands out {} (the companion does not write it yet)",
-                want.join(", ")
-            ),
-        },
-        None => Line { state: State::Info, text: format!("{key} = {got_text}") },
-    }
+    let want = expected_setting(cfg, integ, key);
+    let expected = want.as_ref().map_or_else(|| "—".to_owned(), |w| w.join(", "));
+    let (state, result) = match got {
+        Some(g) if g == UNREADABLE => (State::Info, "unreadable".to_owned()),
+        Some(g) if want.as_ref().is_some_and(|w| w.contains(g)) => (State::Ok, g.clone()),
+        _ if want.is_some() => (State::Warn, got.map_or_else(|| "unset".to_owned(), String::clone)),
+        _ => (State::Info, got.map_or_else(|| "unset".to_owned(), String::clone)),
+    };
+    Line::new(state, key, "Android setting", &expected, result)
 }
 
-/// Judges a report against the reference, row by row; then a last row with the Private DNS
-/// settings (a blocker built into Android).
-pub fn judge(cfg: &Config, integ: &Integrations, uid: &str, bucket: &str, r: &Report) -> Vec<Judged> {
+/// A line before any measurement: what is expected, nothing measured.
+fn unmeasured(item: &str, via: &'static str, expected: &str) -> Line {
+    Line::new(State::Info, item, via, expected, "—".to_owned())
+}
+
+/// Judges a report against the reference, row by row, then a last row with the Private DNS
+/// settings (a blocker built into Android). Without a report: the expectations only.
+pub fn judge(cfg: &Config, integ: &Integrations, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<Judged> {
     let cluster = crate::boox::cluster::cluster(cfg, uid, bucket);
-    let server: Vec<IpAddr> = r.server_addresses.iter().filter_map(|a| a.parse().ok()).collect();
+    let server: Vec<IpAddr> =
+        r.map(|r| r.server_addresses.iter().filter_map(|a| a.parse().ok()).collect()).unwrap_or_default();
     let mut out: Vec<Judged> = ROWS
         .iter()
         .map(|row| {
             let mut lines = Vec::new();
             for field in row.fields {
                 let want = expected_field(&cluster, field);
-                match &r.cluster {
-                    Some(c) => lines.push(field_line(field, want.as_deref(), c.get(*field).map(String::as_str))),
-                    None => lines.push(Line {
-                        state: State::Info,
-                        text: format!(
-                            "{}: the cluster entry could not be read",
-                            field.split_once('.').map_or(*field, |(_, k)| k)
-                        ),
-                    }),
-                }
+                let short = want.as_deref().map_or_else(|| "—".to_owned(), |w| short_expected(cfg, w));
+                lines.push(match r.map(|r| &r.cluster) {
+                    None => unmeasured(field_name(field), "cluster entry", &short),
+                    Some(Some(c)) => field_line(cfg, field, want.as_deref(), c.get(*field).map(String::as_str)),
+                    Some(None) => {
+                        Line::new(State::Info, field_name(field), "cluster entry", &short, "unreadable".to_owned())
+                    }
+                });
             }
             for key in row.settings {
-                lines.push(setting_line(cfg, integ, key, r.settings.get(*key)));
+                lines.push(match r {
+                    None => {
+                        let want = expected_setting(cfg, integ, key).map_or_else(|| "—".to_owned(), |w| w.join(", "));
+                        unmeasured(key, "Android setting", &want)
+                    }
+                    Some(r) => setting_line(cfg, integ, key, r.settings.get(*key)),
+                });
             }
             for host in row.hosts {
-                match r.hosts.iter().find(|h| h.host == *host) {
-                    Some(f) => lines.push(host_line(f, row.block, &server)),
-                    None => lines.push(Line { state: State::Info, text: format!("{host}: not measured") }),
-                }
+                lines.push(match r.map(|r| r.hosts.iter().find(|h| h.host == *host)) {
+                    None => unmeasured(host, via(row.block), host_expected(row.block)),
+                    Some(Some(f)) => host_line(f, row.block, &server),
+                    Some(None) => Line::new(
+                        State::Info,
+                        host,
+                        via(row.block),
+                        host_expected(row.block),
+                        "not measured".to_owned(),
+                    ),
+                });
             }
             Judged {
                 id: row.id,
                 label: row.label,
                 how: row.how,
+                set_by: row.set_by,
                 block: block_text(row.block),
                 state: worst(&lines),
                 lines,
             }
         })
         .collect();
-    let lines: Vec<Line> = EXTRA_SETTINGS.iter().map(|k| setting_line(cfg, integ, k, r.settings.get(*k))).collect();
+    let lines: Vec<Line> = EXTRA_SETTINGS
+        .iter()
+        .map(|k| match r {
+            None => unmeasured(k, "Android setting", "—"),
+            Some(r) => setting_line(cfg, integ, k, r.settings.get(*k)),
+        })
+        .collect();
     out.push(Judged {
         id: "private-dns",
-        label: "Android Private DNS (a blocker on the tablet)",
+        label: "Android Private DNS",
         how: "Set on the tablet: Settings, Network, Private DNS. A DNS blocker with the block list here blocks the listed hosts for every app.",
+        set_by: "tablet: Settings → Network → Private DNS",
         block: "",
         state: State::Info,
         lines,
