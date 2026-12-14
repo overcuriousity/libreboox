@@ -92,6 +92,8 @@ impl Store {
 struct RequestsPage {
     rows: Vec<RequestRow>,
     total: i64,
+    /// A category is chosen (the empty state then speaks of the filter).
+    filtered: bool,
     filters: Vec<(String, &'static str, bool)>,
 }
 
@@ -127,6 +129,6 @@ async fn page(State(st): State<AppState>, ctx: Ctx, Query(p): Query<Params>) -> 
         (href, label, f == p.category)
     })
     .collect();
-    let body = Html::render(&RequestsPage { rows, total, filters });
+    let body = Html::render(&RequestsPage { rows, total, filtered: p.category.is_some(), filters });
     Ok(everyday(&ctx, "/requests", "Requests", body).into_response())
 }

@@ -627,6 +627,8 @@ async fn requests_table_lists_recorded_rows() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     assert!(h.page("/requests").await.contains("Nothing recorded yet."));
+    let empty = h.page("/requests?category=telemetry").await;
+    assert!(empty.contains("No requests match this filter.") && !empty.contains("Nothing recorded"), "{empty}");
     // One recorded through the app, the rest with chosen times.
     let r = h.req(Method::GET, "/api/1/apks/12345678").body(Body::empty()).unwrap();
     assert_eq!(h.send(r).await.status(), StatusCode::NOT_FOUND);
@@ -650,6 +652,10 @@ async fn requests_table_lists_recorded_rows() {
     assert!(telemetry.contains("/api/1/statistics/update") && !telemetry.contains("/old"));
     let unknown = h.page("/requests?category=unknown").await;
     assert!(unknown.contains("/old") && !unknown.contains("/api/1/apks/{id}"));
+    // Rows exist, but none in this category: the filter is what is empty.
+    sqlx::query("DELETE FROM unknown_request WHERE category = 'telemetry'").execute(h.store.pool()).await.unwrap();
+    let telemetry = h.page("/requests?category=telemetry").await;
+    assert!(telemetry.contains("No requests match this filter."), "{telemetry}");
 }
 
 #[tokio::test]
