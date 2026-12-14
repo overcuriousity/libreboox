@@ -1,6 +1,6 @@
 //! Integrations → Tablet: the link to Tablet apps, the block list, and the reference (`crate::reference`): every host and
 //! setting with how it is handled, the features behind the cluster entry, and what each tablet's
-//! companion last measured (Troubleshooting → Check connections), judged against the reference.
+//! companion last measured (Check connections), judged against the reference.
 
 use askama::Template;
 use axum::Router;

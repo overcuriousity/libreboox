@@ -315,7 +315,7 @@ async fn sub_pages_show_breadcrumb() {
         ("/integrations/templates", "Templates"),
         ("/integrations/ai", "AI"),
         ("/integrations/tablet", "Tablet"),
-        ("/integrations/apps", "Tablet apps"),
+        ("/integrations/apps", "<a href=\"/integrations/tablet\">Tablet</a> › Tablet apps"),
     ] {
         let page = h.page(uri).await;
         let crumb = format!("<a href=\"/integrations\">Integrations</a> › {name}</nav>");
@@ -2132,4 +2132,22 @@ async fn account_edit_dialog_has_test_replace_remove() {
     );
     // The add form lives in its own dialog, once.
     assert_eq!(page.matches("<dialog id=\"lib-account\"").count(), 1, "{page}");
+}
+
+#[tokio::test]
+async fn tablet_pages_link_the_usb_setup_and_setup_leads_back_to_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let tablet = h.page("/integrations/tablet").await;
+    assert!(tablet.contains("<a href=\"/setup\">USB setup</a>"), "{tablet}");
+    let apps = h.page("/integrations/apps").await;
+    assert!(apps.contains("<a href=\"/setup\">USB setup</a>"), "{apps}");
+    assert!(
+        apps.contains(
+            "<a href=\"/integrations\">Integrations</a> › <a href=\"/integrations/tablet\">Tablet</a> › Tablet apps"
+        ),
+        "{apps}"
+    );
+    let setup = h.page("/setup").await;
+    assert!(setup.contains("<a href=\"/devices\">Devices</a> › Set up tablet"), "{setup}");
 }
