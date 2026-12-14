@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.14] - 2026-12-14
+
 ### Fixed
 
 - A passkey on a security key (e.g. a YubiKey) can sign in: new passkeys must be stored on the key or in a password manager (a YubiKey asks for its PIN, or to set one), and a key that cannot store one is refused when it is added. Passkeys added before this release show a note on Account: remove them and add them again. (oc-kit 2026.12.2)
