@@ -44,6 +44,43 @@ fn webdav_book(id: &str, name: &str, at: i64) -> BookRow {
     }
 }
 
+/// Journals a WebDAV book held by a file of the listed folder `Books` of account `nc1`.
+async fn add_webdav(o: &Owner, id: &str, name: &str, at: i64) {
+    if !o.st.settings.current().library.dirs.iter().any(|d| d.id == "dbooks") {
+        let acc = libreboox::settings::NextcloudAccount {
+            id: "nc1".into(),
+            label: "Home".into(),
+            url: "https://dav.example/remote.php/dav/files/ann/".parse().unwrap(),
+            user: "ann".into(),
+        };
+        o.st.settings
+            .update(&o.st.store, |i| {
+                i.nextcloud.push(acc);
+                i.library.dirs.push(libreboox::settings::LibraryDir {
+                    id: "dbooks".into(),
+                    account: "nc1".into(),
+                    path: "Books".into(),
+                    subfolders: false,
+                });
+            })
+            .await
+            .unwrap();
+    }
+    let b = webdav_book(id, name, at);
+    o.st.store.insert_book(&b).await.unwrap();
+    let f = libreboox::store::library::FileRow {
+        account: "nc1".into(),
+        path: b.path.clone(),
+        size: b.size,
+        etag: None,
+        modified: None,
+        sha256: Some(b.sha256.clone()),
+        note: None,
+        seen_at: at,
+    };
+    o.st.store.upsert_library_file(&f).await.unwrap();
+}
+
 /// One `<li>` of the books list holding `name`.
 fn row<'a>(html: &'a str, name: &str) -> &'a str {
     let at = html.find(name).unwrap_or_else(|| panic!("{name}: {html}"));
@@ -86,7 +123,7 @@ async fn books_search_fragment_filters() {
     let o = Owner::new(d.path(), true).await;
     let names = ["100% Kotlin.epub", "a_b.epub", "Cixin Liu – Der dunkle Wald.epub", "axb.epub"];
     for (i, n) in names.iter().enumerate() {
-        o.st.store.insert_book(&webdav_book(&format!("b{i}"), n, 1_000 + i as i64)).await.unwrap();
+        add_webdav(&o, &format!("b{i}"), n, 1_000 + i as i64).await;
     }
     let html = unescape(&text(o.get(&format!("{BOOKS}?q=%25")).await).await);
     assert!(html.contains("id=\"library-books\""), "{html}");
@@ -97,7 +134,7 @@ async fn books_search_fragment_filters() {
     assert!(html.contains("a_b") && !html.contains("axb"), "{html}");
     // Paging: 50 a page.
     for i in 0..60 {
-        o.st.store.insert_book(&webdav_book(&format!("p{i}"), &format!("Paged {i:02}.epub"), 2_000 + i)).await.unwrap();
+        add_webdav(&o, &format!("p{i}"), &format!("Paged {i:02}.epub"), 2_000 + i).await;
     }
     let html = text(o.get(&format!("{BOOKS}?q=Paged")).await).await;
     assert_eq!(html.matches("<li").count(), 50, "{html}");
@@ -135,7 +172,7 @@ async fn remove_and_hide_buttons_by_source() {
     let d = tempfile::tempdir().unwrap();
     let o = Owner::new(d.path(), true).await;
     o.upload(UPLOAD, &[("Uploaded.epub", &epub("u"))]).await;
-    o.st.store.insert_book(&webdav_book("w1", "Mirrored.epub", 5)).await.unwrap();
+    add_webdav(&o, "w1", "Mirrored.epub", 5).await;
     o.st.store
         .upsert_tablet_book(&TabletBook {
             doc_id: "x#t1".into(),
@@ -147,6 +184,7 @@ async fn remove_and_hide_buttons_by_source() {
             created_at: 6,
             updated_at: 6,
             stored: true,
+            hash_tag: None,
         })
         .await
         .unwrap();
@@ -200,7 +238,7 @@ async fn actions_keep_the_page_and_view() {
     let d = tempfile::tempdir().unwrap();
     let o = Owner::new(d.path(), true).await;
     for i in 0..60 {
-        o.st.store.insert_book(&webdav_book(&format!("p{i}"), &format!("Paged {i:02}.epub"), 2_000 + i)).await.unwrap();
+        add_webdav(&o, &format!("p{i}"), &format!("Paged {i:02}.epub"), 2_000 + i).await;
     }
     let html = text(o.get(&format!("{BOOKS}?page=2")).await).await;
     assert!(html.contains("name=\"page\" value=\"2\""), "the list says where it is: {html}");
@@ -212,4 +250,76 @@ async fn actions_keep_the_page_and_view() {
     // Past the last page: the last page.
     let html = text(o.get(&format!("{BOOKS}?page=9")).await).await;
     assert!(html.contains("name=\"page\" value=\"2\""), "{html}");
+}
+
+#[tokio::test]
+async fn the_books_list_is_a_dialog_and_the_page_keeps_a_summary() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Owner::new(d.path(), true).await;
+    o.upload(UPLOAD, &[("Uploaded.epub", &epub("u"))]).await;
+    o.st.store.hide(&"f".repeat(64), "Gone.epub", 7).await.unwrap();
+    let page = o.page(PAGE).await;
+    let summary = &page[page.find("id=\"lib-summary\"").unwrap()..];
+    let summary = &summary[..summary.find("</div>").unwrap()];
+    assert!(summary.contains("1 book · 1 hidden") && summary.contains(">Browse books<"), "{summary}");
+    let dialog = &page[page.find("<dialog id=\"lib-books\"").expect(&page)..];
+    let dialog = &dialog[..dialog.find("</dialog>\n").unwrap()];
+    assert!(dialog.contains("id=\"lib-search\"") && dialog.contains("id=\"library-books\""), "{dialog}");
+    assert!(dialog.contains("Uploaded.epub"), "{dialog}");
+    // The upload answers into the dialog's list with its search and view.
+    let upload = &page[page.find("class=\"lb-drop\"").unwrap()..];
+    assert!(upload.contains("hx-target=\"#library-books\"") && upload.contains("#lib-search, #lib-view"), "{upload}");
+    // Actions answer with the summary out of band.
+    let html = text(o.post(&format!("{BOOKS}/nope/undo"), "").await).await;
+    assert!(html.contains("id=\"lib-summary\"") && html.contains("hx-swap-oob=\"true\""), "{html}");
+}
+
+#[tokio::test]
+async fn remove_and_hide_are_checked_on_the_server() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Owner::new(d.path(), true).await;
+    add_webdav(&o, "w1", "Mirrored.epub", 5).await;
+    o.upload(UPLOAD, &[("Uploaded.epub", &epub("u"))]).await;
+    let up = o.st.store.recent_books(10).await.unwrap().into_iter().find(|b| b.name == "Uploaded.epub").unwrap();
+    // Hide asks first, saying what goes.
+    let html = text(o.get(BOOKS).await).await;
+    let dav = row(&html, "Mirrored.epub");
+    assert!(dav.contains(">Hide…<") && dav.contains("data-oc-dialog-open=\"lib-hide-w1\""), "{dav}");
+    assert!(dav.contains("handwriting, notes and reading progress are deleted on this server"), "{dav}");
+    assert!(dav.contains("brings it back as a new book"), "{dav}");
+    // Remove of a book only a folder holds: refused. Hide of an upload: refused.
+    let html = unescape(&text(o.post(&format!("{BOOKS}/w1/remove"), "").await).await);
+    assert!(html.contains("WebDAV folder Books holds 'Mirrored'. Hide takes it off the tablet."), "{html}");
+    let html = unescape(&text(o.post(&format!("{BOOKS}/{}/hide", up.book_id), "").await).await);
+    assert!(html.contains("is in no listed folder"), "{html}");
+    assert_eq!(o.st.store.book_removal_count().await.unwrap(), 0);
+    // An uploaded book a folder holds too: Remove drops only the upload.
+    o.st.store.set_uploaded("w1", true).await.unwrap();
+    let html = unescape(&text(o.post(&format!("{BOOKS}/w1/remove"), "").await).await);
+    assert!(html.contains("Removed the upload of 'Mirrored'. It stays in the library"), "{html}");
+    assert!(!o.st.store.book_flags("w1").await.unwrap().unwrap().uploaded);
+    assert_eq!(o.st.store.book_removal_count().await.unwrap(), 0);
+    // A waiting Remove shows Undo in the list.
+    let html = text(o.post(&format!("{BOOKS}/{}/remove", up.book_id), "").await).await;
+    let r = row(&html, "Uploaded.epub");
+    assert!(r.contains("Removing…") && r.contains(&format!("{BOOKS}/{}/undo", up.book_id)), "{r}");
+}
+
+#[tokio::test]
+async fn a_book_deleted_on_the_tablet_offers_publish_again() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Owner::new(d.path(), true).await;
+    let bytes = epub("del");
+    o.upload(UPLOAD, &[("Deleted.epub", &bytes)]).await;
+    let b = o.st.store.recent_books(10).await.unwrap().remove(0);
+    o.st.store.set_tablet_deleted(&b.book_id, Some(9)).await.unwrap();
+    let html = text(o.get(BOOKS).await).await;
+    let r = row(&html, "Deleted.epub");
+    assert!(r.contains("Deleted on the tablet") && r.contains(">Publish again<"), "{r}");
+    assert!(r.contains(&format!("{BOOKS}/{}/republish", b.book_id)), "{r}");
+    let page = o.page(PAGE).await;
+    assert!(page.contains("1 deleted on the tablet"), "{page}");
+    // The same bytes again point to it.
+    let html = unescape(&text(o.upload(UPLOAD, &[("Again.epub", &bytes)]).await).await);
+    assert!(html.contains("deleted on the tablet. Publish again"), "{html}");
 }

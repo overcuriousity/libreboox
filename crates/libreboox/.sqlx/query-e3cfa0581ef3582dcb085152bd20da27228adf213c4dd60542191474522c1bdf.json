@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT key AS \"key!\", book_id FROM library_pending_blob WHERE created_at < ? ORDER BY key",
+  "describe": {
+    "columns": [
+      {
+        "name": "key!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_pending_blob",
+            "name": "key"
+          }
+        }
+      },
+      {
+        "name": "book_id",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_pending_blob",
+            "name": "book_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "e3cfa0581ef3582dcb085152bd20da27228adf213c4dd60542191474522c1bdf"
+}

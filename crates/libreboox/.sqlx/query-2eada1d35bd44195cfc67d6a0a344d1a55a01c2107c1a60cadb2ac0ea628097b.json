@@ -1,0 +1,110 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT account AS \"account!\", path AS \"path!\", size, etag, modified, sha256, note, seen_at\n               FROM library_file WHERE account = ? AND size = ? AND etag = ? AND sha256 IS NOT NULL\n                 AND note IS NULL LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "name": "account!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "name": "size",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "etag",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "etag"
+          }
+        }
+      },
+      {
+        "name": "modified",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "modified"
+          }
+        }
+      },
+      {
+        "name": "sha256",
+        "ordinal": 5,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "name": "note",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "note"
+          }
+        }
+      },
+      {
+        "name": "seen_at",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "seen_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "2eada1d35bd44195cfc67d6a0a344d1a55a01c2107c1a60cadb2ac0ea628097b"
+}

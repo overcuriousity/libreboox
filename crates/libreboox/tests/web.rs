@@ -1320,7 +1320,7 @@ async fn library_add_remove_dir() {
     // Removing a folder keeps its books.
     h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
     let html = h.fragment(&format!("/integrations/library/dirs/{id}/remove"), "").await;
-    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
     assert_eq!(h.settings.current().library.dirs.len(), 1);
     assert_eq!(h.post("/integrations/library/dirs/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
     let books = h.store.recent_books(20).await.unwrap();
@@ -1341,9 +1341,9 @@ async fn remove_keep_books_default() {
     let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
     // No choice sent, and "keep" sent: the folder goes, its books stay, nothing is queued.
     let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[0]), "").await;
-    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
     let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[1]), &form(&[("books", "keep")])).await;
-    assert!(html.contains("Books already in the library stay there."), "{html}");
+    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
     assert!(h.settings.current().library.dirs.is_empty());
     assert!(h.store.removals().await.unwrap().is_empty());
     assert_eq!(h.store.recent_books(20).await.unwrap().len(), 1);
@@ -1475,7 +1475,9 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
     h.store.insert_book(&book("b1", "Old.epub", "published", 1)).await.unwrap();
     h.store.insert_book(&book("b2", "Mid.epub", "record", 2)).await.unwrap();
     h.store.insert_book(&book("b3", "New.pdf", "blocked", 3)).await.unwrap();
-    for (name, note) in [("x1", "too_large"), ("x2", "too_large"), ("x3", "invalid"), ("x4", "fingerprint_taken")] {
+    for (name, note) in
+        [("a/x1", "too_large"), ("a/x2", "too_large"), ("a/x3", "invalid"), ("b/x4", "fingerprint_taken")]
+    {
         let f = libreboox::store::library::FileRow {
             account: acc.clone(),
             path: name.into(),
@@ -1488,10 +1490,10 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
         };
         h.store.upsert_library_file(&f).await.unwrap();
     }
-    // Same bytes as a book: its own file is not a duplicate, a copy elsewhere is.
-    for (account, path) in [("acc", "Old.epub"), ("acc", "copy/Old.epub"), (acc.as_str(), "Old.epub")] {
+    // Same bytes as a book in two files of folder c: one book there, one copy skipped.
+    for path in ["c/Old.epub", "c/copy/Old.epub"] {
         let f = libreboox::store::library::FileRow {
-            account: account.into(),
+            account: acc.clone(),
             path: path.into(),
             size: 10,
             etag: None,
@@ -1502,6 +1504,7 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
         };
         h.store.upsert_library_file(&f).await.unwrap();
     }
+    h.settings.update(&h.store, |i| i.library.dirs[2].subfolders = true).await.unwrap();
     let html = library_books(&h).await;
     let (new, mid, old) =
         (html.find("New.pdf").unwrap(), html.find("Mid.epub").unwrap(), html.find("Old.epub").unwrap());
@@ -1509,15 +1512,20 @@ async fn library_status_shows_notes_apart_from_errors_and_skips() {
     assert!(html.contains("Not added: record already used on the tablet"), "{html}");
     assert!(html.contains("Waiting"), "{html}");
     assert!(!html.contains("In library"), "the plain state is not repeated: {html}");
-    for want in [
-        "2 too large",
-        "1 not a valid EPUB/PDF",
-        "1 same fingerprint as another book",
-        "1 record already used on the tablet",
-        "2 same content as another book",
-    ] {
-        assert!(html.contains(want), "{want}: {html}");
-    }
+    assert!(!html.contains("Skipped"), "skipped files are named on their folder: {html}");
+    // Each folder card names what it skipped.
+    let html = library_status(&h).await;
+    let card = |id: &str| {
+        let start = html.find(&format!("id=\"lib-dir-state-{id}\"")).expect(&html);
+        let rest = &html[start..];
+        rest[..rest.find("</span><span id=").unwrap_or(rest.len())].to_owned()
+    };
+    let a = card(&ids[0]);
+    assert!(a.contains("Skipped: 2 larger than 512 MiB (x1, x2) · 1 not a valid EPUB/PDF (x3)"), "{a}");
+    let b = card(&ids[1]);
+    assert!(b.contains("Skipped: 1 same fingerprint as another book (x4)"), "{b}");
+    let c = card(&ids[2]);
+    assert!(c.contains("1 book ·") && c.contains("Skipped: 1 same content as another file"), "{c}");
 }
 
 #[tokio::test]
@@ -1533,13 +1541,19 @@ async fn removal_waits_visibly_when_gateway_down() {
     assert!(html.contains("Removing books…") && !html.contains("Waiting"), "{html}");
     h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_GATEWAY.to_owned()));
     let html = library_status(&h).await;
-    assert!(html.contains("Waiting to remove books: Sync Gateway is not answering."), "{html}");
-    assert!(html.contains("every minute"), "{html}");
+    assert!(
+        html.contains(
+            "Waiting to remove books. The sync service (Sync Gateway) is not answering; removals wait until it is back."
+        ),
+        "{html}"
+    );
+    assert!(html.contains("every 30s"), "the poll backs off: {html}");
     assert!(!html.contains("Removing books…"), "{html}");
     // Another failing step is named as such, not blamed on Sync Gateway.
     h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_LOCAL.to_owned()));
     let html = library_status(&h).await;
-    assert!(html.contains("Waiting to remove books: a step on this server failed, see the log. "), "{html}");
+    assert!(html.contains("Waiting to remove books. A step on this server failed (see the log); removals are tried again every minute."), "{html}");
+    assert!(html.contains("every 3s"), "{html}");
     assert!(!html.contains("Sync Gateway"), "{html}");
 }
 
@@ -2008,8 +2022,14 @@ async fn no_books_is_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let html = library_books(&h).await;
-    assert_eq!(html.matches("No books yet.").count(), 1, "{html}");
+    let list = &html[..html.find("<div id=\"lib-summary\"").expect(&html)];
+    assert_eq!(list.matches("No books yet.").count(), 1, "{html}");
     assert!(!html.contains("<ul"), "{html}");
+    // The page's Books line says it once too, without a Browse books button.
+    let page = h.page("/integrations/library").await;
+    let summary = &page[page.find("id=\"lib-summary\"").unwrap()..];
+    let summary = &summary[..summary.find("</div>").unwrap()];
+    assert!(summary.contains("No books yet.") && !summary.contains("Browse books"), "{summary}");
 }
 
 /// Each folder card says when it was checked and what went wrong; the status has no folder lines.
@@ -2041,7 +2061,9 @@ async fn each_folder_card_shows_its_check() {
     assert!(!status.contains("Not checked yet") && !status.contains("Read only ·"), "{status}");
     for id in &ids {
         assert!(
-            html.contains(&format!("<span id=\"lib-dir-state-{id}\" class=\"lb-break\" hx-swap-oob=\"true\">")),
+            html.contains(&format!(
+                "<span id=\"lib-dir-state-{id}\" class=\"oc-stack lb-tight\" hx-swap-oob=\"true\">"
+            )),
             "{html}"
         );
     }
@@ -2158,4 +2180,51 @@ async fn account_edit_dialog_has_test_replace_remove() {
     );
     // The add form lives in its own dialog, once.
     assert_eq!(page.matches("<dialog id=\"lib-account\"").count(), 1, "{page}");
+}
+
+/// The poll answers 204 while nothing changed and asks the books list to reload only when books
+/// changed.
+#[tokio::test]
+async fn status_poll_sends_only_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    // A waiting removal keeps the status polling.
+    h.store.insert_book(&book("b0", "Gone.epub", "published", 4)).await.unwrap();
+    h.store.request_book_removal("b0", false, 0).await.unwrap();
+    let html = library_status(&h).await;
+    let url = &html[html.find("hx-get=\"").expect(&html) + 8..];
+    let url = url[..url.find('"').unwrap()].replace("&amp;", "&");
+    assert!(url.contains("v=") && url.contains("&b="), "{url}");
+    let get = |u: String| {
+        let h = &h;
+        async move { h.send(h.req(Method::GET, &u).header("hx-request", "true").body(Body::empty()).unwrap()).await }
+    };
+    assert_eq!(get(url.clone()).await.status(), StatusCode::NO_CONTENT);
+    h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
+    let res = get(url.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["hx-trigger"], "lb-books");
+    let html = text(res).await;
+    assert!(html.contains("Removing books…"), "{html}");
+    assert!(!html.contains("role=\"status\""), "the status line is not re-announced: {html}");
+    // Only the status changed (removals now wait): no books reload.
+    let url = &html[html.find("hx-get=\"").unwrap() + 8..];
+    let url = url[..url.find('"').unwrap()].replace("&amp;", "&");
+    h.library.set_removal_wait(Some(libreboox::library::removal::WAIT_LOCAL.to_owned()));
+    let res = get(url.clone()).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get("hx-trigger").is_none());
+    let html = text(res).await;
+    assert!(html.contains("role=\"status\""), "the wait reason is announced: {html}");
+}
+
+#[tokio::test]
+async fn picker_offers_no_unlistable_folder_and_counts_one_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    let html = picker(&h, &acc, "Missing", &[]).await;
+    assert!(!html.contains("This folder"), "a folder that cannot be listed cannot be ticked: {html}");
+    let html = picker(&h, &acc, "Books", &[(acc.as_str(), "Books/Notes")]).await;
+    assert!(html.contains("Add 1 folder</button>"), "{html}");
 }

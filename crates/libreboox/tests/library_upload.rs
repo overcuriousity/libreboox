@@ -21,7 +21,7 @@ use libreboox::app::AppState;
 use libreboox::boox::oss;
 use libreboox::library::book::{commit_doc, message_doc, metadata_doc, native_key};
 use libreboox::library::catalog::{self, Source};
-use libreboox::library::mirror::{MAX_BOOK, NewBook};
+use libreboox::library::mirror::{Existing, MAX_BOOK, NewBook};
 use libreboox::library::pass;
 use libreboox::library::removal::run_removals;
 use libreboox::library::upload::{UploadError, upload};
@@ -258,12 +258,12 @@ async fn duplicate_upload_names_existing_book() {
     pass(&t.st).await;
     assert_eq!(t.rows("").await.len(), 1);
     match t.put("Other name.epub", bytes).await.unwrap() {
-        NewBook::Duplicate { existing_name } => assert_eq!(existing_name, "Mirrored.epub"),
+        NewBook::Duplicate { existing_name, .. } => assert_eq!(existing_name, "Mirrored.epub"),
         other => panic!("{other:?}"),
     }
     let rows = t.rows("").await;
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].source, Source::Webdav { folder: "Books".into(), more: 0 });
+    assert_eq!(rows[0].source, Source::Webdav { folder: "Books".into(), more: 0, uploaded: true });
     assert_eq!(t.leftovers(), 0);
 }
 
@@ -316,8 +316,8 @@ async fn remove_with_undo_then_final() {
     let now = t.st.store.now() * 1000;
     t.st.store.request_book_removal(&id, false, now).await.unwrap();
     assert_eq!(t.rows("").await[0].state, "Removing…");
-    assert!(t.st.store.cancel_book_removal(&id, t.st.store.now() * 1000).await.unwrap());
-    assert!(!t.st.store.cancel_book_removal(&id, t.st.store.now() * 1000).await.unwrap());
+    assert!(t.st.store.cancel_book_removal(&id).await.unwrap());
+    assert!(!t.st.store.cancel_book_removal(&id).await.unwrap());
     assert_eq!(t.rows("").await[0].state, "In library");
     // Requested again: nothing happens inside the Undo window, then the book goes.
     let requested = t.st.store.now() * 1000;
@@ -335,7 +335,7 @@ async fn remove_with_undo_then_final() {
     assert_eq!(t.doc(&mid), msg);
     assert!(t.blobs(&id).await.is_empty());
     assert!(t.rows("").await.is_empty());
-    assert!(!t.st.store.cancel_book_removal(&id, t.st.store.now() * 1000).await.unwrap());
+    assert!(!t.st.store.cancel_book_removal(&id).await.unwrap());
 }
 
 #[tokio::test]
@@ -383,14 +383,78 @@ async fn search_folds_case_beyond_ascii() {
 }
 
 #[tokio::test]
-async fn undo_after_the_window_is_refused_and_the_removal_runs() {
+async fn undo_works_until_the_minute_tick_takes_the_removal() {
     let t = setup(&[], vec![]).await;
     let b = t.added("Late.epub", epub("late")).await;
     t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
     t.later(7);
-    // The minute tick may already be working on it: Undo must not report success.
-    assert!(!t.st.store.cancel_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap());
+    // The notice's Undo pauses while hovered: past the window, Undo still works until the tick.
+    assert!(t.st.store.cancel_book_removal(&b.book_id).await.unwrap());
+    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.later(7);
+    t.gw.set_fail(true);
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.waiting, Some(libreboox::library::removal::WAIT_GATEWAY));
+    // The tick has started it: Undo must not report success.
+    assert!(!t.st.store.cancel_book_removal(&b.book_id).await.unwrap());
+    t.gw.set_fail(false);
     assert_eq!(run_removals(&t.st).await.unwrap().books_removed, 1);
+}
+
+#[tokio::test]
+async fn uploading_bytes_being_removed_says_so() {
+    let t = setup(&[], vec![]).await;
+    let b = t.added("Leaving.epub", epub("leaving")).await;
+    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    match t.put("Again.epub", epub("leaving")).await.unwrap() {
+        NewBook::Duplicate { existing: Existing::Book { removing, .. }, .. } => assert!(removing),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn removing_an_upload_a_listed_folder_holds_keeps_the_book() {
+    let bytes = epub("both");
+    let t = setup(&[("Books/Both.epub", bytes.clone())], vec![dir("d1", "Books")]).await;
+    let b = t.added("Both.epub", bytes).await;
+    pass(&t.st).await;
+    assert!(t.st.store.book_flags(&b.book_id).await.unwrap().unwrap().uploaded);
+    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.later(7);
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.books_kept), (0, 1), "{r:?}");
+    let flags = t.st.store.book_flags(&b.book_id).await.unwrap().unwrap();
+    assert!(!flags.uploaded, "only the upload source went");
+    assert_eq!(t.doc(&format!("{}#{}", t.uid(), b.book_id))["status"], 0);
+}
+
+#[tokio::test]
+async fn bytes_the_tablet_uploaded_are_a_duplicate() {
+    let t = setup(&[], vec![]).await;
+    let bytes = epub("tablet");
+    let (uid, id) = (t.uid(), "tb1".to_owned());
+    let key = libreboox::library::book::native_key(&uid, &id, "epub");
+    let tmp = oss::tmp_path(&t.st);
+    std::fs::write(&tmp, &bytes).unwrap();
+    oss::store_own_file(&t.st, &key, &tmp, "application/epub+zip").await.unwrap();
+    let rec = serde_json::json!({"name": "From tablet.epub", "type": "epub", "status": 0, "user": uid,
+        "dbId": format!("{uid}-READER_LIBRARY"), "createdAt": 1, "updatedAt": 1});
+    t.gw.put_raw(&format!("{uid}#{id}"), rec.clone());
+    t.gw.put_raw(&format!("{uid}#tb2"), rec);
+    let key2 = libreboox::library::book::native_key(&uid, "tb2", "epub");
+    let tmp = oss::tmp_path(&t.st);
+    std::fs::write(&tmp, &bytes).unwrap();
+    oss::store_own_file(&t.st, &key2, &tmp, "application/epub+zip").await.unwrap();
+    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
+    // Two tablets uploaded the same book: listed once.
+    assert_eq!(t.rows("").await.len(), 1);
+    match t.put("Mine.epub", bytes).await.unwrap() {
+        NewBook::Duplicate { existing: Existing::Tablet, existing_name } => {
+            assert_eq!(existing_name, "From tablet.epub")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(t.rows("").await.len(), 1);
 }
 
 #[tokio::test]
@@ -407,4 +471,14 @@ async fn uploading_hidden_bytes_shows_them_again() {
     t.added("Hidden.epub", bytes).await;
     assert!(!t.st.store.is_hidden(&sha).await.unwrap(), "the owner chose it: no longer hidden");
     assert!(catalog::page(&t.st, "", 1, true).await.unwrap().0.is_empty());
+}
+
+#[tokio::test]
+async fn two_adds_of_the_same_bytes_at_once_give_one_book() {
+    let t = setup(&[], vec![]).await;
+    let (a, b) = tokio::join!(t.put("One.epub", epub("twice")), t.put("Two.epub", epub("twice")));
+    let added = [a.unwrap(), b.unwrap()].into_iter().filter(|r| matches!(r, NewBook::Added(_))).count();
+    assert_eq!(added, 1);
+    assert_eq!(t.rows("").await.len(), 1);
+    assert_eq!(t.leftovers(), 0);
 }

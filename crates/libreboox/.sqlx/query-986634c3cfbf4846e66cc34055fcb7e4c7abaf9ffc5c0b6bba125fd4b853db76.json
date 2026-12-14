@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE tablet_book SET sha256 = ? WHERE doc_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "986634c3cfbf4846e66cc34055fcb7e4c7abaf9ffc5c0b6bba125fd4b853db76"
+}

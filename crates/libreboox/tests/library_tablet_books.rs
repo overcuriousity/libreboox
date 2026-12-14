@@ -84,9 +84,7 @@ async fn tablet_record_with_blob_is_listed_and_dropped_on_delete() {
     assert_eq!(tablet[0].name, "From the tablet.epub");
     assert_eq!(tablet[0].title, "From the tablet");
     assert_eq!(tablet[0].size, bytes.len() as i64);
-    assert!(!tablet[0].can_remove, "Download only until the tablet test confirms the record shape");
     assert_eq!(rows.iter().filter(|r| r.source == Source::Upload).count(), 1);
-    assert!(rows.iter().find(|r| r.source == Source::Upload).unwrap().can_remove);
     assert_eq!(catalog::page(&st, "tablet", 1, false).await.unwrap().1, 1, "searchable");
 
     // Removed on the tablet (status 1): gone from the list after the next sync.

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM library_file WHERE note = 'on_tablet' AND sha256 NOT IN\n               (SELECT sha256 FROM tablet_book WHERE stored = 1 AND sha256 IS NOT NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": []
+  },
+  "hash": "70fda4c3a2b794b2a40fe034648ac417f309545caa610fd77a8078275afcdc8b"
+}

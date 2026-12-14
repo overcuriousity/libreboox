@@ -326,6 +326,22 @@ impl Client {
         Ok(())
     }
 
+    /// Writes `body` as the document `id` only if it is still at the revision `body["_rev"]`
+    /// (none: only if it does not exist). `Ok(false)` when someone wrote it in between (409).
+    pub async fn put_doc_if(&self, id: &str, body: &Value) -> Result<bool, Error> {
+        if !body.is_object() {
+            return Err(Error::Gateway("A document must be a JSON object.".into()));
+        }
+        let (status, _) = self.call(Method::PUT, &[id], Some(body), "writing a document").await?;
+        if status == StatusCode::CONFLICT {
+            return Ok(false);
+        }
+        if !status.is_success() {
+            return Err(unexpected("writing a document", status));
+        }
+        Ok(true)
+    }
+
     /// The documents of `channel` changed after `since` (`""`: from the start), at most `limit`,
     /// with their bodies, and the sequence to continue from. Deleted and removed documents come
     /// back too (`_deleted`, `_removed`); entries without a body are left out. A reply over 16 MiB
@@ -534,6 +550,21 @@ mod tests {
         assert!(fake.sessions_of(&p).is_empty());
         // A device that never synced has no user and nothing to delete.
         c.delete_sessions(&principal("never")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_conditional_write_is_refused_after_someone_else_wrote() {
+        let (_fake, c) = client().await;
+        c.put_doc("d1", &json!({"a": 1})).await.unwrap();
+        let mut seen = c.get_doc("d1").await.unwrap().unwrap();
+        c.put_doc("d1", &json!({"a": 2})).await.unwrap();
+        seen["a"] = json!(3);
+        assert!(!c.put_doc_if("d1", &seen).await.unwrap(), "a stale revision is a conflict");
+        assert_eq!(c.get_doc("d1").await.unwrap().unwrap()["a"], 2);
+        let mut fresh = c.get_doc("d1").await.unwrap().unwrap();
+        fresh["a"] = json!(3);
+        assert!(c.put_doc_if("d1", &fresh).await.unwrap());
+        assert_eq!(c.get_doc("d1").await.unwrap().unwrap()["a"], 3);
     }
 
     #[tokio::test]

@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (EXISTS (SELECT 1 FROM library_own_book WHERE book_id = ?1)\n                      OR EXISTS (SELECT 1 FROM library_book WHERE book_id = ?1 AND state <> 'blocked'\n                                 AND state <> 'stored')) AS \"n!: bool\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: bool",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1b8f202ca32bc04c59a8b7a2a66e6b8c930b3a304440339d75ee39ecd8c11964"
+}
