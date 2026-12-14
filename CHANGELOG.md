@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.15] - 2026-12-14
+
 ### Changed
 
 - A book deleted on the tablet is deleted on libreboox too (owner decision 2026-12-14): at the next minute's check libreboox deletes its copy and the book's handwriting, notes and reading progress. A book the tablet uploaded itself and then deleted loses its files on libreboox as well. Books deleted on the tablet under an earlier version are deleted at the first check after the update.
