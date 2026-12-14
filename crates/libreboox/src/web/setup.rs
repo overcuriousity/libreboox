@@ -243,8 +243,9 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
     }
 }
 
-/// Whether the tablet signed in to the BOOX side since its last ok `finish` report (false without
-/// one). A setup code is accepted here for [`SIGNED_IN_GRACE`] past its 30 minutes.
+/// Whether the tablet signed in to the BOOX side, or used its native bearer, since its last ok
+/// `finish` report (false without one). A setup code is accepted here for [`SIGNED_IN_GRACE`] past
+/// its 30 minutes.
 async fn signed_in(State(st): State<AppState>, _a: SetupAuth<SIGNED_IN_GRACE>, Path(id): Path<String>) -> Response {
     let Some(id) = installation(&id) else {
         return fail(StatusCode::BAD_REQUEST, "The installation id is not a UUID.");

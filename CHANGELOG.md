@@ -4,6 +4,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+
+- Set up tablet: the wait after the restart no longer runs out although the tablet is back. The companion signs in while it connects, before the restart, and the BOOX apps then keep using that sign-in; any request the tablet makes with it after setup now counts (libreboox notes when a device was last seen, at most every 30 seconds).
 ### Changed
 
 - The companion's measurement (**Check connections**) is no longer refused as a whole for one odd value: hosts and settings libreboox did not ask for and addresses that are not IP addresses are dropped, an IPv6 zone (`%wlan0`) is cut off, control characters become spaces, and a long cluster entry keeps the fields libreboox judges.

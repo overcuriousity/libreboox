@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT max(coalesce(last_signin_at, 0), coalesce(last_seen_at, 0)) AS \"at: i64\"\n               FROM device WHERE installation_id = ? AND revoked = 0",
+  "describe": {
+    "columns": [
+      {
+        "name": "at: i64",
+        "ordinal": 0,
+        "type_info": "Null",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "17a1feb2d14a4c50bbe3932b8317841af5843e987414c484cbb1c7ba3842de20"
+}

@@ -83,10 +83,13 @@ impl Store {
         Ok(done.rows_affected() == 1)
     }
 
-    /// Whether the live device of `installation` made a BOOX sign-in at or after `since`.
+    /// Whether the live device of `installation` signed in to the BOOX side, or made any request
+    /// with its native bearer, at or after `since`. The companion signs in during provision, before
+    /// `finish`, and the bearer lives 180 days: after the restart the apps mostly just use it.
     pub async fn signed_in_since(&self, installation: &str, since: i64) -> Result<bool, Error> {
         let at = sqlx::query_scalar!(
-            "SELECT last_signin_at FROM device WHERE installation_id = ? AND revoked = 0",
+            r#"SELECT max(coalesce(last_signin_at, 0), coalesce(last_seen_at, 0)) AS "at: i64"
+               FROM device WHERE installation_id = ? AND revoked = 0"#,
             installation
         )
         .fetch_optional(self.pool())

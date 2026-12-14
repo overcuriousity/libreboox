@@ -558,7 +558,8 @@ async fn setup_info_holds_the_companion_version_only() {
     assert_eq!(cols, ["installation_id", "companion", "updated_at", "finished_at"]);
 }
 
-async fn native_sign_in(h: &Harness, account: &str, login: &str) {
+/// A BOOX sign-in; its bearer.
+async fn native_sign_in(h: &Harness, account: &str, login: &str) -> String {
     let form = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("account", account)
         .append_pair("code", login)
@@ -569,11 +570,24 @@ async fn native_sign_in(h: &Harness, account: &str, login: &str) {
         .header("DeviceUniqueId", "AA:BB")
         .body(Body::from(form))
         .unwrap();
+    let res = h.send(r).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v: Value = serde_json::from_str(&text(res).await).unwrap();
+    v["data"]["token"].as_str().expect("a bearer").to_owned()
+}
+
+/// A request the apps make with their bearer (here `users/me`).
+async fn native_request(h: &Harness, bearer: &str) {
+    let r = Request::get("/api/1/users/me")
+        .header(header::HOST, HOST)
+        .header(header::AUTHORIZATION, format!("Bearer {bearer}"))
+        .body(Body::empty())
+        .unwrap();
     assert_eq!(h.send(r).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
-async fn signed_in_turns_true_after_a_sign_in_since_finish() {
+async fn signed_in_turns_true_once_the_tablet_uses_its_bearer_after_finish() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     // An earlier enrollment and sign-in of the same installation, before this setup.
@@ -593,8 +607,10 @@ async fn signed_in_turns_true_after_a_sign_in_since_finish() {
     assert_eq!(s, StatusCode::OK);
     assert_eq!(v, json!({"signedIn": false}));
     h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
+    // The companion signs in while it connects, before finish; the bearer stays valid for 180 days.
     h.now.store(T0 + 150, Ordering::SeqCst);
-    native_sign_in(&h, &account, &login).await;
+    let bearer = native_sign_in(&h, &account, &login).await;
+    native_request(&h, &bearer).await;
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.1, json!({"signedIn": false}), "before finish");
     h.now.store(T0 + 160, Ordering::SeqCst);
     h.report(&code, json!({"installationId": INSTALL, "step": "finish", "ok": true})).await;
@@ -602,8 +618,9 @@ async fn signed_in_turns_true_after_a_sign_in_since_finish() {
     let other = format!("/api/v1/setup/signed-in/{}", "7a1c9d20-5e3b-4f8a-8b6c-0d9e8f7a6b5c");
     assert_eq!(h.json(Method::GET, &other, Auth::Code(&code), None).await.1, json!({"signedIn": false}));
 
+    // After the restart the apps use that bearer without signing in again: that counts.
     h.now.store(T0 + 200, Ordering::SeqCst);
-    native_sign_in(&h, &account, &login).await;
+    native_request(&h, &bearer).await;
     assert_eq!(h.json(Method::GET, &uri, Auth::Code(&code), None).await.1, json!({"signedIn": true}));
     assert_eq!(h.json(Method::GET, &uri, Auth::Cookie, None).await.1, json!({"signedIn": true}));
 

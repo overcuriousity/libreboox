@@ -21,6 +21,8 @@ const BODY_MAX: usize = 64 * 1024;
 const BEARER_TTL: i64 = 180 * 24 * 3600;
 const STORAGE_LIMIT: i64 = 1 << 40;
 const FINGERPRINT_MAX: usize = 200;
+/// How often a device's `last_seen_at` is written at most, in seconds.
+const SEEN_EVERY: i64 = 30;
 
 /// A signed-in device, as the bearer identifies it.
 struct Native {
@@ -56,7 +58,8 @@ impl Store {
         let hash = token_hash(bearer);
         let now = (self.clock)();
         let done = sqlx::query!(
-            "UPDATE device SET fingerprint = ?1, bearer_hash = ?2, bearer_expires = ?3, last_signin_at = ?5
+            "UPDATE device SET fingerprint = ?1, bearer_hash = ?2, bearer_expires = ?3, last_signin_at = ?5,
+               last_seen_at = ?5
              WHERE id = ?4 AND revoked = 0 AND (fingerprint IS NULL OR fingerprint = ?1)",
             fingerprint,
             hash,
@@ -84,7 +87,24 @@ impl Store {
         .fetch_optional(self.pool())
         .await
         .map_err(OcError::from)?;
-        Ok(row.map(|r| Native { id: r.id, account: r.account, expires: r.bearer_expires.unwrap_or(0) }))
+        let Some(r) = row else { return Ok(None) };
+        self.note_seen(&r.id, now).await?;
+        Ok(Some(Native { id: r.id, account: r.account, expires: r.bearer_expires.unwrap_or(0) }))
+    }
+
+    /// Notes a bearer request of device `id` (at most every [`SEEN_EVERY`] seconds).
+    async fn note_seen(&self, id: &str, now: i64) -> Result<(), Error> {
+        let before = now - SEEN_EVERY;
+        sqlx::query!(
+            "UPDATE device SET last_seen_at = ?1 WHERE id = ?2 AND (last_seen_at IS NULL OR last_seen_at <= ?3)",
+            now,
+            id,
+            before
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
     }
 
     async fn extend_bearer(&self, id: &str, bearer: &str, expires: i64) -> Result<(), Error> {
