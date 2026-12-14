@@ -14,35 +14,35 @@
     {%- endif %}
       <input type="hidden" name="path" value="{{ b.path }}">
       <nav class="lb-crumbs lb-break" aria-label="Folder path">
-      {%- for c in b.crumbs %}{% if !loop.first %} › {% endif %}{% if loop.last %}<span aria-current="location">{{ c.name }}</span>{% else %}<button type="button" class="lb-link" data-lb-keep-open hx-get="{{ c.href }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">{{ c.name }}</button>{% endif %}{% endfor -%}
+      {%- for c in b.crumbs %}{% if !loop.first %}<span class="lb-crumbs__sep" aria-hidden="true">›</span>{% endif %}{% if loop.first %}<svg data-icon="home" class="lb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 11.5 12 4l9 7.5M5.5 9.5V20h5v-6h3v6h5V9.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>{% endif %}{% if loop.last %}<strong aria-current="location">{{ c.name }}</strong>{% else %}<button type="button" class="lb-link" data-lb-keep-open hx-get="{{ c.href }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">{{ c.name }}</button>{% endif %}{% endfor -%}
       </nav>
       {%- if let Some(e) = b.error %}{{ e }}{% endif %}
       {%- for v in b.carried %}
       <input type="hidden" name="sel[]" value="{{ v }}">
       {%- endfor %}
-      <ul class="oc-list lb-list" role="list" aria-label="Folders here">
+      <ul class="lb-folders" role="list" aria-label="Folders here">
       {%- for r in b.rows %}
-        <li class="oc-list__item">
-          <div class="oc-list__main oc-row lb-wrap">
-            <label class="oc-row lb-break"><input type="checkbox" name="sel[]" value="{{ r.value }}"{% if r.checked %} checked{% endif %}{% if r.listed %} disabled{% endif %} data-lb-keep-open hx-get="/integrations/library/picker" hx-trigger="change" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML"><span>{{ r.name }}</span></label>
-            {%- if r.listed %} <span class="oc-secondary">already listed</span>{% endif %}
-          </div>
+        <li class="lb-folders__row{% if r.open.is_none() %} lb-folders__row--here{% endif %}{% if r.listed %} lb-folders__row--listed{% endif %}">
+          <label class="lb-folders__tick"><input type="checkbox" name="sel[]" value="{{ r.value }}"{% if r.checked %} checked{% endif %}{% if r.listed %} disabled{% endif %} aria-label="Tick {{ r.name }}" data-lb-keep-open hx-get="/integrations/library/picker" hx-trigger="change" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">{% if r.open.is_none() %}<span class="lb-break">{{ r.name }}</span>{% endif %}</label>
           {%- if let Some(href) = r.open %}
-          <span class="oc-row lb-actions"><button type="button" class="oc-btn" data-lb-keep-open hx-get="{{ href }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">Open ›</button></span>
+          <button type="button" class="lb-folder" data-lb-keep-open hx-get="{{ href }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML"><svg data-icon="folder" class="lb-icon lb-icon--folder" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 6.5A1.5 1.5 0 0 1 4.5 5h4.6l2 2.2h8.4A1.5 1.5 0 0 1 21 8.7v9.8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" fill="currentColor"/></svg><span class="lb-folder__name lb-break">{{ r.name }}</span>{% if r.listed %}<span class="oc-secondary">already listed</span>{% endif %}<svg class="lb-icon lb-chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
           {%- endif %}
         </li>
       {%- endfor %}
+      {%- if b.rows.len() <= 1 && b.error.is_none() %}
+        <li class="lb-folders__empty oc-secondary">No subfolders here.</li>
+      {%- endif %}
       </ul>
-      <div class="lb-tray oc-stack">
-        <h3 class="oc-label">Selected ({{ chips.len() }})</h3>
-        {%- if !chips.is_empty() %}
+      {%- if !chips.is_empty() %}
+      <div class="lb-selected">
+        <span class="oc-label">Selected ({{ chips.len() }})</span>
         <ul class="lb-chips" role="list">
         {%- for c in chips %}
           <li class="lb-chip"><span class="oc-mono lb-break">{{ c.label }}</span><button type="button" class="lb-chip__drop" aria-label="Untick {{ c.label }}" data-lb-keep-open hx-get="{{ c.drop }}" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">×</button></li>
         {%- endfor %}
         </ul>
-        {%- endif %}
       </div>
+      {%- endif %}
       <label class="oc-row"><input type="checkbox" name="subfolders" value="on"{% if subfolders %} checked{% endif %} aria-describedby="pick-sub-hint"> Include subfolders</label>
       <span class="oc-secondary" id="pick-sub-hint">Without Include subfolders, only the files directly in a folder are read.</span>
     </div>

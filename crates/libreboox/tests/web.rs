@@ -819,14 +819,56 @@ async fn picker_shows_one_level_with_breadcrumb() {
     assert!(html.contains("Notes") && html.contains("Novels"), "{html}");
     assert!(!html.contains("SciFi") && !html.contains("alpha"), "one level only: {html}");
     assert!(html.contains("This folder"), "{html}");
-    assert_eq!(html.matches(">Open ›<").count(), 2, "{html}");
+    assert_eq!(html.matches("class=\"lb-folder\"").count(), 2, "one open button per subfolder: {html}");
     let crumbs = &html[html.find("aria-label=\"Folder path\"").expect(&html)..];
     let crumbs = &crumbs[..crumbs.find("</nav>").unwrap()];
     let (home, books) = (crumbs.find("Home").expect(crumbs), crumbs.find("Books").expect(crumbs));
-    assert!(home < books && crumbs.contains(" › "), "{crumbs}");
+    assert!(home < books && crumbs.contains(">›</span>"), "{crumbs}");
     // Include subfolders once; nothing ticked: Add is disabled.
     assert_eq!(html.matches("name=\"subfolders\"").count(), 1, "{html}");
     assert!(html.contains("Add 0 folders</button>") && html.contains(" disabled>"), "{html}");
+}
+
+/// The `<li>` of the picker row whose text contains `name`.
+fn picker_row<'a>(html: &'a str, name: &str) -> &'a str {
+    let at = html.find(name).unwrap_or_else(|| panic!("{name} missing: {html}"));
+    let start = html[..at].rfind("<li").expect(html);
+    let end = at + html[at..].find("</li>").expect(html);
+    &html[start..end]
+}
+
+#[tokio::test]
+async fn picker_rows_open_folders_and_tick_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &fake_dav_tree().await, APP_PASSWORD).await;
+    h.add_dir(&acc, "Books/Notes", false).await;
+    let html = picker(&h, &acc, "Books", &[]).await;
+    // A subfolder row: the checkbox, then a button that opens the folder.
+    let novels = picker_row(&html, ">Novels<");
+    let (tick, open) = (novels.find("<input type=\"checkbox\"").expect(novels), novels.find("class=\"lb-folder\"").expect(novels));
+    assert!(tick < open, "{novels}");
+    let button = &novels[novels[..open].rfind("<button").expect(novels)..];
+    assert!(button.starts_with("<button type=\"button\" class=\"lb-folder\""), "{novels}");
+    assert!(button.contains("data-lb-keep-open") && button.contains("hx-get=\"/integrations/library/picker?"), "{novels}");
+    assert!(button.contains("data-icon=\"folder\""), "{novels}");
+    assert!(!button[..button.find("</button>").unwrap()].contains("<input"), "the checkbox is not in the button: {novels}");
+    // This folder: a tick, no folder icon, nothing to open.
+    let here = picker_row(&html, "This folder");
+    assert!(!here.contains("lb-folder\"") && !here.contains("data-icon=\"folder\""), "{here}");
+    // Already listed: muted note, disabled tick, still opens.
+    let notes = picker_row(&html, ">Notes<");
+    assert!(notes.contains("already listed") && notes.contains(" disabled"), "{notes}");
+    assert!(notes.contains("class=\"lb-folder\""), "{notes}");
+    // The path starts at the account root with a home icon.
+    let crumbs = &html[html.find("aria-label=\"Folder path\"").expect(&html)..];
+    let crumbs = &crumbs[..crumbs.find("</nav>").unwrap()];
+    assert!(crumbs.find("data-icon=\"home\"").expect(crumbs) < crumbs.find("Home").unwrap(), "{crumbs}");
+    // Nothing ticked: no Selected line.
+    assert!(!html.contains("Selected") && !html.contains("lb-tray"), "{html}");
+    // A folder without subfolders says so.
+    let empty = picker(&h, &acc, "Books/Novels/SciFi", &[]).await;
+    assert!(empty.contains("No subfolders here."), "{empty}");
 }
 
 #[tokio::test]
