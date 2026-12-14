@@ -323,7 +323,10 @@ fn provider(method: &str, extras: Vec<Extra>) -> Action {
 
 fn provider_hints() -> Vec<Hint> {
     vec![
-        hint("Could not find provider", "libreboox Companion is not installed, or BOOX froze it. Run setup again."),
+        hint(
+            "Could not find provider",
+            "The libreboox app (the companion) is not installed on the tablet, or BOOX froze it. Run setup again.",
+        ),
         hint("SecurityException", "The companion refused the call: it answers the USB shell only."),
         hint("[ERROR]", "The tablet did not understand the content call command."),
     ]
@@ -352,12 +355,14 @@ fn output_line_ok() -> Check {
 
 fn install(app: AppKind) -> Step {
     let (id, title, who) = match app {
-        AppKind::Companion => ("install-companion", "Install libreboox Companion", "libreboox Companion"),
+        AppKind::Companion => {
+            ("install-companion", "Install the companion (the libreboox app)", "libreboox app (the companion)")
+        }
     };
     let mut s = step(id, title, Action::Install { app, cmd: install_cmd(app) }, output_contains("Success"));
     let incompatible = match app {
         AppKind::Companion => {
-            "The tablet has libreboox Companion signed with a different key. Unenroll in the companion, uninstall it, and set up again."
+            "The tablet has a libreboox app (the companion) signed with a different key. Press Unenroll in it, uninstall it, and set up again."
         }
     };
     s.hints = vec![
@@ -370,14 +375,14 @@ fn install(app: AppKind) -> Step {
         ),
         hint("INSTALL_FAILED_INSUFFICIENT_STORAGE", "The tablet is out of space. Free some space, then start again."),
         hint("No such file", "The APK did not reach the tablet. Check the cable, then start again."),
-        hint("Failure [", &format!("Android refused to install {who}.")),
+        hint("Failure [", &format!("Android refused to install the {who}.")),
     ];
     s
 }
 
 fn enable(app: AppKind) -> Step {
     let (id, title) = match app {
-        AppKind::Companion => ("enable-companion", "Make sure BOOX has not frozen libreboox Companion"),
+        AppKind::Companion => ("enable-companion", "Make sure BOOX has not frozen the companion (the libreboox app)"),
     };
     let pkg = app.package();
     let mut s = step(id, title, shell(unfreeze(pkg)), line_ok(enabled_check(pkg)));
@@ -440,9 +445,12 @@ fn provision(public_url: &str) -> Step {
         hint("reason=busy", "The companion is busy with another operation. Wait a minute, then start again."),
         hint(
             "forgotten=true",
-            "libreboox no longer knows this tablet. Open libreboox Companion on the tablet, press Unenroll, then run setup again.",
+            "libreboox no longer knows this tablet. Open the libreboox app on the tablet (the companion), press Unenroll, then run setup again.",
         ),
-        hint("reason=needs-unenroll", "Open libreboox Companion on the tablet, press Unenroll, then run setup again."),
+        hint(
+            "reason=needs-unenroll",
+            "Open the libreboox app on the tablet (the companion), press Unenroll, then run setup again.",
+        ),
         hint("state=idle", "The companion stopped before it connected. Run setup again."),
         // `reason=powersync-installed` and the connection's `failed:error_uninstall_powersync`.
         hint("powersync", "PowerSync is installed on the tablet. Uninstall it, then run setup again."),

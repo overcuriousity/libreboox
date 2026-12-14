@@ -7,7 +7,7 @@
 # URL is your libreboox (https://libreboox.example.org). The setup code comes from libreboox:
 # Devices, Set up tablet; it is valid for 30 minutes. The first form keeps the code out of the
 # process list. With two arguments the second is the mode when it is setup or update, else the
-# setup code. To go back, use Unenroll in libreboox Companion on the tablet, then uninstall it.
+# setup code. To go back, use Unenroll in the libreboox app (the companion) on the tablet, then uninstall it.
 #
 # The script runs the step list libreboox serves and reports each step back. It needs adb (Google's
 # Android SDK Platform-Tools), curl and the usual POSIX tools; it installs nothing on this computer
@@ -491,11 +491,11 @@ done
 say ""
 case $MODE in
 setup) say "Done: the tablet is set up and restarts now." ;;
-update) say "Done: libreboox Companion is updated and the tablet restarts now." ;;
+update) say "Done: the companion (the libreboox app) is updated and the tablet restarts now." ;;
 esac
-say "After the restart libreboox Companion switches USB debugging off. If the companion shows"
+say "After the restart the companion switches USB debugging off. If the libreboox app shows"
 say "\"USB debugging is still on\", turn it off in Settings, Developer options."
 if [ "$SIGNED_IN" = 0 ]; then
     say "The tablet did not sign in to libreboox within 5 minutes. Check that it is on Wi-Fi, then open"
-    say "libreboox Companion on the tablet to see what it says."
+    say "the libreboox app (the companion) on the tablet to see what it says."
 fi

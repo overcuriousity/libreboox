@@ -246,7 +246,7 @@ After the switch these paths answer 404 and show up under Requests as refused or
 
 ## 7. Tablet apps
 
-The USB setup installs **libreboox Companion**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh --system` writes sets it (for a kept config or a user install it prints the line to add), and the default is `/usr/local/share/libreboox/companion.apk`. If the companion cannot be put in place, the installer warns and prints the command that finishes the job. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
+The USB setup installs **libreboox Companion**, the companion app; on the tablet it is named **libreboox**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh --system` writes sets it (for a kept config or a user install it prints the line to add), and the default is `/usr/local/share/libreboox/companion.apk`. If the companion cannot be put in place, the installer warns and prints the command that finishes the job. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
 
 **Integrations, Tablet, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start. A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
 
@@ -341,7 +341,7 @@ Passing the code in the environment keeps it out of the process list. The form `
 
 **Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update the companion**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
-**Going back.** There is one way back, in the companion: **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and removes the device from libreboox. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
+**Going back.** There is one way back, in the libreboox app on the tablet (the companion): **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and removes the device from libreboox. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
 
 **If the tablet does not connect:**
 
@@ -352,8 +352,8 @@ Passing the code in the environment keeps it out of the process list. The form `
 | Linux: access denied | Add the udev rule below, then unplug and plug the tablet in again. |
 | Nothing happens after choosing the tablet | It waits for Allow on the tablet's screen. If the prompt never came, switch USB debugging off and on. |
 | "USB debugging is still on" | Turn it off in Developer options. |
-| Companion is "not installed" or frozen | BOOX froze it. Run setup again; it enables the companion. |
-| "Open libreboox Companion on the tablet, press Unenroll" | The companion holds a leftover or broken connection (or libreboox no longer knows the tablet). Press **Unenroll** in the companion, then run setup again. |
+| "The libreboox app (the companion) is not installed …" or frozen | BOOX froze it. Run setup again; it enables the companion. |
+| "Open the libreboox app on the tablet (the companion), press Unenroll" | The companion holds a leftover or broken connection (or libreboox no longer knows the tablet). Press **Unenroll** in the companion, then run setup again. |
 | "PowerSync is installed" | Uninstall PowerSync (Settings, Apps), then run setup again. |
 | The restart failed | The tablet stayed on. Restart it by hand; the companion switches USB debugging off after that. |
 
@@ -402,7 +402,7 @@ If the blocker runs on the tablet in Android's VPN slot, choose "always-on VPN" 
 libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately:
 
 1. If you block BOOX hosts (section 10), switch the blocking off.
-2. Open libreboox Companion on the tablet and press **Unenroll**. The stock BOOX settings (the cluster entry) come back and libreboox removes the device.
+2. Open the libreboox app on the tablet (the companion) and press **Unenroll**. The stock BOOX settings (the cluster entry) come back and libreboox removes the device.
 3. Update the firmware in the tablet's settings, the BOOX way.
 4. Set the tablet up again over USB (section 9: Devices, **Set up tablet**). If it shows up as a new device row, **Remove** the old one.
 5. Switch the blocking on again.
