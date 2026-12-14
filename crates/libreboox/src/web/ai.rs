@@ -50,6 +50,8 @@ const PICK: &str = "Choose a model from the list.";
 /// Placeholders a prompt template may hold, listed once on the page.
 const PLACEHOLDERS: &str = "{author} {book} {text} {lang} {words}";
 
+mod prompts;
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route(PAGE, get(page).post(save_models))
@@ -60,8 +62,12 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/ai/models", post(add_model))
         .route("/integrations/ai/models/{id}/remove", post(remove_model))
         .route("/integrations/ai/models/{id}/default", post(make_default))
-        .route("/integrations/ai/prompts", post(save_prompt))
+        .route("/integrations/ai/prompts", post(add_prompt))
+        .route("/integrations/ai/prompts/preview", post(preview))
+        .route("/integrations/ai/prompts/{name}", post(edit_prompt))
         .route("/integrations/ai/prompts/{name}/remove", post(remove_prompt))
+        .route("/integrations/ai/builtin/{id}", post(save_builtin))
+        .route("/integrations/ai/builtin/{id}/reset", post(reset_builtin))
         .route("/integrations/ai/restore/{token}", post(restore))
         .route("/integrations/ai/capture", post(capture_turn))
         .route("/integrations/ai/capture/delete", post(capture_delete))
@@ -202,6 +208,10 @@ struct Draft {
     add: Option<AddForm>,
     model: Option<ModelForm>,
     prompt: Option<PromptForm>,
+    /// An own prompt's refused Edit: its name and the form.
+    edit: Option<(String, PromptForm)>,
+    /// A built-in prompt's refused Change: its id and the text.
+    builtin: Option<(String, String)>,
     /// Form name → message.
     errors: Vec<(String, String)>,
 }
@@ -246,9 +256,7 @@ struct View {
     models: Vec<ModelRow>,
     model: ModelForm,
     upstream: Html,
-    prompts: Vec<Prompt>,
-    prompt: PromptForm,
-    placeholders: &'static str,
+    prompts: Html,
     errors: Vec<(String, String)>,
     capture: Html,
 }
@@ -297,6 +305,7 @@ fn endpoint_state(st: &AppState, e: &AiEndpoint) -> Html {
 async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
     let integ = st.settings.current();
     let ai = &integ.ai;
+    let prompts_html = Html::render(&prompts::view(st, ai, &d).await?);
     let mut endpoints = Vec::with_capacity(ai.endpoints.len());
     for e in &ai.endpoints {
         endpoints.push(EndpointRow {
@@ -349,9 +358,7 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
             .collect(),
         model,
         upstream,
-        prompts: ai.prompts.clone(),
-        prompt: d.prompt.unwrap_or_else(|| PromptForm { scene: "conversation".into(), ..PromptForm::default() }),
-        placeholders: PLACEHOLDERS,
+        prompts: prompts_html,
         errors: d.errors,
         capture: capture_section(st, false),
     })
@@ -615,7 +622,7 @@ async fn remove_model(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<Stri
     removed(&st, &label, Removed::Model(model, index)).await
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, Clone)]
 struct PromptForm {
     #[serde(default)]
     name: String,
@@ -627,16 +634,15 @@ struct PromptForm {
     template: String,
 }
 
-/// Adds a prompt, or replaces the one with the same name in place.
-async fn save_prompt(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<PromptForm>) -> Result<Response, Error> {
-    let name = f.name.trim().to_owned();
+/// A prompt from the form: `name` given, title defaults to the name, scene to `conversation`.
+/// `None` without a template.
+fn prompt_from(name: &str, f: &PromptForm) -> Option<Prompt> {
     if name.is_empty() || f.template.trim().is_empty() {
-        let d = Draft { prompt: Some(f), ..Draft::error("prompt", "Enter a name and a template.") };
-        return answer(&st, d, vec![]).await;
+        return None;
     }
-    let p = Prompt {
+    Some(Prompt {
         title: match f.title.trim() {
-            "" => name.clone(),
+            "" => name.to_owned(),
             t => t.to_owned(),
         },
         scene: match f.scene.trim() {
@@ -644,20 +650,127 @@ async fn save_prompt(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<Prompt
             s => s.to_owned(),
         },
         template: f.template.clone(),
-        name,
+        name: name.to_owned(),
+    })
+}
+
+/// Adds a prompt. A name that exists is refused: an existing prompt is changed with its Edit.
+async fn add_prompt(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<PromptForm>) -> Result<Response, Error> {
+    let name = f.name.trim().to_owned();
+    let Some(p) = prompt_from(&name, &f) else {
+        let d = Draft { prompt: Some(f), ..Draft::error("prompt", "Enter a name and a template.") };
+        return answer(&st, d, vec![]).await;
     };
-    let result = st
-        .settings
-        .update(&st.store, |i| match i.ai.prompts.iter_mut().find(|o| o.name == p.name) {
-            Some(o) => *o = p,
-            None => i.ai.prompts.push(p),
-        })
-        .await;
+    if st.settings.current().ai.prompts.iter().any(|o| o.name == name) {
+        let msg = format!("A prompt named {name} exists already. Change it with its Edit.");
+        return answer(&st, Draft { prompt: Some(f), ..Draft::error("prompt", msg) }, vec![]).await;
+    }
+    let result = st.settings.update(&st.store, |i| i.ai.prompts.push(p)).await;
     if let Err(e) = result {
         let d = Draft { prompt: Some(f), ..Draft::default() }.refused("prompt", e)?;
         return answer(&st, d, vec![]).await;
     }
-    answer(&st, Draft::default(), vec![done("Saved.".into())]).await
+    answer(&st, Draft::default(), vec![done(format!("Added {name}."))]).await
+}
+
+/// Changes an own prompt's title, scene and template in place; its name stays.
+async fn edit_prompt(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    Path(name): Path<String>,
+    Form(f): Form<PromptForm>,
+) -> Result<Response, Error> {
+    if !st.settings.current().ai.prompts.iter().any(|o| o.name == name) {
+        return Err(not_found());
+    }
+    let form = format!("prompt-{name}");
+    let Some(p) = prompt_from(&name, &f) else {
+        let d = Draft { edit: Some((name, f)), ..Draft::error(form, "Enter a template.") };
+        return answer(&st, d, vec![]).await;
+    };
+    let result = st
+        .settings
+        .update(&st.store, |i| {
+            if let Some(o) = i.ai.prompts.iter_mut().find(|o| o.name == p.name) {
+                *o = p;
+            }
+        })
+        .await;
+    if let Err(e) = result {
+        let d = Draft { edit: Some((name, f)), ..Draft::default() }.refused(form, e)?;
+        return answer(&st, d, vec![]).await;
+    }
+    answer(&st, Draft::default(), vec![done(format!("Saved {name}."))]).await
+}
+
+#[derive(Deserialize, Default)]
+struct TemplateForm {
+    #[serde(default)]
+    template: String,
+}
+
+fn builtin_entry(id: &str) -> Result<&'static crate::ai::prompt::Builtin, Error> {
+    crate::ai::prompt::EDITABLE.iter().find(|b| b.id == id).ok_or_else(not_found)
+}
+
+/// Saves the owner's text for a built-in prompt. The built-in text itself is saved as no change.
+async fn save_builtin(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    Path(id): Path<String>,
+    Form(f): Form<TemplateForm>,
+) -> Result<Response, Error> {
+    let b = builtin_entry(&id)?;
+    let form = format!("builtin-{id}");
+    if f.template.trim().is_empty() {
+        let d = Draft { builtin: Some((id, f.template)), ..Draft::error(form, "Enter a template.") };
+        return answer(&st, d, vec![]).await;
+    }
+    let same = f.template.trim() == b.text;
+    let text = f.template.clone();
+    let result = st
+        .settings
+        .update(&st.store, |i| {
+            if same {
+                i.ai.builtin.remove(b.id);
+            } else {
+                i.ai.builtin.insert(b.id.to_owned(), text);
+            }
+        })
+        .await;
+    if let Err(e) = result {
+        let d = Draft { builtin: Some((id, f.template)), ..Draft::default() }.refused(form, e)?;
+        return answer(&st, d, vec![]).await;
+    }
+    let msg = if same { format!("{} uses the built-in text.", b.label) } else { format!("Saved {}.", b.label) };
+    answer(&st, Draft::default(), vec![done(msg)]).await
+}
+
+/// Drops the owner's text for a built-in prompt, with Undo.
+async fn reset_builtin(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+    let b = builtin_entry(&id)?;
+    let Some(text) = st.settings.current().ai.builtin.get(b.id).cloned() else {
+        return answer(&st, Draft::default(), vec![]).await;
+    };
+    st.settings.update(&st.store, |i| _ = i.ai.builtin.remove(b.id)).await?;
+    let token = format!("{}{}", new_id(), new_id());
+    prune(&st);
+    st.ai
+        .removed
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(token.clone(), (Instant::now(), Removed::Builtin(b.id.to_owned(), text)));
+    let undo = Button::default("Undo")
+        .attrs(HxAttrs::post(format!("/integrations/ai/restore/{token}")).target("#ai-settings").swap("outerHTML"));
+    let notice = Notice::success(format!("{} uses the built-in text again", b.label))
+        .action(undo)
+        .autohide(oc_kit::trash::UNDO_MS);
+    answer(&st, Draft::default(), vec![notice]).await
+}
+
+/// The preview of a template being typed (see `prompts`).
+async fn preview(_ctx: Ctx, Form(f): Form<TemplateForm>) -> Result<Response, Error> {
+    Ok(Html::render(&prompts::PreviewView { text: prompts::preview(&f.template) }).into_response())
 }
 
 async fn remove_prompt(State(st): State<AppState>, _ctx: Ctx, Path(name): Path<String>) -> Result<Response, Error> {
@@ -705,6 +818,12 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String
                     t.default = t.default && !i.ai.tablet_models.iter().any(|o| o.default);
                     let at = at.min(i.ai.tablet_models.len());
                     i.ai.tablet_models.insert(at, t);
+                }
+            }
+            Removed::Builtin(id, text) => {
+                there = i.ai.builtin.contains_key(&id);
+                if !there {
+                    i.ai.builtin.insert(id, text);
                 }
             }
             Removed::Prompt(p, at) => {

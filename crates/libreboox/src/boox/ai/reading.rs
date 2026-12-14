@@ -1,12 +1,14 @@
 //! The reading assistant `POST service/ai/reading` (R§2): `init` enveloped, `chat` and `highlight`
 //! streamed.
 //!
-//! - `Action:"init"` (a Retrofit call, not streamed) answers `ok({"systemPrompt": s})`: the built-in
-//!   `reading` template with the book's author and name. The tablet stores it and sends it back as
-//!   `SystemInfo`. No upstream call.
+//! - `Action:"init"` (a Retrofit call, not streamed) answers `ok({"systemPrompt": s})`: the
+//!   `reading` prompt (the owner's text if changed) with the book's author and name. The tablet
+//!   stores it and sends it back as `SystemInfo`. No upstream call.
 //! - Any other action is a question (`chat`, or `highlight` with `HighlightText`), streamed as NDJSON:
-//!   - system = `SystemInfo`, else the owner prompt named by `Scene` (`HighlightType` for
-//!     `highlight`), else the built-in `reading` template; then the `Options` language and length
+//!   - system = the owner prompt named by `Scene` (`HighlightType` for `highlight`), else the
+//!     `reading` prompt (`prompt::resolve`), rendered now; `SystemInfo` is ignored: it is the
+//!     tablet's copy of an earlier `init` answer and would keep an old prompt after the owner
+//!     changed it (the AI page shows what is sent); then the `Options` language and length
 //!     hint; then `BookContent`, cut to `ContextWindow` characters (32 000 when missing or not a
 //!     number);
 //!   - then `HistoryMessages` (roles `user` and `assistant` only, the last 40);
@@ -41,6 +43,7 @@ use super::{MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, limit, not_set_up, ok,
 use crate::ai::client::{AiError, ChatRequest, Content, Message, Part, Role};
 use crate::ai::jobs::new_id;
 use crate::ai::prompt::{self, Vars};
+use crate::ai::seen::{self, Kind};
 use crate::ai::upstream;
 use crate::app::AppState;
 use crate::settings::Feature;
@@ -111,7 +114,9 @@ async fn init(st: &AppState, params: &Value) -> Response {
         Err(e) => return super::internal(ROUTE, super::error_kind(&e)),
     }
     let (a, book) = (author(params), text(params, "BookName"));
-    let s = prompt::render(prompt::builtin("reading"), &Vars { author: &a, book: &book, ..Vars::default() });
+    let integ = st.settings.current();
+    let template = prompt::base(&integ.ai, "reading").template();
+    let s = prompt::render(template, &Vars { author: &a, book: &book, ..Vars::default() });
     ok(json!({"systemPrompt": s}))
 }
 
@@ -138,25 +143,14 @@ impl Question {
 
 /// The system text for a question (see the module docs).
 fn system_text(st: &AppState, body: &Value, params: &Value, q: &Question) -> String {
-    let own = text(params, "SystemInfo");
     let (a, book) = (author(params), text(params, "BookName"));
-    let mut s = if own.trim().is_empty() {
-        let name = if q.action == "highlight" && !q.highlight_type.is_empty() { &q.highlight_type } else { &q.scene };
-        let integ = st.settings.current();
-        let template = integ
-            .ai
-            .prompts
-            .iter()
-            .find(|p| !name.is_empty() && &p.name == name)
-            .map_or_else(|| prompt::builtin("reading").to_owned(), |p| p.template.clone());
-        let vars = Vars { author: &a, book: &book, text: &q.highlight_text, ..Vars::default() };
-        prompt::render(&template, &vars)
-    } else {
-        own
-    };
+    let name = if q.action == "highlight" && !q.highlight_type.is_empty() { &q.highlight_type } else { &q.scene };
+    let integ = st.settings.current();
+    let template = prompt::resolve(&integ.ai, name, "reading").template();
+    let vars = Vars { author: &a, book: &book, text: &q.highlight_text, ..Vars::default() };
+    let mut s = prompt::render(template, &vars);
     let options = body.get("Options").cloned().unwrap_or(Value::Null);
-    let words = options.get("WordCount").and_then(Value::as_u64).map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
-    let hint = prompt::lang_hint(&text(&options, "Lang"), words);
+    let hint = prompt::lang_hint(&text(&options, "Lang"));
     if !hint.is_empty() {
         s.push_str("\n\n");
         s.push_str(&hint);
@@ -277,6 +271,8 @@ async fn ask(st: &AppState, body: &Value, params: &Value) -> Response {
         texts,
         follow_up: flag(params, "EnableFollowUp"),
     };
+    seen::record(&st.store, Kind::ReadingScene, &q.scene).await;
+    seen::record(&st.store, Kind::Highlight, &q.highlight_type).await;
     let system = system_text(st, body, params, &q);
     let user = if has_image { Content::Parts(parts) } else { Content::Text(q.texts.join("\n")) };
     let mut messages = vec![Message { role: Role::System, content: Content::Text(system) }];

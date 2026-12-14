@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::{ok, today};
+use crate::ai::seen::{self, Kind};
 use crate::app::AppState;
 use crate::settings::Feature;
 
@@ -93,7 +94,12 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
     let q = query(&req);
     match key {
         "/service/ai/modelConfig" => model_config(st, &q),
-        "/ai/prompt/list" => prompt_list(st, &q),
+        "/ai/prompt/list" => {
+            if let Some((_, scene)) = q.iter().find(|(k, _)| k == "scene") {
+                seen::record(&st.store, Kind::ListScene, scene).await;
+            }
+            prompt_list(st, &q)
+        }
         _ => today(st, req.method(), req.uri().path()).await,
     }
 }

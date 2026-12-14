@@ -541,8 +541,8 @@ async fn receive(st: &AppState, mp: Result<Multipart, MultipartRejection>, flag:
 
 /// A part summary is at most this many tokens, so the reduce prompt stays bounded (40 parts).
 pub const PART_TOKENS: u32 = 1024;
-const PART_PROMPT: &str = "You summarise one part of a book. Write a concise summary of this part: its events, ideas and arguments in order, naming any chapter titles it contains.";
-const BOOK_PROMPT: &str = "You summarise books. Answer with one JSON object and nothing else, in this form: {\"summary\": \"…\", \"key_points\": [\"…\"], \"chapters\": [{\"title\": \"…\", \"chapter_summary\": \"…\"}], \"follow_up_questions\": [\"…\", \"…\", \"…\"]}. summary: a few paragraphs about the whole book. key_points: its main points. chapters: each chapter in order, with a short summary. follow_up_questions: exactly three questions a reader might ask next.";
+pub(crate) const PART_PROMPT: &str = "You summarise one part of a book. Write a concise summary of this part: its events, ideas and arguments in order, naming any chapter titles it contains.";
+pub(crate) const BOOK_PROMPT: &str = "You summarise books. Answer with one JSON object and nothing else, in this form: {\"summary\": \"…\", \"key_points\": [\"…\"], \"chapters\": [{\"title\": \"…\", \"chapter_summary\": \"…\"}], \"follow_up_questions\": [\"…\", \"…\", \"…\"]}. summary: a few paragraphs about the whole book. key_points: its main points. chapters: each chapter in order, with a short summary. follow_up_questions: exactly three questions a reader might ask next.";
 
 /// The job: text, summary, and the stored result `{content, usage}`; the error is the sentence
 /// the tablet shows.
@@ -596,7 +596,7 @@ async fn summarise(st: &AppState, text: &str, lang: &str, name: &str) -> Result<
         let joined = summaries.iter().enumerate().map(|(i, s)| format!("Part {}:\n{s}", i + 1)).collect::<Vec<_>>();
         format!("Book: {name}\nSummaries of its parts, in order:\n\n{}", joined.join("\n\n"))
     };
-    let system = match prompt::lang_hint(lang, 0) {
+    let system = match prompt::lang_hint(lang) {
         h if h.is_empty() => BOOK_PROMPT.to_owned(),
         h => format!("{BOOK_PROMPT} {h}"),
     };

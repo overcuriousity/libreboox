@@ -49,6 +49,12 @@ struct In {
     text_list: Vec<String>,
 }
 
+/// The system message: from `source` (empty: the detected language) to `target`.
+pub(crate) fn system(source: &str, target: &str) -> String {
+    let from = if source.is_empty() { "the detected language" } else { source };
+    format!("Translate the user's text from {from} to {target}. Return only the translation.")
+}
+
 /// What one request translates and how.
 struct Job {
     items: Vec<String>,
@@ -59,8 +65,7 @@ struct Job {
 
 impl Job {
     fn request(&self, model: &str, text: &str) -> ChatRequest {
-        let from = if self.source.is_empty() { "the detected language" } else { &self.source };
-        let system = format!("Translate the user's text from {from} to {}. Return only the translation.", self.target);
+        let system = system(&self.source, &self.target);
         ChatRequest {
             model: model.to_owned(),
             messages: vec![

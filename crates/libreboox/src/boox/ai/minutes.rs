@@ -49,7 +49,7 @@ struct MinutesIn {
 }
 
 /// The system message for the selected `keys` (unknown keys are ignored; none selected: summary).
-fn system(keys: &[String], lang: &str) -> String {
+pub(crate) fn system(keys: &[String], lang: &str) -> String {
     let mut frags: Vec<&str> = keys.iter().filter_map(|k| fragment(k)).collect();
     if frags.is_empty() {
         frags.push("Start with a short summary of the meeting.");

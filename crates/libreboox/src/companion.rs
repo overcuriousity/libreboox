@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::boox::{cluster, envelope};
+use crate::reference;
 
 const BODY_MAX: usize = 64 * 1024;
 
@@ -30,8 +31,8 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
         return envelope::fail(StatusCode::NOT_FOUND);
     };
     let allowed = match route {
-        "enroll" | "revoke" => Method::POST,
-        "endpoints" | "status" => Method::GET,
+        "enroll" | "revoke" | "probe" => Method::POST,
+        "endpoints" | "status" | "reference" => Method::GET,
         _ => return envelope::fail(StatusCode::NOT_FOUND),
     };
     if method != allowed {
@@ -53,8 +54,28 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
         }))
         .into_response(),
         "status" => Json(json!({"deviceId": device, "summary": "connected"})).into_response(),
+        "reference" => Json(reference::request()).into_response(),
+        "probe" => probe(st, &device, req).await,
         _ => revoke(st, &device).await,
     }
+}
+
+/// Stores what the companion measured and answers the judged rows, for the companion to show.
+async fn probe(st: &AppState, device: &str, req: Request) -> Response {
+    let Ok(bytes) = to_bytes(req.into_body(), BODY_MAX).await else {
+        return envelope::fail(StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    let Ok(report) = serde_json::from_slice::<reference::Report>(&bytes) else {
+        return envelope::fail(StatusCode::BAD_REQUEST);
+    };
+    if !report.check() {
+        return envelope::fail(StatusCode::BAD_REQUEST);
+    }
+    if let Err(e) = reference::save(&st.store, device, &report).await {
+        return internal(&e);
+    }
+    let rows = reference::judge(&st.cfg, &st.settings.current(), st.store.uid(), &st.store.bucket(), Some(&report));
+    Json(json!({"rows": rows})).into_response()
 }
 
 async fn revoke(st: &AppState, device: &str) -> Response {

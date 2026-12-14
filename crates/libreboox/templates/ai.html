@@ -94,34 +94,6 @@
     </details>
     {%- endif %}
   </section>
-  <section class="oc-stack" aria-labelledby="ai-prompts">
-    <h2 class="oc-text-section" id="ai-prompts">Prompts</h2>
-    {%- if prompts.is_empty() %}
-    <div class="oc-empty"><p>None yet.</p></div>
-    {%- else %}
-    <ul class="oc-list lb-list" role="list">
-    {%- for p in prompts %}
-      <li class="oc-list__item">
-        <div class="oc-list__main">
-          <span class="oc-list__title oc-mono">{{ p.name }}</span>
-          <span class="oc-secondary lb-break">{% if !p.title.is_empty() %}{{ p.title }} · {% endif %}Scene <span class="oc-mono">{{ p.scene }}</span></span>
-        </div>
-        <span class="oc-row lb-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/prompts/{{ p.name }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span>
-      </li>
-    {%- endfor %}
-    </ul>
-    {%- endif %}
-    <details{% if self.has_err("prompt") %} open{% endif %}>
-      <summary>Add or replace a prompt</summary>
-      <form class="oc-form" hx-post="/integrations/ai/prompts" hx-target="#ai-settings" hx-swap="outerHTML">
-        <div class="oc-field"><label for="ai-prompt-name">Name</label><input class="oc-input oc-mono" id="ai-prompt-name" name="name" value="{{ prompt.name }}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-prompt-name-hint"><span class="oc-secondary" id="ai-prompt-name-hint">An existing name is replaced.</span></div>
-        <div class="oc-field"><label for="ai-prompt-title">Title</label><input class="oc-input" id="ai-prompt-title" name="title" value="{{ prompt.title }}" maxlength="200" autocomplete="off"></div>
-        <div class="oc-field"><label for="ai-prompt-scene">Scene</label><input class="oc-input oc-mono" id="ai-prompt-scene" name="scene" value="{{ prompt.scene }}" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
-        <div class="oc-field"><label for="ai-prompt-template">Template</label><textarea class="oc-input" id="ai-prompt-template" name="template" required aria-describedby="ai-prompt-placeholders">{{ prompt.template }}</textarea><span class="oc-secondary" id="ai-prompt-placeholders">Placeholders: <span class="oc-mono">{{ placeholders }}</span></span></div>
-        {%- if let Some(e) = self.err("prompt") %}{{ e }}{% endif %}
-        <div class="oc-form__actions"><button type="submit" class="oc-btn">Save prompt</button></div>
-      </form>
-    </details>
-  </section>
+  {{ prompts }}
   {{ capture }}
 </div>

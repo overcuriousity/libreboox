@@ -92,3 +92,23 @@ section .oc-empty { padding-block: 0; }
   background: none; border: 0; padding: 0 var(--space-1); font: inherit; color: var(--color-fg-secondary);
   cursor: pointer; min-width: 2.75rem; min-height: 2.75rem;
 }
+
+/* A prompt's text as sent: kept as written, wrapped, in a quiet box. */
+.lb-prompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.875em;
+}
+
+/* The tablet reference: the area cell spans its items, its keywords on their own line. */
+.lb-ref th[scope="rowgroup"] { vertical-align: top; text-align: left; font-weight: 600; width: 8rem; min-width: 7rem; white-space: normal; }
+.lb-ref td { white-space: normal; overflow-wrap: anywhere; }
+.lb-ref td.lb-wrap { min-width: 7rem; max-width: 11rem; }
+.lb-ref td.lb-via { overflow-wrap: normal; }
+.lb-ref td:last-child { white-space: nowrap; }
+.lb-ref .lb-setby { display: block; font-weight: normal; overflow-wrap: anywhere; }

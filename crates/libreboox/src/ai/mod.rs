@@ -11,6 +11,7 @@ pub mod cloud_config;
 pub mod extract;
 pub mod jobs;
 pub mod prompt;
+pub mod seen;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -55,6 +56,8 @@ pub(crate) enum Removed {
     Endpoint(AiEndpoint, usize, Option<String>),
     Model(TabletModel, usize),
     Prompt(Prompt, usize),
+    /// A built-in prompt's id and the owner's text it had.
+    Builtin(String, String),
 }
 
 /// A model list is used this long (seconds) before the AI page asks the endpoint again.

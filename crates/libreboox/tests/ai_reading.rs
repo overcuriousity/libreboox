@@ -251,10 +251,15 @@ async fn book_content_trimmed_to_context_window() {
     let h = AiHarness::new(dir.path(), Some(&fake)).await;
     fake.script(sse(&["x"]));
     let book = format!("abcdefghij{}", "Z".repeat(90));
-    let params = json!({"ContextWindow": "10", "BookContent": book, "SystemInfo": "Own system prompt."});
+    h.st.settings
+        .update(&h.st.store, |i| _ = i.ai.builtin.insert("reading".into(), "Own system prompt.".into()))
+        .await
+        .unwrap();
+    let params = json!({"ContextWindow": "10", "BookContent": book, "SystemInfo": "Stale tablet copy."});
     stream(&h, &chat_body(params, ask("Q"))).await;
     let system = messages(&fake, 0)[0]["content"].as_str().unwrap().to_owned();
-    assert!(system.starts_with("Own system prompt."), "{system}");
+    assert!(system.starts_with("Own system prompt."), "the owner's reading text, not SystemInfo: {system}");
+    assert!(!system.contains("Stale tablet copy."), "{system}");
     assert!(system.contains("abcdefghij") && !system.contains('Z'), "{system}");
 
     // A missing or non-numeric window keeps 32 000 characters.
@@ -516,7 +521,8 @@ async fn history_roles_filtered_and_capped() {
         })
         .collect();
     hist.push(json!({"role": "tool", "content": "t"}));
-    let mut body = chat_body(json!({"SystemInfo": "S"}), ask("now"));
+    h.st.settings.update(&h.st.store, |i| _ = i.ai.builtin.insert("reading".into(), "S".into())).await.unwrap();
+    let mut body = chat_body(json!({}), ask("now"));
     body["HistoryMessages"] = Value::Array(hist);
     stream(&h, &body).await;
     let m = messages(&fake, 0);
@@ -543,4 +549,47 @@ async fn empty_answer_ends_with_empty_lists() {
         assert!(res_list(l).is_empty(), "{l}");
     }
     assert_eq!(fake.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn owner_reading_text_and_scene_prompts_are_used_and_names_recorded() {
+    use libreboox::ai::seen::{self, Kind};
+    use libreboox::settings::Prompt;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    h.st.settings
+        .update(&h.st.store, |i| {
+            i.ai.builtin.insert("reading".into(), "Mine: {book} by {author}.".into());
+            i.ai.prompts.push(Prompt {
+                name: "explain".into(),
+                title: "Explain".into(),
+                scene: "conversation".into(),
+                template: "Explain {text} from {book}.".into(),
+            });
+        })
+        .await
+        .unwrap();
+    // init hands out the owner's reading text.
+    let (_, v) =
+        h.json(Method::POST, URI, &json!({"Action": "init", "Params": {"Author": "A", "BookName": "B"}})).await;
+    assert_eq!(v["data"]["systemPrompt"], "Mine: B by A.");
+
+    // A question with a scene the owner named a prompt after gets that prompt.
+    fake.script(sse(&["x"]));
+    let params = json!({"Scene": "explain", "BookName": "B", "EnableFollowUp": false});
+    stream(&h, &chat_body(params, ask("Q"))).await;
+    let system = messages(&fake, 0)[0]["content"].as_str().unwrap().to_owned();
+    assert!(system.starts_with("Explain  from B."), "{system}");
+    // Highlight type names a prompt that does not exist: the owner's reading text.
+    fake.script(sse(&["x"]));
+    let mut body = chat_body(json!({"HighlightType": "bad name!", "BookName": "B", "EnableFollowUp": false}), ask("Q"));
+    body["Action"] = json!("highlight");
+    stream(&h, &body).await;
+    let system = messages(&fake, 1)[0]["content"].as_str().unwrap().to_owned();
+    assert!(system.starts_with("Mine: B by ."), "{system}");
+
+    let scenes = seen::list(&h.st.store, Kind::ReadingScene).await.unwrap();
+    assert_eq!(scenes.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), ["explain"]);
+    assert!(seen::list(&h.st.store, Kind::Highlight).await.unwrap().is_empty(), "unfit names are not kept");
 }

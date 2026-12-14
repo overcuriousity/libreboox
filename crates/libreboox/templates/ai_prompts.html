@@ -1,0 +1,130 @@
+  <section class="oc-stack" aria-labelledby="ai-prompts">
+    <h2 class="oc-text-section" id="ai-prompts">Prompts</h2>
+    <p class="oc-secondary">The system text each tablet request is answered with. libreboox adds one sentence after it, "Answer in" and the tablet's language; the reading assistant then adds the book's text. Nothing else is added.</p>
+    <p class="oc-secondary">Placeholders: <span class="oc-mono">{{ placeholders }}</span>. {{ sample }}</p>
+
+    <h3 class="oc-label" id="ai-builtin">Built-in prompts</h3>
+    <ul class="oc-list lb-list" role="list" aria-labelledby="ai-builtin">
+    {%- for b in builtins %}
+      <li class="oc-list__item">
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title">{{ b.label }} {{ b.state }}</span>
+          <span class="oc-secondary lb-break">{{ b.used_for }}</span>
+          <details>
+            <summary>Text and preview</summary>
+            <p class="oc-secondary">Template</p>
+            <pre class="lb-prompt">{{ b.text }}</pre>
+            <p class="oc-secondary">Sent as</p>
+            <pre class="lb-prompt">{{ b.preview }}</pre>
+            {%- if b.changed %}
+            <p class="oc-secondary">libreboox's own text</p>
+            <pre class="lb-prompt">{{ b.original }}</pre>
+            {%- endif %}
+          </details>
+          <details{% if self.has_builtin_err(b.id) %} open{% endif %}>
+            <summary>Change</summary>
+            <form class="oc-form" hx-post="/integrations/ai/builtin/{{ b.id }}" hx-target="#ai-settings" hx-swap="outerHTML">
+              <div class="oc-field"><label for="ai-builtin-{{ b.id }}">Template</label><textarea class="oc-input" id="ai-builtin-{{ b.id }}" name="template" rows="6" required aria-describedby="ai-builtin-{{ b.id }}-hint" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-builtin-{{ b.id }}-preview" hx-swap="innerHTML">{{ b.draft }}</textarea><span class="oc-secondary" id="ai-builtin-{{ b.id }}-hint">Placeholders as listed above.</span></div>
+              <p class="oc-secondary">Sent as</p>
+              <div id="ai-builtin-{{ b.id }}-preview" aria-live="polite"><pre class="lb-prompt">{{ b.preview }}</pre></div>
+              {%- if let Some(e) = self.builtin_err(b.id) %}{{ e }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Save {{ b.label }}</button></div>
+            </form>
+          </details>
+        </div>
+        {%- if b.changed %}
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-post="/integrations/ai/builtin/{{ b.id }}/reset" hx-target="#ai-settings" hx-swap="outerHTML">Reset to built-in</button></span>
+        {%- endif %}
+      </li>
+    {%- endfor %}
+    </ul>
+
+    <h3 class="oc-label" id="ai-own">Your prompts</h3>
+    <p class="oc-secondary">A prompt is picked by its name: the tablet sends the name of the prompt chip you tap. It replaces the built-in prompt for that request.</p>
+    {%- if own.is_empty() %}
+    <div class="oc-empty"><p>None yet. Every request uses a built-in prompt.</p></div>
+    {%- else %}
+    <ul class="oc-list lb-list" role="list" aria-labelledby="ai-own">
+    {%- for p in own %}
+      <li class="oc-list__item">
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title"><span class="oc-mono">{{ p.name }}</span> · {{ p.title }}</span>
+          <span class="oc-secondary lb-break">Scene <span class="oc-mono">{{ p.scene }}</span>. {{ p.picked_by }}</span>
+          <details>
+            <summary>Text and preview</summary>
+            <p class="oc-secondary">Template</p>
+            <pre class="lb-prompt">{{ p.template }}</pre>
+            <p class="oc-secondary">Sent as</p>
+            <pre class="lb-prompt">{{ p.preview }}</pre>
+          </details>
+          <details{% if self.has_own_err(p.name) %} open{% endif %}>
+            <summary>Edit</summary>
+            <form class="oc-form" hx-post="/integrations/ai/prompts/{{ p.name }}" hx-target="#ai-settings" hx-swap="outerHTML">
+              <div class="oc-field"><label for="ai-p-{{ p.name }}-title">Title on the tablet</label><input class="oc-input" id="ai-p-{{ p.name }}-title" name="title" value="{{ p.draft_title }}" maxlength="200" autocomplete="off"></div>
+              <div class="oc-field"><label for="ai-p-{{ p.name }}-scene">Scene</label><input class="oc-input oc-mono" id="ai-p-{{ p.name }}-scene" name="scene" value="{{ p.draft_scene }}" maxlength="64" list="ai-scenes" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+              <div class="oc-field"><label for="ai-p-{{ p.name }}-template">Template</label><textarea class="oc-input" id="ai-p-{{ p.name }}-template" name="template" rows="6" required aria-describedby="ai-p-{{ p.name }}-hint" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-p-{{ p.name }}-preview" hx-swap="innerHTML">{{ p.draft_template }}</textarea><span class="oc-secondary" id="ai-p-{{ p.name }}-hint">Placeholders as listed above.</span></div>
+              <p class="oc-secondary">Sent as</p>
+              <div id="ai-p-{{ p.name }}-preview" aria-live="polite"><pre class="lb-prompt">{{ p.preview }}</pre></div>
+              {%- if let Some(e) = self.own_err(p.name) %}{{ e }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Save {{ p.name }}</button></div>
+            </form>
+          </details>
+        </div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/prompts/{{ p.name }}/remove" hx-target="#ai-settings" hx-swap="outerHTML">Remove</button></span>
+      </li>
+    {%- endfor %}
+    </ul>
+    {%- endif %}
+    <details{% if self.has_err("prompt") %} open{% endif %}>
+      <summary>Add a prompt</summary>
+      <form class="oc-form" hx-post="/integrations/ai/prompts" hx-target="#ai-settings" hx-swap="outerHTML">
+        <div class="oc-field"><label for="ai-prompt-name">Name</label><input class="oc-input oc-mono" id="ai-prompt-name" name="name" value="{{ add_name }}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-prompt-name-hint"><span class="oc-secondary" id="ai-prompt-name-hint">Letters, digits, - _ and . only. The name stays once added.</span></div>
+        <div class="oc-field"><label for="ai-prompt-title">Title on the tablet</label><input class="oc-input" id="ai-prompt-title" name="title" value="{{ add_title }}" maxlength="200" autocomplete="off" aria-describedby="ai-prompt-title-hint"><span class="oc-secondary" id="ai-prompt-title-hint">Optional. The name otherwise.</span></div>
+        <div class="oc-field"><label for="ai-prompt-scene">Scene</label><input class="oc-input oc-mono" id="ai-prompt-scene" name="scene" value="{{ add_scene }}" maxlength="64" list="ai-scenes" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-prompt-scene-hint"><span class="oc-secondary" id="ai-prompt-scene-hint">Where the tablet lists it. The list offers the scenes seen from the tablet.</span></div>
+        <div class="oc-field"><label for="ai-prompt-template">Template</label><textarea class="oc-input" id="ai-prompt-template" name="template" rows="6" required aria-describedby="ai-prompt-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-prompt-preview" hx-swap="innerHTML">{{ add_template }}</textarea><span class="oc-secondary" id="ai-prompt-placeholders">Placeholders as listed above.</span></div>
+        <p class="oc-secondary">Sent as</p>
+        <div id="ai-prompt-preview" aria-live="polite"><pre class="lb-prompt">{{ add_preview }}</pre></div>
+        {%- if let Some(e) = self.err("prompt") %}{{ e }}{% endif %}
+        <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add prompt</span></button></div>
+      </form>
+    </details>
+    <datalist id="ai-scenes">
+    {%- for s in scenes %}
+      <option value="{{ s }}"></option>
+    {%- endfor %}
+    </datalist>
+
+    <h3 class="oc-label" id="ai-fixed">Fixed prompts</h3>
+    <p class="oc-secondary">Built into libreboox and not changeable here; shown as sent.</p>
+    <ul class="oc-list lb-list" role="list" aria-labelledby="ai-fixed">
+    {%- for f in fixed %}
+      <li class="oc-list__item">
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title">{{ f.label }}</span>
+          <span class="oc-secondary lb-break">{{ f.used_for }}</span>
+          <details>
+            <summary>Text</summary>
+            <pre class="lb-prompt">{{ f.text }}</pre>
+          </details>
+        </div>
+      </li>
+    {%- endfor %}
+    </ul>
+
+    <h3 class="oc-label" id="ai-seen">Seen from the tablet</h3>
+    <p class="oc-secondary">Names the tablet sent with its requests, and the prompt each one gets now. Name a prompt after one to answer it.</p>
+    {%- if seen.is_empty() %}
+    <div class="oc-empty"><p>Nothing yet. Use the AI on the tablet, then open this page again.</p></div>
+    {%- else %}
+    <div class="oc-table-wrap">
+      <table class="oc-table">
+        <thead><tr><th scope="col">Sent as</th><th scope="col">Value</th><th scope="col">Last</th><th scope="col">Answered with</th></tr></thead>
+        <tbody>
+        {%- for r in seen %}
+          <tr><td>{{ r.what }}</td><td class="oc-mono">{{ r.value }}</td><td>{{ r.at }}</td><td>{{ r.answer }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- endif %}
+  </section>

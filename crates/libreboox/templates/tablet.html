@@ -10,4 +10,53 @@
   </form>
   <p><a href="/integrations/apps">Tablet apps</a> <span class="oc-secondary">The companion the USB setup installs, bundled with this release.</span></p>
   <p class="oc-secondary">Setup changes no network setting. To block BOOX hosts, give your firewall or DNS blocker the <a href="{{ blocklist }}">block list</a> or the <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this server, and switch blocking off before you return the tablet to stock.</p>
+  <section class="oc-stack" aria-labelledby="tab-measured">
+    <h2 class="oc-text-section" id="tab-measured">Measured on the tablet</h2>
+    <p class="oc-secondary">Companion: Troubleshooting → Check connections. Hosts: DNS lookup and a connection to port 443, nothing sent. Via: cluster entry (set from config `public_url`), block list (your blocker), Android setting. Set by: config key, environment variable or web setting.</p>
+    {%- if measured.is_empty() %}
+    <div class="oc-empty"><p>No tablet has sent a measurement yet. Expected:</p></div>
+      <div class="oc-table-wrap">
+        <table class="oc-table lb-ref">
+          <thead><tr><th scope="col">Area</th><th scope="col">Item</th><th scope="col">Via</th><th scope="col">Expected</th><th scope="col">Measured</th><th scope="col">State</th></tr></thead>
+          <tbody>
+          {%- for r in reference %}
+          {%- for l in r.lines %}
+            <tr>{% if loop.first %}<th scope="rowgroup" rowspan="{{ r.lines.len() }}">{{ r.label }}<span class="oc-secondary lb-setby">{{ r.set_by }}</span></th>{% endif %}<td class="oc-mono">{{ l.item }}</td><td class="lb-via">{{ l.via }}</td><td class="oc-mono lb-wrap">{{ l.expected }}</td><td class="oc-mono lb-wrap">{{ l.result }}</td><td>{{ l.badge }}</td></tr>
+          {%- endfor %}
+          {%- endfor %}
+          </tbody>
+        </table>
+      </div>
+    {%- endif %}
+    {%- for m in measured %}
+    <h3 class="oc-label">{{ m.device }}</h3>
+    <p class="oc-secondary">Received {{ m.received }}. {{ m.summary }}</p>
+      <div class="oc-table-wrap">
+        <table class="oc-table lb-ref">
+          <thead><tr><th scope="col">Area</th><th scope="col">Item</th><th scope="col">Via</th><th scope="col">Expected</th><th scope="col">Measured</th><th scope="col">State</th></tr></thead>
+          <tbody>
+          {%- for r in m.rows %}
+          {%- for l in r.lines %}
+            <tr>{% if loop.first %}<th scope="rowgroup" rowspan="{{ r.lines.len() }}">{{ r.label }}<span class="oc-secondary lb-setby">{{ r.set_by }}</span></th>{% endif %}<td class="oc-mono">{{ l.item }}</td><td class="lb-via">{{ l.via }}</td><td class="oc-mono lb-wrap">{{ l.expected }}</td><td class="oc-mono lb-wrap">{{ l.result }}</td><td>{{ l.badge }}</td></tr>
+          {%- endfor %}
+          {%- endfor %}
+          </tbody>
+        </table>
+      </div>
+    {%- endfor %}
+  </section>
+  <section class="oc-stack" aria-labelledby="tab-features">
+    <h2 class="oc-text-section" id="tab-features">Features through libreboox</h2>
+    <p class="oc-secondary">What the tablet reaches through the cluster entry, and how libreboox answers it now.</p>
+    <div class="oc-table-wrap">
+      <table class="oc-table">
+        <thead><tr><th scope="col">Feature</th><th scope="col">Routes</th><th scope="col">Cluster entry</th><th scope="col">Now</th><th scope="col">Set in</th></tr></thead>
+        <tbody>
+        {%- for r in features %}
+          <tr><td>{{ r.f.label }}</td><td class="oc-mono lb-break">{{ r.f.routes }}</td><td class="oc-mono lb-break">{{ r.f.via }}</td><td>{{ r.badge }} {{ r.f.state_text }}</td><td class="lb-break">{{ r.f.set_in }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
