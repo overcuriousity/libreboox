@@ -39,7 +39,6 @@ pub enum Route {
     Blip,
     Oss,
     LogSink,
-    Generate204,
     TemplateHub,
     /// The file name after `/templates/files/`, unchecked.
     TemplateFile(String),
@@ -284,9 +283,6 @@ fn account_route(path: &str) -> bool {
 }
 
 pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> Route {
-    if path == "/generate_204" {
-        return if matches!(*method, Method::GET | Method::HEAD) { Route::Generate204 } else { Route::Unknown };
-    }
     if under(path, "/api/v1/companion") {
         return Route::Companion;
     }
@@ -475,7 +471,7 @@ fn host_allowed(req: &Request, dep: &Deployment) -> bool {
 async fn handle(st: &AppState, route: Route, req: Request) -> Response {
     match route {
         // The body is dropped unread.
-        Route::LogSink | Route::Generate204 => StatusCode::NO_CONTENT.into_response(),
+        Route::LogSink => StatusCode::NO_CONTENT.into_response(),
         Route::Telemetry => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Telemetry).await,
         Route::Refused => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
         Route::Companion => crate::companion::handle(st, req).await,
@@ -527,7 +523,7 @@ mod tests {
             (Method::GET, "/api/v2/users/me", None, a("/users/me")),
             (Method::GET, "/replicate/_blipsync", None, Route::Blip),
             (Method::POST, "/sink/log/anything", None, Route::LogSink),
-            (Method::GET, "/generate_204", None, Route::Generate204),
+            (Method::GET, "/generate_204", None, Route::Unknown),
             (Method::GET, "/templates/hub", None, Route::TemplateHub),
             (Method::PUT, "/q_abc/note/x", None, Route::Oss),
             (Method::GET, "/", Some("OSS a:b"), Route::Oss),
@@ -583,8 +579,6 @@ mod tests {
             (Method::GET, "/auth/sign-in", Some("OSS a:b"), Route::Oss),
             (Method::GET, "/auth/sign-in", Some("Bearer x"), Route::Unknown),
             (Method::GET, "/healthz", None, Route::Unknown),
-            (Method::POST, "/generate_204", None, Route::Unknown),
-            (Method::HEAD, "/generate_204", None, Route::Generate204),
             // The AI routes (Task A4): what `ai::owns` takes, before the table.
             (Method::POST, "/api/1/service/sendMessageWithStream", None, ai_("/service/sendMessageWithStream")),
             (Method::POST, "/api/1/service/ai/meetings/push", None, Route::Refused),

@@ -83,8 +83,13 @@ impl Config {
             && let Ok(keys) = v.deserialize::<std::collections::BTreeMap<String, figment::value::Value>>()
             && let Some(old) = RETIRED_KEYS.iter().find(|k| keys.contains_key(**k))
         {
+            let what = if *old == "templates_dir" {
+                "set it on the Integrations page in the web app"
+            } else {
+                "the tablet keeps BOOX's time server and connectivity check"
+            };
             return Err(Error::Config(format!(
-                "[app] {old} is no longer a config key: set it on the Integrations page in the web app, and remove it from the config file."
+                "[app] {old} is no longer a config key: {what}. Remove it from the config file."
             )));
         }
         let app: AppSettings = match &kit.app {

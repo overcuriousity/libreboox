@@ -272,7 +272,8 @@ async fn overview_lists_four_areas_with_status() {
     assert!(!page.contains("WebDAV folders"), "{page}");
     assert!(page.contains("No templates yet"), "{page}");
     assert!(page.contains("Off"), "the AI state: {page}");
-    assert!(page.contains("Time server and connectivity check · companion not bundled · block list"), "{page}");
+    assert!(page.contains("companion not bundled · block list"), "{page}");
+    assert!(!page.contains("Time server"), "{page}");
     // Forms live on the sub-pages now.
     let main = &page[page.find("id=\"integrations\"").unwrap()..];
     assert!(!main.contains("<form") && !main.contains("tab-ntp"), "{main}");
@@ -295,31 +296,17 @@ async fn overview_lists_four_areas_with_status() {
 }
 
 #[tokio::test]
-async fn tablet_page_saves_ntp_and_captive_portal() {
+/// The tablet keeps BOOX's time server and connectivity check (owner, 2026-12-14): the Tablet page
+/// shows the measurements and the block list, with nothing to set.
+async fn tablet_page_has_nothing_to_set() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/integrations/tablet").await;
-    assert!(page.contains("id=\"tab-captive\"") && page.contains("id=\"tab-ntp\""), "{page}");
+    let main = &page[page.find("id=\"tablet\"").unwrap()..];
+    assert!(!main.contains("<form") && !main.contains("tab-ntp") && !main.contains("tab-captive"), "{main}");
     assert!(page.contains("href=\"/integrations/apps\""), "{page}");
-    let html = h.fragment("/integrations/tablet", &form(&[("captive", "ftp://x.example/"), ("ntp", "")])).await;
-    assert!(html.contains("Use an https address."), "{html}");
-    let html = h.fragment("/integrations/tablet", &form(&[("captive", "http://portal.example/ok"), ("ntp", "")])).await;
-    assert!(html.contains("Use an https address."), "http is refused too: {html}");
-    assert!(html.contains("id=\"tablet\""), "answers the Tablet page: {html}");
-    let html = h.fragment("/integrations/tablet", &form(&[("captive", ""), ("ntp", "ntp.example.org/x")])).await;
-    assert!(html.contains("Enter a host name or address"), "{html}");
-    let html = h
-        .fragment(
-            "/integrations/tablet",
-            &form(&[("captive", "https://portal.example/ok"), ("ntp", "ntp.example.org")]),
-        )
-        .await;
-    assert!(html.contains("Saved."), "{html}");
-    let i = h.settings.current();
-    assert_eq!(i.captive_portal_url.as_ref().map(url::Url::as_str), Some("https://portal.example/ok"));
-    assert_eq!(i.ntp_override.as_deref(), Some("ntp.example.org"));
-    let page = h.page("/integrations/tablet").await;
-    assert!(page.contains("ntp.example.org") && page.contains("ptbtime1.ptb.de"), "{page}");
+    let res = h.post("/integrations/tablet", "captive=&ntp=ntp.example.org").await;
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
 
 #[tokio::test]
@@ -990,13 +977,11 @@ async fn integrations_requires_sign_in() {
         "/integrations/webdav/x/restore",
         "/integrations/templates/upload",
         "/integrations/templates/x.pdf/delete",
-        "/integrations/tablet",
     ] {
         let res = h.post(uri, "label=a&url=http%3A%2F%2Fx%2F&user=u&password=p&ntp=x").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
     assert!(h.settings.current().nextcloud.is_empty());
-    assert_eq!(h.settings.current().ntp_override, None);
 }
 
 #[tokio::test]

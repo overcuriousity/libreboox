@@ -32,12 +32,33 @@ async fn defaults_without_rows() {
     let d = tempfile::tempdir().unwrap();
     let st = state(d.path()).await;
     let cur = st.settings.current();
-    assert_eq!(cur.ntp_override, None);
-    assert_eq!(cur.captive_portal_url, None);
     assert!(cur.nextcloud.is_empty());
-    let s = libreboox::boox::cluster::settings(&st.cfg, &cur);
-    assert_eq!(s["ntp"], serde_json::json!(["ptbtime1.ptb.de", "ptbtime2.ptb.de", "ptbtime3.ptb.de"]));
-    assert_eq!(s["captivePortal"], "https://libreboox.test/generate_204");
+    assert_eq!(*cur, libreboox::settings::Integrations::default());
+}
+
+/// The tablet keeps BOOX's time server and connectivity check (owner, 2026-12-14): the values an
+/// older release stored for them are deleted on load and never handed out.
+#[tokio::test]
+async fn retired_tablet_settings_are_dropped_on_load() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    for (k, v) in [("ntp_override", "\"ntp.example.org\""), ("captive_portal_url", "\"https://portal.example/ok\"")] {
+        sqlx::query("INSERT INTO setting (key, value, updated_at) VALUES (?, ?, 1)")
+            .bind(k)
+            .bind(v)
+            .execute(st.store.pool())
+            .await
+            .unwrap();
+    }
+    drop(st);
+    let st = state(d.path()).await;
+    let left: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM setting WHERE key IN ('ntp_override', 'captive_portal_url')")
+            .fetch_one(st.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
+    assert!(st.settings.unreadable().is_empty());
 }
 
 #[tokio::test]
@@ -71,14 +92,15 @@ async fn update_is_visible_without_restart() {
         let res = app.clone().oneshot(req).await.unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         let v: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
-        v["settings"].clone()
+        v
     };
-    assert_eq!(ask().await["ntp"][0], "ptbtime1.ptb.de");
-    settings.update(&store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
-    assert_eq!(ask().await["ntp"], serde_json::json!(["ntp.example.org"]));
+    // The tablet keeps its own time server and connectivity check: the reply names none.
+    assert!(ask().await.get("settings").is_none());
+    settings.update(&store, |i| i.library.poll_minutes = 45).await.unwrap();
+    assert_eq!(settings.current().library.poll_minutes, 45);
     // It survives a restart: a fresh handle reads the rows.
     let again = Settings::load(&store).await.unwrap();
-    assert_eq!(again.current().ntp_override.as_deref(), Some("ntp.example.org"));
+    assert_eq!(again.current().library.poll_minutes, 45);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -91,9 +113,12 @@ async fn snapshot_is_never_mixed() {
         tokio::spawn(async move {
             settings
                 .update(&store, |i| {
-                    i.ntp_override = Some("ntp.example.org".into());
+                    i.nextcloud.push(account("a1"));
                     i.library.poll_minutes = 45;
-                    i.captive_portal_url = Some("https://c.example/x".parse().unwrap());
+                    i.nextcloud.push(libreboox::settings::NextcloudAccount {
+                        url: "https://dav2.example/".parse().unwrap(),
+                        ..account("a2")
+                    });
                 })
                 .await
                 .unwrap();
@@ -103,9 +128,7 @@ async fn snapshot_is_never_mixed() {
     for _ in 0..200 {
         let cur = st.settings.current();
         let is_old = *cur == *old;
-        let is_new = cur.ntp_override.as_deref() == Some("ntp.example.org")
-            && cur.library.poll_minutes == 45
-            && cur.captive_portal_url.as_ref().map(url::Url::as_str) == Some("https://c.example/x");
+        let is_new = cur.nextcloud.len() == 2 && cur.library.poll_minutes == 45;
         assert!(is_old || is_new, "mixed snapshot: {cur:?}");
         seen_new |= is_new;
         tokio::task::yield_now().await;
@@ -125,22 +148,24 @@ async fn snapshot_is_never_mixed() {
 async fn failed_update_leaves_the_snapshot() {
     let d = tempfile::tempdir().unwrap();
     let st = state(d.path()).await;
-    st.settings.update(&st.store, |i| i.ntp_override = Some("a.example".into())).await.unwrap();
+    st.settings.update(&st.store, |i| i.library.poll_minutes = 45).await.unwrap();
     st.store.pool().close().await;
-    let r = st.settings.update(&st.store, |i| i.ntp_override = Some("b.example".into())).await;
+    let r = st.settings.update(&st.store, |i| i.library.poll_minutes = 50).await;
     assert!(r.is_err());
-    assert_eq!(st.settings.current().ntp_override.as_deref(), Some("a.example"));
+    assert_eq!(st.settings.current().library.poll_minutes, 45);
 }
 
 #[test]
 fn old_config_keys_are_refused_with_a_pointer() {
-    for key in
-        ["templates_dir = \"/srv/t\"", "ntp_hosts = [\"a.example\"]", "captive_portal_url = \"https://a.example/\""]
-    {
+    for (key, pointer) in [
+        ("templates_dir = \"/srv/t\"", "Integrations"),
+        ("ntp_hosts = [\"a.example\"]", "keeps BOOX's time server and connectivity check"),
+        ("captive_portal_url = \"https://a.example/\"", "keeps BOOX's time server and connectivity check"),
+    ] {
         let d = tempfile::tempdir().unwrap();
         let path = write_config(d.path(), key);
         let err = libreboox::config::load_for_check(&path).unwrap_err().to_string();
-        assert!(err.contains("Integrations"), "{key}: {err}");
+        assert!(err.contains(pointer), "{key}: {err}");
         assert!(err.contains(key.split(' ').next().unwrap()), "{key}: {err}");
     }
 }
@@ -157,13 +182,7 @@ async fn invalid_values_are_refused_and_change_nothing() {
         url: url.parse().unwrap(),
         user: "u".into(),
     };
-    let cases: Vec<Edit> = vec![
-        Box::new(|i| i.ntp_override = Some(String::new())),
-        Box::new(|i| i.ntp_override = Some("a/b".into())),
-        Box::new(|i| i.ntp_override = Some("a b".into())),
-        Box::new(|i| i.captive_portal_url = Some("ftp://x.example/".parse().unwrap())),
-        Box::new(move |i| i.nextcloud.push(nc("a", "file:///etc"))),
-    ];
+    let cases: Vec<Edit> = vec![Box::new(move |i| i.nextcloud.push(nc("a", "file:///etc")))];
     for (n, f) in cases.into_iter().enumerate() {
         assert!(st.settings.update(&st.store, f).await.is_err(), "case {n} was accepted");
     }
@@ -178,58 +197,11 @@ async fn invalid_values_are_refused_and_change_nothing() {
     st.settings.update(&st.store, |i| i.nextcloud.push(nc("a", "https://cloud.example/"))).await.unwrap();
 }
 
-/// The companion writes the check address into Android's https probe too, and refuses http: so
-/// does libreboox, before anything is stored.
-#[tokio::test]
-async fn http_check_address_refused() {
-    let d = tempfile::tempdir().unwrap();
-    let st = state(d.path()).await;
-    let e = st
-        .settings
-        .update(&st.store, |i| i.captive_portal_url = Some("http://portal.example/ok".parse().unwrap()))
-        .await
-        .unwrap_err();
-    assert!(
-        e.to_string().contains("The connectivity check address must be https; got http://portal.example/ok."),
-        "{e}"
-    );
-    assert_eq!(st.settings.current().captive_portal_url, None);
-    st.settings
-        .update(&st.store, |i| i.captive_portal_url = Some("https://portal.example/ok".parse().unwrap()))
-        .await
-        .unwrap();
-}
-
-/// An http check address saved by an older release is not handed out: the companion refuses it,
-/// which would fail every setup and refresh. libreboox's own address is used until the owner saves
-/// another, and saving other fields works.
-#[tokio::test]
-async fn a_stored_http_check_address_falls_back_to_libreboox() {
-    let d = tempfile::tempdir().unwrap();
-    let st = state(d.path()).await;
-    st.settings.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
-    sqlx::query(
-        "INSERT INTO setting (key, value, updated_at) VALUES ('captive_portal_url', '\"http://portal.example/ok\"', 1)",
-    )
-    .execute(st.store.pool())
-    .await
-    .unwrap();
-    drop(st);
-    let st = state(d.path()).await;
-    let cur = st.settings.current();
-    assert_eq!(cur.captive_portal_url, None);
-    assert_eq!(
-        libreboox::boox::cluster::settings(&st.cfg, &cur)["captivePortal"],
-        "https://libreboox.test/generate_204"
-    );
-    st.settings.update(&st.store, |i| i.ntp_override = Some("ntp2.example.org".into())).await.unwrap();
-}
-
 #[tokio::test]
 async fn an_unreadable_row_falls_back_and_stays_until_saved() {
     let d = tempfile::tempdir().unwrap();
     let st = state(d.path()).await;
-    st.settings.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+    st.settings.update(&st.store, |i| i.nextcloud.push(account("a1"))).await.unwrap();
     sqlx::query("INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES ('library', '{\"dirs\":5}', 0)")
         .execute(st.store.pool())
         .await
@@ -237,9 +209,9 @@ async fn an_unreadable_row_falls_back_and_stays_until_saved() {
     let again = Settings::load(&st.store).await.unwrap();
     let cur = again.current();
     assert_eq!(cur.library, libreboox::settings::LibrarySettings::default());
-    assert_eq!(cur.ntp_override.as_deref(), Some("ntp.example.org"));
+    assert_eq!(cur.nextcloud.len(), 1);
     // Saving another key leaves the bad row alone; saving that key replaces it.
-    again.update(&st.store, |i| i.captive_portal_url = Some("https://c.example/".parse().unwrap())).await.unwrap();
+    again.update(&st.store, |i| i.nextcloud.clear()).await.unwrap();
     let raw = |k: &'static str| {
         let pool = st.store.pool().clone();
         async move {
@@ -253,29 +225,6 @@ async fn an_unreadable_row_falls_back_and_stays_until_saved() {
     assert_eq!(raw("library").await, "{\"dirs\":5}");
     again.update(&st.store, |i| i.library.poll_minutes = 45).await.unwrap();
     assert_ne!(raw("library").await, "{\"dirs\":5}");
-}
-
-/// The NTP override is a host name or IP literal, with an optional port in 1..=65535.
-#[tokio::test]
-async fn ntp_override_is_a_host_with_an_optional_port() {
-    let d = tempfile::tempdir().unwrap();
-    let st = state(d.path()).await;
-    for bad in ["a;b", ":::", "x:99999", "x:0", "x:", "-a.example", "a..example", "[2001:db8::1", "host_name"] {
-        let r = st.settings.update(&st.store, |i| i.ntp_override = Some(bad.into())).await;
-        assert!(r.is_err(), "{bad:?} was accepted");
-    }
-    for good in [
-        "ntp.example.org",
-        "ntp.example.org:123",
-        "192.0.2.1",
-        "192.0.2.1:123",
-        "2001:db8::1",
-        "[2001:db8::1]:123",
-        "localhost",
-    ] {
-        let r = st.settings.update(&st.store, |i| i.ntp_override = Some(good.into())).await;
-        assert!(r.is_ok(), "{good:?} was refused: {r:?}");
-    }
 }
 
 /// Basic auth with the app password crosses the network in clear over http: only addresses on the
@@ -563,5 +512,5 @@ async fn duplicates_are_refused_but_stored_ones_do_not_block() {
         .unwrap();
     let again = Settings::load(&st.store).await.unwrap();
     assert_eq!(again.current().nextcloud.len(), 2);
-    again.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+    again.update(&st.store, |i| i.library.poll_minutes = 45).await.unwrap();
 }

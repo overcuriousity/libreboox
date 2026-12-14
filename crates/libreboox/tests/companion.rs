@@ -21,7 +21,6 @@ struct Harness {
     app: axum::Router,
     store: Store,
     cfg: Config,
-    settings: libreboox::settings::Settings,
     now: Arc<AtomicI64>,
 }
 
@@ -38,8 +37,7 @@ async fn harness(dir: &std::path::Path) -> Harness {
     let clock = now.clone();
     st.store = st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     let store = st.store.clone();
-    let settings = st.settings.clone();
-    Harness { app: build(st).await.unwrap(), store, cfg, settings, now }
+    Harness { app: build(st).await.unwrap(), store, cfg, now }
 }
 
 async fn call(
@@ -111,7 +109,8 @@ async fn enroll_with_valid_code_returns_profile_without_boox_hosts() {
     assert!(all.iter().all(|s| !s.to_lowercase().replace("libreboox", "").contains("boox")), "{all:?}");
     assert_eq!(p["cluster"]["ossConfig"]["ossNoteBucket"], h.store.bucket());
     assert_eq!(p["cluster"]["clusterHost"]["onyxCouchbaseWSSHost"], "wss://libreboox.test/replicate");
-    assert_eq!(p["settings"], cluster::settings(&h.cfg, &h.settings.current()));
+    // The tablet keeps its own time server and connectivity check.
+    assert!(p.get("settings").is_none(), "{p}");
 }
 
 #[tokio::test]
@@ -292,7 +291,6 @@ const FIXTURE_UID: &str = "q_00112233445566778899aabbccddeeff";
 fn fixture_profile(h: &Harness) -> Value {
     cluster::profile(
         &h.cfg,
-        &h.settings.current(),
         "0123456789abcdef0123456789abcdef",
         FIXTURE_UID,
         "libreboox-00112233445566778899aabbccddeeff",
@@ -330,6 +328,5 @@ async fn live_enroll_matches_fixture_shape() {
     let fixed_hex = FIXTURE_UID.trim_start_matches("q_");
     let swapped = live["cluster"].to_string().replace(real_hex, fixed_hex).replace(&real_hex[..16], &fixed_hex[..16]);
     assert_eq!(serde_json::from_str::<Value>(&swapped).unwrap(), fixture["cluster"]);
-    assert_eq!(live["settings"], fixture["settings"]);
     assert_eq!(live["version"], fixture["version"]);
 }

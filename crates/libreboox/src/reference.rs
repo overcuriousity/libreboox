@@ -182,32 +182,36 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "ntp",
         label: "Time server",
-        hosts: &["ntp1.boox.com", "ntp2.boox.com", "en-ntp.boox.com", "eu-ntp.boox.com"],
+        hosts: &["ntp1.boox.com", "ntp2.boox.com"],
         fields: &[],
-        settings: &["ntp_server"],
-        block: Block::Listed,
-        set_by: "Integrations → Tablet → Time server · companion · block list",
-        how: "Android setting ntp_server, set by the companion to libreboox's Integrations → Tablet, Time server (empty: ptbtime1–3.ptb.de) and restored on Unenroll. The BOOX time servers: your blocker.",
+        settings: &[],
+        block: Block::No,
+        set_by: "BOOX launcher",
+        how: "Accepted: the BOOX launcher writes ntp1.boox.com into Android's ntp_server whenever Wi-Fi connects. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
     },
     Row {
         id: "captive",
         label: "Connectivity check",
-        // BOOX's NetworkStack defaults, used only when its setting is missing (boox.com: Chinese locale).
-        hosts: &["en-rom.boox.com", "boox.com"],
+        // The stock setting (en-ntp.boox.com) and BOOX's NetworkStack defaults when it is missing
+        // (boox.com: Chinese locale). Google's addresses in it are out of scope (owner, 2026-12-14).
+        hosts: &["en-ntp.boox.com", "en-rom.boox.com", "boox.com"],
         fields: &[],
-        // BOOX's NetworkStack reads only this JSON setting, not Android's captive_portal_*_url
-        // (tablet finding 2026-12-14, firmware 4.2 and 4.3.1).
-        settings: &["captive_portal_http_url_config"],
-        block: Block::Listed,
-        set_by: "Integrations → Tablet → Connectivity check · companion",
-        how: "BOOX's connectivity-check setting (stock: en-ntp.boox.com and Google), set by the companion to libreboox's Integrations → Tablet, Connectivity check (empty: `public_url` + /generate_204, served by libreboox) for the http, https and fallback probes, and restored on Unenroll. The BOOX hosts are on the block list with the time servers.",
+        settings: &[],
+        block: Block::No,
+        set_by: "BOOX launcher",
+        how: "Accepted: the BOOX launcher writes its connectivity-check setting (captive_portal_http_url_config: en-ntp.boox.com and Google) on every start. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
     },
     Row {
         id: "launcher-check",
         label: "BOOX launcher's own connectivity check",
-        // Also en-ntp.boox.com and eu-ntp.boox.com (time server row) and Google's clients1/clients3
+        // Also en-ntp.boox.com (accepted, connectivity check row) and Google's clients1/clients3
         // (not listed: Google is out of scope, owner 2026-12-14).
-        hosts: &["ntp.send2boox.com", "connectivitycheck.platform.hicloud.com", "connect.rom.miui.com"],
+        hosts: &[
+            "eu-ntp.boox.com",
+            "ntp.send2boox.com",
+            "connectivitycheck.platform.hicloud.com",
+            "connect.rom.miui.com",
+        ],
         fields: &[],
         settings: &[],
         block: Block::Listed,
@@ -317,15 +321,7 @@ pub fn request() -> Value {
     hosts.dedup();
     let mut settings: Vec<&str> = ROWS.iter().flat_map(|r| r.settings.iter().copied()).collect();
     settings.extend(EXTRA_SETTINGS);
-    // Blocking these is safe only once the tablet uses libreboox's values for those settings: the
-    // companion hides them from the list it shows until then.
-    let mut setting_hosts: Vec<&str> = Vec::new();
-    for h in ROWS.iter().filter(|r| !r.settings.is_empty()).flat_map(|r| r.hosts.iter().copied()) {
-        if !setting_hosts.contains(&h) {
-            setting_hosts.push(h);
-        }
-    }
-    serde_json::json!({"version": 1, "hosts": hosts, "settings": settings, "settingHosts": setting_hosts, "port": 443})
+    serde_json::json!({"version": 1, "hosts": hosts, "settings": settings, "port": 443})
 }
 
 /// A setting's value when Android refused to let the companion read it.
@@ -547,44 +543,19 @@ fn field_line(cfg: &Config, field: &str, want: Option<&str>, got: Option<&str>) 
     Line::new(state, name, "cluster entry", &expected, result)
 }
 
-/// libreboox's value for an Android setting, when it has one.
-/// The text the companion writes (companion `TabletSettings.desired`; keep the two equal).
-fn expected_setting(cfg: &Config, integ: &Integrations, key: &str) -> Option<Vec<String>> {
-    let s = crate::boox::cluster::settings(cfg, integ);
-    match key {
-        // Android 15 takes a |-separated list of ntp:// addresses (a bare host:port is invalid).
-        "ntp_server" => {
-            let hosts: Vec<String> =
-                s["ntp"].as_array()?.iter().filter_map(|v| v.as_str().map(|h| format!("ntp://{h}"))).collect();
-            Some(vec![hosts.join("|")])
-        }
-        // BOOX's JSON, libreboox's address in every probe list; written without escaping `/`.
-        "captive_portal_http_url_config" => {
-            let list = format!("[{}]", serde_json::to_string(s["captivePortal"].as_str()?).ok()?);
-            Some(vec![format!(
-                "{{\"captivePortalHttpUrls\":{list},\"captivePortalHttpsUrls\":{list},\"defaultCaptivePortalFallbackUrls\":{list}}}"
-            )])
-        }
-        _ => None,
-    }
-}
-
 /// A setting's value for the table: an empty one as `empty`.
 fn shown(v: &str) -> String {
     if v.is_empty() { "empty".to_owned() } else { v.to_owned() }
 }
 
-fn setting_line(cfg: &Config, integ: &Integrations, key: &str, got: Option<&String>) -> Line {
-    let want = expected_setting(cfg, integ, key);
-    let expected =
-        want.as_ref().map_or_else(|| "—".to_owned(), |w| w.iter().map(|v| shown(v)).collect::<Vec<_>>().join(", "));
-    let (state, result) = match got {
-        Some(g) if g == UNREADABLE => (State::Info, "unreadable".to_owned()),
-        Some(g) if want.as_ref().is_some_and(|w| w.contains(g)) => (State::Ok, shown(g)),
-        _ if want.is_some() => (State::Warn, got.map_or_else(|| "unset".to_owned(), |g| shown(g))),
-        _ => (State::Info, got.map_or_else(|| "unset".to_owned(), |g| shown(g))),
+/// No Android setting is libreboox's to set: each is shown for information.
+fn setting_line(key: &str, got: Option<&String>) -> Line {
+    let result = match got {
+        Some(g) if g == UNREADABLE => "unreadable".to_owned(),
+        Some(g) => shown(g),
+        None => "unset".to_owned(),
     };
-    Line::new(state, key, "Android setting", &expected, result)
+    Line::new(State::Info, key, "Android setting", "—", result)
 }
 
 /// A line before any measurement: what is expected, nothing measured.
@@ -594,7 +565,7 @@ fn unmeasured(item: &str, via: &'static str, expected: &str) -> Line {
 
 /// Judges a report against the reference, row by row, then a last row with the Private DNS
 /// settings (a blocker built into Android). Without a report: the expectations only.
-pub fn judge(cfg: &Config, integ: &Integrations, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<Judged> {
+pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<Judged> {
     let cluster = crate::boox::cluster::cluster(cfg, uid, bucket);
     let server: Vec<IpAddr> =
         r.map(|r| r.server_addresses.iter().filter_map(|a| a.parse().ok()).collect()).unwrap_or_default();
@@ -615,14 +586,8 @@ pub fn judge(cfg: &Config, integ: &Integrations, uid: &str, bucket: &str, r: Opt
             }
             for key in row.settings {
                 lines.push(match r {
-                    None => {
-                        let want = expected_setting(cfg, integ, key).map_or_else(
-                            || "—".to_owned(),
-                            |w| w.iter().map(|v| shown(v)).collect::<Vec<_>>().join(", "),
-                        );
-                        unmeasured(key, "Android setting", &want)
-                    }
-                    Some(r) => setting_line(cfg, integ, key, r.settings.get(*key)),
+                    None => unmeasured(key, "Android setting", "—"),
+                    Some(r) => setting_line(key, r.settings.get(*key)),
                 });
             }
             for host in row.hosts {
@@ -653,7 +618,7 @@ pub fn judge(cfg: &Config, integ: &Integrations, uid: &str, bucket: &str, r: Opt
         .iter()
         .map(|k| match r {
             None => unmeasured(k, "Android setting", "—"),
-            Some(r) => setting_line(cfg, integ, k, r.settings.get(*k)),
+            Some(r) => setting_line(k, r.settings.get(*k)),
         })
         .collect();
     out.push(Judged {

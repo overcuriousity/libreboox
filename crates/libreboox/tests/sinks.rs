@@ -62,13 +62,12 @@ async fn log_sink_answers_204_and_never_reads_body() {
 }
 
 #[tokio::test]
-async fn generate_204_has_empty_body_and_no_record() {
+/// The tablet keeps BOOX's connectivity check: libreboox serves no `/generate_204` of its own.
+async fn generate_204_is_not_served() {
     let dir = tempfile::tempdir().unwrap();
-    let (app, store) = app(dir.path()).await;
+    let (app, _store) = app(dir.path()).await;
     let res = app.oneshot(req(Method::GET, "/generate_204").body(Body::empty()).unwrap()).await.unwrap();
-    assert_eq!(res.status(), StatusCode::NO_CONTENT);
-    assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());
-    assert!(rows(&store).await.is_empty());
+    assert_ne!(res.status(), StatusCode::NO_CONTENT);
 }
 
 #[tokio::test]
@@ -351,14 +350,14 @@ async fn other_certificate_names_are_refused() {
 async fn boox_routes_refuse_a_foreign_host_name() {
     let dir = tempfile::tempdir().unwrap();
     let (app, store) = app(dir.path()).await;
-    for (m, p) in [(Method::POST, "/sink/log/x"), (Method::GET, "/generate_204"), (Method::GET, "/api/1/apks")] {
+    for (m, p) in [(Method::POST, "/sink/log/x"), (Method::GET, "/api/1/apks")] {
         let r = Request::builder().method(m.clone()).uri(p).header(header::HOST, "evil.test").body(Body::empty());
         let res = app.clone().oneshot(r.unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::MISDIRECTED_REQUEST, "{m} {p}");
     }
-    let r = Request::get("/generate_204").body(Body::empty()).unwrap();
+    let r = Request::get("/api/1/apks").body(Body::empty()).unwrap();
     assert_eq!(app.clone().oneshot(r).await.unwrap().status(), StatusCode::MISDIRECTED_REQUEST, "no Host");
-    let r = Request::get("/generate_204").header(header::HOST, format!("{HOST}:8443")).body(Body::empty()).unwrap();
+    let r = Request::get("/api/1/apks").header(header::HOST, format!("{HOST}:8443")).body(Body::empty()).unwrap();
     assert_eq!(app.oneshot(r).await.unwrap().status(), StatusCode::MISDIRECTED_REQUEST, "other port");
     assert!(rows(&store).await.is_empty());
 }

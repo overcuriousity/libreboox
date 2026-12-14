@@ -13,9 +13,9 @@ local = true
 passkeys = true
 
 [app]
-# Template source, NTP host and captive-portal address are not set here: they live in
-# Integrations (web app). A config file that still has templates_dir, ntp_hosts or
-# captive_portal_url is refused.
+# Templates are not set here: they are uploads in Integrations (web app). A config file
+# that still has templates_dir, ntp_hosts or captive_portal_url is refused (the tablet
+# keeps BOOX's time server and connectivity check).
 
 # The companion APK the USB setup installs. It ships in the release bundle; install.sh puts it in
 # <prefix>/share/libreboox/ and writes this key into the config it generates.

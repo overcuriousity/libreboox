@@ -163,20 +163,17 @@ fn the_list_holds_what_libreboox_replaces_or_blocks_and_nothing_it_needs() {
     let l = current();
     let listed: Vec<&str> = l.domains.lines().filter(|x| !x.starts_with('#')).collect();
     assert_eq!(listed.len(), l.count);
-    // Group (b), the clock and connectivity-check hosts (the companion sets other ones), and (c).
+    // Group (b), the BOOX launcher's own connectivity check, and (c).
     for h in [
         "index1.boox.com",
         "index5.send2boox.com",
         "onyx-static.oss-cn-shenzhen.aliyuncs.com",
         "test.boox.com",
         "cloud.o-in.me",
-        "ntp1.boox.com",
-        "en-ntp.boox.com",
         "eu-ntp.boox.com",
         "openspeech.bytedance.com",
         "upl.baidu.com",
         "api.fanyi.baidu.com",
-        "en-rom.boox.com",
         "ntp.send2boox.com",
         "connectivitycheck.platform.hicloud.com",
         "connect.rom.miui.com",
@@ -187,7 +184,8 @@ fn the_list_holds_what_libreboox_replaces_or_blocks_and_nothing_it_needs() {
         assert!(listed.contains(&h), "{h} missing");
     }
     // Never a shared or general-purpose host, nor one the cluster entry redirects to libreboox
-    // (group a: not listed, so the list stays minimal), nor a user-chosen third party.
+    // (group a: not listed, so the list stays minimal), nor a user-chosen third party, nor BOOX's
+    // time server and connectivity check (accepted, owner 2026-12-14).
     for h in [
         "aliyuncs.com",
         "oss-cn-shenzhen.aliyuncs.com",
@@ -202,11 +200,16 @@ fn the_list_holds_what_libreboox_replaces_or_blocks_and_nothing_it_needs() {
         "ptbtime1.ptb.de",
         "clients3.google.com",
         "connectivitycheck.gstatic.com",
+        "ntp1.boox.com",
+        "ntp2.boox.com",
+        "en-ntp.boox.com",
+        "en-rom.boox.com",
+        "boox.com",
     ] {
         assert!(!listed.contains(&h), "{h} must not be listed");
     }
-    // 16 group (b) hosts, 4 clock and 2 check-default hosts, 3 of the launcher's check, 19 engines.
-    assert_eq!(l.count, 44);
+    // 16 group (b) hosts, 4 of the launcher's check, 19 engines.
+    assert_eq!(l.count, 39);
     assert!(listed.iter().all(|h| is_host(h)), "{listed:?}");
     let mut sorted = listed.clone();
     sorted.dedup();

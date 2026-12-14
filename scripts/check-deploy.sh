@@ -107,8 +107,7 @@ check_server() {
     fi
   fi
 
-  code=$(get "$base/generate_204")
-  if [ "$code" = 204 ]; then ok "/generate_204 answers 204"; else fail "/generate_204 answers $code, not 204"; fi
+  # HSTS, read from the /healthz answer above.
   if header Strict-Transport-Security | grep -q '^max-age=[1-9]'; then
     ok "HSTS: $(header Strict-Transport-Security)"
   else

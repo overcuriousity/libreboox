@@ -289,10 +289,6 @@ impl LibrarySettings {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Integrations {
-    /// One NTP host replacing the default PTB hosts.
-    pub ntp_override: Option<String>,
-    /// Replaces the default `<public_url>/generate_204`.
-    pub captive_portal_url: Option<Url>,
     pub nextcloud: Vec<NextcloudAccount>,
     pub ai: AiSettings,
     pub library: LibrarySettings,
@@ -300,8 +296,9 @@ pub struct Integrations {
 
 /// The template source (before 2026.12.9); deleted on load, templates are uploads now.
 const K_OLD_TEMPLATES: &str = "templates";
-const K_NTP: &str = "ntp_override";
-const K_CAPTIVE: &str = "captive_portal_url";
+/// The tablet's time server and connectivity check (before 2026-12-14); deleted on load, the
+/// tablet keeps BOOX's (owner decision: the BOOX launcher writes both back on every start).
+const K_OLD_TABLET: [&str; 2] = ["ntp_override", "captive_portal_url"];
 pub const K_NEXTCLOUD: &str = "nextcloud";
 const K_AI: &str = "ai";
 const K_LIBRARY: &str = "library";
@@ -327,8 +324,6 @@ fn bad(msg: String) -> Error {
 /// The setting a refused value belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
-    Ntp,
-    CaptivePortal,
     NextcloudUrl,
     /// An http address outside the local network.
     NextcloudHttp,
@@ -396,53 +391,6 @@ fn is_local_host(u: &Url) -> bool {
     }
 }
 
-/// A host name (RFC 1123 labels) or an IP literal, with an optional `:port` in 1..=65535.
-/// A bare IPv6 address is taken whole; with a port it must be in brackets.
-fn is_host_port(s: &str) -> bool {
-    if s.parse::<std::net::Ipv6Addr>().is_ok() {
-        return true;
-    }
-    let (host, port) = if let Some(rest) = s.strip_prefix('[') {
-        let Some((ip, after)) = rest.split_once(']') else {
-            return false;
-        };
-        if ip.parse::<std::net::Ipv6Addr>().is_err() {
-            return false;
-        }
-        match after {
-            "" => return true,
-            p => match p.strip_prefix(':') {
-                Some(p) => ("", Some(p)),
-                None => return false,
-            },
-        }
-    } else {
-        match s.split_once(':') {
-            Some((h, p)) => (h, Some(p)),
-            None => (s, None),
-        }
-    };
-    let port_ok = port.is_none_or(|p| {
-        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n > 0)
-    });
-    let host_ok =
-        (host.is_empty() && s.starts_with('[')) || host.parse::<std::net::Ipv4Addr>().is_ok() || is_hostname(host);
-    port_ok && host_ok
-}
-
-fn is_hostname(h: &str) -> bool {
-    let h = h.strip_suffix('.').unwrap_or(h);
-    !h.is_empty()
-        && h.len() <= 253
-        && h.split('.').all(|l| {
-            !l.is_empty()
-                && l.len() <= 63
-                && !l.starts_with('-')
-                && !l.ends_with('-')
-                && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-}
-
 impl Integrations {
     /// What the owner may save. Called by [`Settings::update`] before anything is stored.
     pub fn validate(&self) -> Result<(), Error> {
@@ -452,22 +400,6 @@ impl Integrations {
     /// [`Integrations::validate`], told what the settings were before this change. Duplicates are
     /// refused only for what this change adds, so ones an older release stored never block a save.
     fn validate_from(&self, old: &Integrations) -> Result<(), Error> {
-        if let Some(h) = &self.ntp_override
-            && !is_host_port(h)
-        {
-            return Err(invalid(
-                Field::Ntp,
-                format!("The NTP host must be a host name or address, with an optional port; got {h:?}."),
-            ));
-        }
-        if let Some(u) = &self.captive_portal_url
-            && !(u.scheme() == "https" && u.has_host())
-        {
-            return Err(invalid(
-                Field::CaptivePortal,
-                format!("The connectivity check address must be https; got {u}."),
-            ));
-        }
         if let Some(a) = self.nextcloud.iter().find(|a| !is_http(&a.url)) {
             return Err(invalid(
                 Field::NextcloudUrl,
@@ -752,6 +684,13 @@ impl Settings {
                 .map_err(OcError::from)?;
             tracing::info!("Dropped the old template source setting: templates are uploads now");
         }
+        for key in K_OLD_TABLET.into_iter().filter(|k| rows.iter().any(|(r, _)| r == k)) {
+            sqlx::query!("DELETE FROM setting WHERE key = ?", key)
+                .execute(store.pool())
+                .await
+                .map_err(OcError::from)?;
+            tracing::info!("Dropped the setting {key}: the tablet keeps BOOX's time server and connectivity check");
+        }
         let mut bad = Vec::new();
         if !rows.iter().any(|(k, _)| k == K_AI_KEY_CHECKED) {
             copy_legacy_key(store).await?;
@@ -763,16 +702,6 @@ impl Settings {
             Some(StoredAi::V1(v1)) => migrate_ai(store, v1).await?,
         };
         let integ = Integrations {
-            ntp_override: decode(&rows, K_NTP, &mut bad).flatten(),
-            // An http address saved before 2026-12-14 is not handed out (the companion refuses it):
-            // libreboox's own address applies until the owner saves another.
-            captive_portal_url: decode::<Option<Url>>(&rows, K_CAPTIVE, &mut bad).flatten().filter(|u| {
-                let https = u.scheme() == "https";
-                if !https {
-                    tracing::warn!("Stored connectivity check address {u} is not https; using libreboox's own");
-                }
-                https
-            }),
             nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
             ai,
             library: decode(&rows, K_LIBRARY, &mut bad).unwrap_or_default(),
@@ -815,12 +744,6 @@ impl Settings {
             }
             Ok(())
         };
-        put(K_NTP, old.ntp_override != next.ntp_override, serde_json::to_string(&next.ntp_override))?;
-        put(
-            K_CAPTIVE,
-            old.captive_portal_url != next.captive_portal_url,
-            serde_json::to_string(&next.captive_portal_url),
-        )?;
         put(K_NEXTCLOUD, old.nextcloud != next.nextcloud, serde_json::to_string(&next.nextcloud))?;
         put(K_AI, old.ai != next.ai, serde_json::to_string(&next.ai))?;
         put(K_LIBRARY, old.library != next.library, serde_json::to_string(&next.library))?;
