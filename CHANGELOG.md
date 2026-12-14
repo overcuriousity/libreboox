@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Fixed
 
+- A passkey on a security key (e.g. a YubiKey) can sign in: new passkeys must be stored on the key or in a password manager (a YubiKey asks for its PIN, or to set one), and a key that cannot store one is refused when it is added. Passkeys added before this release show a note on Account: remove them and add them again. (oc-kit 2026.12.2)
 - `check-deploy.sh https://<host>`: the 8 MiB upload check goes to the blob store (with an OSS-style header, which libreboox refuses with 403). 2026.12.13 sent it to an ordinary path, where libreboox itself caps the body, so a correct nginx was reported as 413.
 
 ## [2026.12.13] - 2026-12-14

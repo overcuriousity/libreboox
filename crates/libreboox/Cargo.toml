@@ -9,7 +9,7 @@ publish = false
 license = "Apache-2.0"
 
 [dependencies]
-oc-kit = { git = "https://github.com/overcuriousity/overcuriousity-dev-manifest", tag = "v2026.11.3" }
+oc-kit = { git = "https://github.com/overcuriousity/overcuriousity-dev-manifest", tag = "v2026.12.2" }
 askama = "0.16"
 axum = { version = "0.8", features = ["multipart"] }
 clap = { version = "4", features = ["derive"] }
@@ -50,7 +50,7 @@ rlimit = "0.12"
 
 [dev-dependencies]
 tempfile = "3"
-oc-check = { git = "https://github.com/overcuriousity/overcuriousity-dev-manifest", tag = "v2026.11.3" }
+oc-check = { git = "https://github.com/overcuriousity/overcuriousity-dev-manifest", tag = "v2026.12.2" }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 
