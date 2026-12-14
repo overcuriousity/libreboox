@@ -248,3 +248,12 @@ async fn companion_gets_reference_and_posts_probe() {
     assert_eq!(call(Method::POST, "/api/v1/companion/revoke", Some(tok), None).await.0, StatusCode::NO_CONTENT);
     assert!(reference::latest(&store).await.unwrap().is_empty());
 }
+
+/// The hosts the companion keeps off the block list it shows until the tablet uses libreboox's
+/// time server and connectivity check: those of every row that is set through an Android setting.
+#[test]
+fn request_names_setting_hosts() {
+    let r = reference::request();
+    let hosts: Vec<&str> = r["settingHosts"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+    assert_eq!(hosts, ["ntp1.boox.com", "ntp2.boox.com", "en-ntp.boox.com", "eu-ntp.boox.com"]);
+}

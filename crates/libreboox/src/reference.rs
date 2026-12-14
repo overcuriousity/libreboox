@@ -285,7 +285,14 @@ pub fn request() -> Value {
     hosts.dedup();
     let mut settings: Vec<&str> = ROWS.iter().flat_map(|r| r.settings.iter().copied()).collect();
     settings.extend(EXTRA_SETTINGS);
-    serde_json::json!({"version": 1, "hosts": hosts, "settings": settings, "port": 443})
+    // Blocking these is safe only once the tablet uses libreboox's values for those settings.
+    let mut setting_hosts: Vec<&str> = Vec::new();
+    for h in ROWS.iter().filter(|r| !r.settings.is_empty()).flat_map(|r| r.hosts.iter().copied()) {
+        if !setting_hosts.contains(&h) {
+            setting_hosts.push(h);
+        }
+    }
+    serde_json::json!({"version": 1, "hosts": hosts, "settings": settings, "settingHosts": setting_hosts, "port": 443})
 }
 
 /// A setting's value when Android refused to let the companion read it.
