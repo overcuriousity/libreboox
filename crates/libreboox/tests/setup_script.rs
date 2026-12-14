@@ -223,7 +223,6 @@ fn the_scripts_copies_of_the_contract_match_the_server() {
         assert!(o.status.success(), "{}", out(&o));
         assert_eq!(String::from_utf8(o.stdout).unwrap(), steps::quote_extra(k, t, v), "{v}");
     }
-
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

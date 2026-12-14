@@ -68,8 +68,9 @@ impl Env {
 #[tokio::test]
 async fn report_answers_no_content_and_notes_the_finish() {
     let e = env().await;
-    let (s, body) =
-        e.call(Method::POST, "/api/v1/setup/report", Some(json!({"installationId": ID, "step": "finish", "ok": true}))).await;
+    let (s, body) = e
+        .call(Method::POST, "/api/v1/setup/report", Some(json!({"installationId": ID, "step": "finish", "ok": true})))
+        .await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
     assert!(body.is_empty());
     let info = e.store.setup_info(ID).await.unwrap().unwrap();
@@ -80,8 +81,9 @@ async fn report_answers_no_content_and_notes_the_finish() {
 #[tokio::test]
 async fn a_failed_step_does_not_count_as_finished() {
     let e = env().await;
-    let (s, _) =
-        e.call(Method::POST, "/api/v1/setup/report", Some(json!({"installationId": ID, "step": "finish", "ok": false}))).await;
+    let (s, _) = e
+        .call(Method::POST, "/api/v1/setup/report", Some(json!({"installationId": ID, "step": "finish", "ok": false})))
+        .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     assert_eq!(e.store.setup_info(ID).await.unwrap().and_then(|i| i.finished_at), None);
 }
@@ -89,7 +91,8 @@ async fn a_failed_step_does_not_count_as_finished() {
 #[tokio::test]
 async fn report_refuses_before_values() {
     let e = env().await;
-    let body = json!({"installationId": ID, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "0"}});
+    let body =
+        json!({"installationId": ID, "step": "disable-com.onyx.igetshop", "before": {"pkg:com.onyx.igetshop": "0"}});
     assert_eq!(e.call(Method::POST, "/api/v1/setup/report", Some(body)).await.0, StatusCode::BAD_REQUEST);
 }
 
@@ -117,7 +120,8 @@ async fn migration_keeps_companion_version_and_finish() {
     oc_kit::db::migrate_kit(&pool).await.unwrap();
     let mut m = sqlx::migrate!("./migrations");
     m.set_ignore_missing(true);
-    m.migrations = std::borrow::Cow::Owned(m.migrations.iter().filter(|x| x.version < 20261214000008).cloned().collect());
+    m.migrations =
+        std::borrow::Cow::Owned(m.migrations.iter().filter(|x| x.version < 20261214000008).cloned().collect());
     m.run(&pool).await.unwrap();
     let record = json!({"version": 1, "installationId": ID, "companion": "0.2.0 (2)", "createdAt": T0, "updatedAt": T0 + 5,
         "entries": [{"key": "pkg:com.onyx.igetshop", "before": "0"}],

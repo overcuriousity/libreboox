@@ -40,9 +40,7 @@ fn fixture(name: &str, text: &str) {
 
 #[test]
 fn js_fixtures_are_the_served_step_lists() {
-    for (name, mode) in
-        [("steps-setup.json", Mode::Setup), ("steps-update.json", Mode::Update)]
-    {
+    for (name, mode) in [("steps-setup.json", Mode::Setup), ("steps-update.json", Mode::Update)] {
         let list = steps::list(mode, &Ctx { public_url: FIXTURE_ORIGIN.into() });
         fixture(name, &(serde_json::to_string_pretty(&list).unwrap() + "\n"));
     }

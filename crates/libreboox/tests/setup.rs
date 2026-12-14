@@ -188,8 +188,7 @@ async fn steps_per_mode_match_the_spec() {
     let setup = h.steps("setup", Auth::Code(&code)).await;
     assert_eq!(setup.version, 2);
     assert_eq!(setup.mode, Mode::Setup);
-    let mut want: Vec<&str> =
-        vec!["check", "install-companion", "enable-companion", "whoami", "grant", "provision"];
+    let mut want: Vec<&str> = vec!["check", "install-companion", "enable-companion", "whoami", "grant", "provision"];
     want.extend(DISABLE);
     want.extend(["finish", "reboot"]);
     assert_eq!(ids(&setup), want);
@@ -212,10 +211,7 @@ async fn steps_per_mode_match_the_spec() {
     }
 
     let update = h.steps("update", Auth::Cookie).await;
-    assert_eq!(
-        ids(&update),
-        ["check", "install-companion", "enable-companion", "whoami", "grant", "finish", "reboot"]
-    );
+    assert_eq!(ids(&update), ["check", "install-companion", "enable-companion", "whoami", "grant", "finish", "reboot"]);
     // No Undo any more (owner decision 2026-12-14): the companion's Unenroll is the only way back.
     let (s, _) = h.json(Method::GET, "/api/v1/setup/steps?mode=undo", Auth::Cookie, None).await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
@@ -501,10 +497,19 @@ async fn reports_answer_no_content_and_refuse_the_old_steps() {
     let h = harness(dir.path()).await;
     h.store_companion().await;
     let code = h.new_code().await;
-    let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "ok": true})).await;
+    let (s, v) =
+        h.report(&code, json!({"installationId": INSTALL, "step": "disable-com.onyx.igetshop", "ok": true})).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
     // Steps of earlier versions (RethinkDNS, the record guard, its copy, Undo's restore) are gone.
-    for step in ["always-on-vpn", "private-dns", "rethinkdns-vpn", "install-rethinkdns", "record-guard", "save-record", "restore"] {
+    for step in [
+        "always-on-vpn",
+        "private-dns",
+        "rethinkdns-vpn",
+        "install-rethinkdns",
+        "record-guard",
+        "save-record",
+        "restore",
+    ] {
         let (s, v) = h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{step}: {v}");
     }
@@ -548,10 +553,8 @@ async fn setup_info_holds_the_companion_version_only() {
     let info = h.store.setup_info(INSTALL).await.unwrap().unwrap();
     assert_eq!(info.companion.as_deref(), Some("0.1.0 (1)"));
     assert_eq!(info.finished_at, None);
-    let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('setup_info')")
-        .fetch_all(h.store.pool())
-        .await
-        .unwrap();
+    let cols: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('setup_info')").fetch_all(h.store.pool()).await.unwrap();
     assert_eq!(cols, ["installation_id", "companion", "updated_at", "finished_at"]);
 }
 
