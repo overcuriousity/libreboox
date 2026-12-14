@@ -268,6 +268,9 @@ pub fn request() -> Value {
     serde_json::json!({"version": 1, "hosts": hosts, "settings": settings, "port": 443})
 }
 
+/// A setting's value when Android refused to let the companion read it.
+pub const UNREADABLE: &str = "?unreadable";
+
 /// Longest text the report keeps per value.
 const MAX_TEXT: usize = 512;
 
@@ -451,6 +454,9 @@ fn expected_setting(cfg: &Config, integ: &Integrations, key: &str) -> Option<Vec
 }
 
 fn setting_line(cfg: &Config, integ: &Integrations, key: &str, got: Option<&String>) -> Line {
+    if got.is_some_and(|g| g == UNREADABLE) {
+        return Line { state: State::Info, text: format!("{key}: Android does not let apps read it") };
+    }
     let got_text = got.map_or_else(|| "not set (Android's default)".to_owned(), |v| v.clone());
     match expected_setting(cfg, integ, key) {
         Some(want) if got.is_some_and(|g| want.contains(g)) => {
@@ -508,13 +514,7 @@ pub fn judge(cfg: &Config, integ: &Integrations, uid: &str, bucket: &str, r: &Re
             }
         })
         .collect();
-    let lines: Vec<Line> = EXTRA_SETTINGS
-        .iter()
-        .map(|k| Line {
-            state: State::Info,
-            text: format!("{k} = {}", r.settings.get(*k).map_or("not set", String::as_str)),
-        })
-        .collect();
+    let lines: Vec<Line> = EXTRA_SETTINGS.iter().map(|k| setting_line(cfg, integ, k, r.settings.get(*k))).collect();
     out.push(Judged {
         id: "private-dns",
         label: "Android Private DNS (a blocker on the tablet)",

@@ -96,6 +96,7 @@ async fn measurement_is_judged_against_the_reference() {
     let mut settings = BTreeMap::new();
     settings.insert("ntp_server".into(), "ptbtime2.ptb.de".into());
     settings.insert("private_dns_specifier".into(), "dns.example".into());
+    settings.insert("captive_portal_mode".into(), reference::UNREADABLE.into());
     let r = Report {
         version: 1,
         measured_at: 1,
@@ -137,6 +138,12 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!(line(&rows, "dev", "test.boox.com").state, State::Info, "a failed lookup proves nothing");
     assert_eq!(line(&rows, "dev", "cloud.o-in.me").text, "cloud.o-in.me: not measured");
     assert!(line(&rows, "private-dns", "private_dns_specifier").text.ends_with("dns.example"));
+    assert_eq!(line(&rows, "private-dns", "private_dns_mode").text, "private_dns_mode = not set (Android's default)");
+    let unreadable = line(&rows, "captive", "captive_portal_mode");
+    assert_eq!(
+        (unreadable.state, unreadable.text.as_str()),
+        (State::Info, "captive_portal_mode: Android does not let apps read it")
+    );
     assert_eq!(rows.iter().find(|r| r.id == "shop").unwrap().state, State::Fail, "a row takes its worst line");
 
     // Hosts the reference did not ask for, bad addresses and unknown results are refused.
