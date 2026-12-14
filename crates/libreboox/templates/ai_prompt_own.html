@@ -11,7 +11,7 @@
           </details>
           <details{% if error.is_some() %} open{% endif %}>
             <summary>Edit</summary>
-            <form class="oc-form" hx-post="/integrations/ai/prompts/{{ name }}" hx-target="closest li" hx-swap="outerHTML">
+            <form class="oc-form" hx-post="/integrations/ai/prompts/{{ name }}" hx-target="closest li" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
               <div class="oc-field"><label for="ai-p-{{ name }}-title">Title on the tablet</label><input class="oc-input" id="ai-p-{{ name }}-title" name="title" value="{{ draft_title }}" maxlength="200" autocomplete="off"></div>
               <div class="oc-field"><label for="ai-p-{{ name }}-scene">Scene</label><input class="oc-input oc-mono" id="ai-p-{{ name }}-scene" name="scene" value="{{ draft_scene }}" maxlength="64" list="ai-scenes" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
               <div class="oc-field"><label for="ai-p-{{ name }}-template">Template</label><textarea class="oc-input" id="ai-p-{{ name }}-template" name="template" rows="6" required aria-describedby="ai-p-{{ name }}-hint" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="next [aria-live]" hx-swap="innerHTML">{{ draft_template }}</textarea><span class="oc-secondary" id="ai-p-{{ name }}-hint">Placeholders as listed above.</span></div>

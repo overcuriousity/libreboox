@@ -33,7 +33,7 @@
     {%- if let Some(e) = self.err("models") %}{{ e }}{% endif %}
     <div class="oc-empty"><p>Add an endpoint first.</p></div>
     {%- else %}
-    <form class="oc-form" hx-post="/integrations/ai" hx-target="#ai-features" hx-swap="innerHTML">
+    <form class="oc-form" hx-post="/integrations/ai" hx-target="#ai-features" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
       {%- for s in main %}
       {{ s }}
       {%- endfor %}
@@ -63,7 +63,7 @@
     {%- else %}
     <details{% if self.has_err("model") %} open{% endif %}>
       <summary>Add a model</summary>
-      <form class="oc-form" hx-post="/integrations/ai/models" hx-target="#ai-models" hx-swap="innerHTML">
+      <form class="oc-form" hx-post="/integrations/ai/models" hx-target="#ai-models" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
         <fieldset class="lb-plain"{% if !chat_on %} disabled{% endif %}>
         <div class="oc-field"><label for="ai-model-name">Name on the tablet</label><input class="oc-input" id="ai-model-name" name="name" value="{{ model.name }}" maxlength="200" required autocomplete="off"></div>
         {{ upstream }}

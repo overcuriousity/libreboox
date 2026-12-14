@@ -11,11 +11,13 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - A book the tablet deleted from its cloud library is marked "Deleted on the tablet" in the list, with **Publish again** (it comes back as a new book, under a new id); libreboox never publishes it again on its own, and uploading the same bytes says so.
 - Books a tablet uploaded are recognised by content (SHA-256 of libreboox's copy) and by the BOOX fingerprint: uploading or importing the same bytes reports a duplicate, and the same book uploaded by two tablets is listed once.
 - libreboox remembers the ids of the Library records it wrote, so a record the tablet rewrote without the `librebooxBook` field is still its own: not listed twice, and Remove and Hide still work.
+- Book and template uploads show their progress under the upload box: a bar with the percent and "Uploading n files…", then "Sent n files; checking them…" until the answer. The box takes no new files meanwhile, and an upload that does not finish says so.
 - **Remove folder, keep books** has **Undo** (10 seconds): the folder is listed again where it was, with its files and books as before.
 
 ### Changed
 
 - One verb for taking things away, always with **Undo**: Templates **Delete** is **Remove** (removed templates still stay under **Removed (n)** for 30 days, with **Restore**); Devices **Revoke** is **Remove**, the page says that the tablet loses access at once, and the status reads "Removed"; AI capture **Delete files** is **Remove files**.
+- Every form on the owner pages turns its button off while it waits for the answer (with a spinner after 400 ms), so a slow answer is not sent twice.
 - The companion's measurement (**Check connections**) is no longer refused as a whole for one odd value: hosts and settings libreboox did not ask for and addresses that are not IP addresses are dropped, an IPv6 zone (`%wlan0`) is cut off, control characters become spaces, and a long cluster entry keeps the fields libreboox judges.
 - **Integrations, AI**: each form answers only its own part (an endpoint's row, the feature models, the tablet models, a prompt's row), so unsaved edits elsewhere on the page stay. Parts that depend on a change follow it (the model dropdowns when an endpoint's model list changed).
 - **Change key** with an empty field changes nothing; it used to delete the key. **Remove key** does that now.

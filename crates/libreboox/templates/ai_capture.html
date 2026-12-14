@@ -9,7 +9,7 @@
     <div aria-live="polite">{{ state }}</div>
     <p class="oc-secondary">{{ files }}</p>
     <div class="oc-form__actions">
-      <form hx-post="/integrations/ai/capture" hx-swap="none"><input type="hidden" name="capture" value="{% if on %}off{% else %}on{% endif %}"><button type="submit" class="oc-btn">{% if on %}Turn off{% else %}Turn on{% endif %}</button></form>
+      <form hx-post="/integrations/ai/capture" hx-swap="none" hx-disabled-elt="find button[type=submit]"><input type="hidden" name="capture" value="{% if on %}off{% else %}on{% endif %}"><button type="submit" class="oc-btn">{% if on %}Turn off{% else %}Turn on{% endif %}</button></form>
       {%- if has_files %}
       <button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/capture/remove" hx-swap="none">Remove files</button>
       {%- endif %}

@@ -22,7 +22,7 @@
     </dialog>
     <dialog id="lib-remove-{{ d.id }}" class="oc-dialog" aria-labelledby="lib-remove-{{ d.id }}-title">
       <h2 class="oc-dialog__title" id="lib-remove-{{ d.id }}-title">Remove folder</h2>
-      <form hx-post="/integrations/library/dirs/{{ d.id }}/remove" hx-target="#integrations" hx-swap="outerHTML">
+      <form hx-post="/integrations/library/dirs/{{ d.id }}/remove" hx-target="#integrations" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
         <div class="oc-dialog__body">
           <p class="lb-break">{{ d.label }} · <span class="oc-mono">{{ d.path }}</span></p>
           <p class="oc-secondary">Keep books: they stay in the tablet's Library until you remove them one by one.</p>

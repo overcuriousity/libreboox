@@ -1,0 +1,5 @@
+<div class="lb-progress oc-stack lb-tight" id="{{ progress }}" hidden>
+  <div class="oc-row" data-lb-bar><progress max="100" value="0" aria-labelledby="{{ progress }}-text"></progress><span class="oc-num" data-lb-pct>0 %</span></div>
+  <span class="oc-secondary" id="{{ progress }}-text" aria-live="polite" data-lb-text></span>
+  <div data-lb-failed hidden>{{ oc_kit::ui::Html::from(oc_kit::ui::Notice::danger("The upload did not finish. Reload the page to see what arrived, then upload the rest again.")) }}</div>
+</div>

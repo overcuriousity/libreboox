@@ -2,10 +2,11 @@
   {%- let crumb = "Templates" %}{% include "breadcrumb.html" %}
   <div class="oc-page-head"><h1 class="oc-text-page">Templates</h1></div>
   <p class="oc-secondary">PDF or PNG. They appear in the tablet's Template Hub. Anyone who knows this server's address can download them.</p>
-  <form class="lb-drop" hx-post="/integrations/templates/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-target="#templates" hx-swap="outerHTML">
+  <form class="lb-drop" hx-post="/integrations/templates/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-target="#templates" hx-swap="outerHTML" data-lb-progress="tpl-progress">
     <label class="lb-drop__zone" for="tpl-files"><span>Drop files here or</span> <span class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Upload templates</span></span><span class="oc-secondary">At most 64 MiB each.</span></label>
     <input class="lb-drop__input" id="tpl-files" type="file" name="file" multiple accept=".pdf,.png,application/pdf,image/png">
   </form>
+  {%- let progress = "tpl-progress" %}{% include "upload_progress.html" %}
   {%- if items.is_empty() %}
   <div class="oc-empty"><p>No templates yet. Upload PDF or PNG files above.</p></div>
   {%- else %}

@@ -19,15 +19,6 @@
 /* A facts value with a hint: the hint on its own line under the value. */
 .oc-facts > dd.lb-lines { flex-direction: column; align-items: flex-start; }
 
-/* The picker's browse: a block of its own under the folder list. */
-.lb-panel {
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  padding: var(--space-3);
-}
-
-/* While the account form is open, it is the one way to add an account. */
-
 /* Page sections: a gap above each heading after the first, so a section's last control does not
    sit as close to the next heading as to its own. */
 .oc-columns > section + section { margin-top: var(--space-5); }
@@ -64,6 +55,10 @@ section .oc-empty { padding-block: 0; }
 }
 .lb-drop__input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .lb-drop:focus-within .lb-drop__zone { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+/* An upload's progress under its drop zone; hidden until a file is sent. */
+.lb-progress[hidden], .lb-progress [hidden] { display: none; }
+.lb-progress progress { flex: 1 1 12rem; max-width: 24rem; height: 0.5rem; accent-color: var(--color-accent); }
+.lb-drop[aria-busy="true"] .lb-drop__input { cursor: progress; }
 
 /* Template rows: a PNG's own picture, or a plain PDF tile. */
 .lb-thumb {

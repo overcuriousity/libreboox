@@ -1,7 +1,7 @@
 <div id="library-picker" class="oc-stack">
 {%- if let Some(e) = self.err("library-dir") %}{{ e }}{% endif %}
 {%- if let Some(b) = browse %}
-  <form id="lib-pick-form" class="oc-stack" hx-post="/integrations/library/dirs/batch" hx-target="#integrations" hx-swap="outerHTML">
+  <form id="lib-pick-form" class="oc-stack" hx-post="/integrations/library/dirs/batch" hx-target="#integrations" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
     <div class="oc-dialog__body oc-stack">
     {%- if accounts.len() > 1 %}
       <div class="oc-field"><label for="pick-account">WebDAV account</label><select class="oc-input" id="pick-account" name="account" data-oc-menu data-lb-keep-open hx-get="/integrations/library/picker?to=" hx-trigger="change" hx-include="#lib-pick-form" hx-target="#library-picker" hx-swap="outerHTML">

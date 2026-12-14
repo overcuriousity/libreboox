@@ -72,7 +72,7 @@
     <summary>Command line (Firefox)</summary>
     <div class="oc-stack">
       <p>For a browser without USB access. Needs Google's Android platform tools (<span class="oc-mono">adb</span>). The tablet asks &quot;Allow USB debugging?&quot; once for this computer: tap Allow.</p>
-      <form class="oc-row" hx-post="/setup/session" hx-target="#setup-session" hx-swap="innerHTML">
+      <form class="oc-row" hx-post="/setup/session" hx-target="#setup-session" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
         <input type="hidden" name="mode" value="{{ mode }}">
         <button type="submit" class="oc-btn">Create setup code</button>
       </form>

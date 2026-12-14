@@ -29,7 +29,7 @@
     {%- block add %}
     <details{% if self.has_err("prompt") %} open{% endif %}>
       <summary>Add a prompt</summary>
-      <form class="oc-form" hx-post="/integrations/ai/prompts" hx-target="#ai-prompt-add" hx-swap="innerHTML">
+      <form class="oc-form" hx-post="/integrations/ai/prompts" hx-target="#ai-prompt-add" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
         <div class="oc-field"><label for="ai-prompt-name">Name</label><input class="oc-input oc-mono" id="ai-prompt-name" name="name" value="{{ add_name }}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-prompt-name-hint"><span class="oc-secondary" id="ai-prompt-name-hint">Letters, digits, - _ and . only. The name stays once added.</span></div>
         <div class="oc-field"><label for="ai-prompt-title">Title on the tablet</label><input class="oc-input" id="ai-prompt-title" name="title" value="{{ add_title }}" maxlength="200" autocomplete="off" aria-describedby="ai-prompt-title-hint"><span class="oc-secondary" id="ai-prompt-title-hint">Optional. The name otherwise.</span></div>
         <div class="oc-field"><label for="ai-prompt-scene">Scene</label><input class="oc-input oc-mono" id="ai-prompt-scene" name="scene" value="{{ add_scene }}" maxlength="64" list="ai-scenes" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-prompt-scene-hint"><span class="oc-secondary" id="ai-prompt-scene-hint">Where the tablet lists it. The list offers the scenes seen from the tablet.</span></div>

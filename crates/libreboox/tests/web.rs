@@ -2254,3 +2254,39 @@ async fn picker_offers_no_unlistable_folder_and_counts_one_folder() {
     let html = picker(&h, &acc, "Books", &[(acc.as_str(), "Books/Notes")]).await;
     assert!(html.contains("Add 1 folder</button>"), "{html}");
 }
+
+/// Every form that posts through htmx disables its submit button while it waits; an upload box
+/// sends on change and shows its progress instead.
+#[test]
+fn owner_forms_show_that_they_are_busy() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let mut forms = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let html = std::fs::read_to_string(&path).unwrap();
+        for tag in html.split("<form").skip(1).map(|rest| &rest[..rest.find('>').unwrap()]) {
+            if !tag.contains("hx-post") {
+                continue;
+            }
+            forms += 1;
+            let upload = tag.contains("lb-drop") && tag.contains("data-lb-progress=");
+            assert!(upload || tag.contains("hx-disabled-elt="), "{}: <form{tag}>", path.display());
+        }
+    }
+    assert!(forms > 10, "{forms}");
+}
+
+#[tokio::test]
+async fn upload_boxes_have_a_progress_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    for (page, id) in [("/integrations/templates", "tpl-progress"), ("/integrations/library", "lib-progress")] {
+        let html = h.page(page).await;
+        assert!(html.contains(&format!("data-lb-progress=\"{id}\"")), "{page}");
+        let bar = &html[html.find(&format!("id=\"{id}\" hidden")).expect(page)..];
+        assert!(
+            bar.contains("<progress max=\"100\" value=\"0\"") && bar.contains("The upload did not finish."),
+            "{bar}"
+        );
+    }
+}
