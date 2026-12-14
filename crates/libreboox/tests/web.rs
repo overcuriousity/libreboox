@@ -253,6 +253,19 @@ async fn integrations_links_the_block_list() {
     assert!(page.contains("href=\"/blocklist.txt\"") && page.contains("href=\"/blocklist-hosts.txt\""), "{page}");
 }
 
+/// The reference keeps its config keys, as code, and says once what the cluster entry is.
+#[tokio::test]
+async fn the_tablet_page_shows_code_not_backticks() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let page = h.page("/integrations/tablet").await;
+    assert!(!page.contains('`'), "{page}");
+    assert!(page.contains("<code class=\"oc-mono\">data_dir</code>"), "{page}");
+    assert!(
+        page.contains("The cluster entry is the tablet setting from which the BOOX apps take their server addresses.")
+    );
+}
+
 #[tokio::test]
 async fn overview_lists_four_areas_with_status() {
     let dir = tempfile::tempdir().unwrap();
@@ -656,10 +669,10 @@ async fn status_shows_gateway_down() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/status").await;
-    let gateway = section(&page, "Gateway admin");
-    assert!(gateway.contains("oc-status--danger") && gateway.contains(">No.<"), "{gateway}");
-    let db = section(&page, "Database configured");
-    assert!(db.contains("oc-status--danger") && db.contains(">No.<"), "{db}");
+    let gateway = section(&page, "Sync service (Sync Gateway)");
+    assert!(gateway.contains("oc-status--danger") && gateway.contains(">Not reachable.<"), "{gateway}");
+    let db = section(&page, "Sync database");
+    assert!(db.contains("oc-status--danger") && db.contains(">Not set up for libreboox.<"), "{db}");
     assert!(section(&page, "Stored objects").contains(">0<"), "{page}");
 }
 
@@ -672,16 +685,16 @@ async fn status_shows_gateway_up_and_blob_totals() {
         sqlx::query!("INSERT INTO blob (key, size) VALUES (?, ?)", key, size).execute(h.store.pool()).await.unwrap();
     }
     let page = h.page("/status").await;
-    let gateway = section(&page, "Gateway admin");
-    assert!(gateway.contains("oc-status--success") && gateway.contains(">Yes<"), "{gateway}");
-    let db = section(&page, "Database configured");
-    assert!(db.contains("oc-status--success") && db.contains(">Yes<"), "{db}");
+    let gateway = section(&page, "Sync service (Sync Gateway)");
+    assert!(gateway.contains("oc-status--success") && gateway.contains(">Reachable<"), "{gateway}");
+    let db = section(&page, "Sync database");
+    assert!(db.contains("oc-status--success") && db.contains(">Set up for libreboox<"), "{db}");
     assert!(section(&page, "Stored objects").contains(">2<"), "{page}");
     assert!(section(&page, "Stored bytes").contains("2.4 MiB"), "{page}");
 
     fake.state.lock().unwrap().sync = "function(doc){}".into();
-    let db = section(&h.page("/status").await, "Database configured").to_owned();
-    assert!(db.contains(">No.<"), "{db}");
+    let db = section(&h.page("/status").await, "Sync database").to_owned();
+    assert!(db.contains(">Not set up for libreboox.<"), "{db}");
 }
 
 #[tokio::test]
@@ -694,7 +707,7 @@ async fn status_never_waits_more_than_3_s_for_the_gateway() {
     let started = Instant::now();
     let page = tokio::time::timeout(Duration::from_secs(6), h.page("/status")).await.expect("page hangs");
     assert!(started.elapsed() < Duration::from_millis(4_000), "{:?}", started.elapsed());
-    assert!(section(&page, "Gateway admin").contains(">No.<"));
+    assert!(section(&page, "Sync service (Sync Gateway)").contains(">Not reachable.<"));
     drop(silent);
 }
 
@@ -1945,16 +1958,16 @@ async fn status_says_what_to_do_when_sync_gateway_is_not_ready() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/status").await;
-    assert!(
-        section(&page, "Gateway admin").contains("Sync Gateway does not answer. See the deployment guide, section 2.")
-    );
-    assert!(section(&page, "Database configured").contains("Needs Sync Gateway first."), "{page}");
+    assert!(section(&page, "Sync service (Sync Gateway)").contains(
+        "Check that sync-gateway is running (systemctl status sync-gateway). See the deployment guide, section 2."
+    ));
+    assert!(section(&page, "Sync database").contains("The sync service has to be reachable first."), "{page}");
     let fake = FakeGateway::start("neocloud").await;
     fake.state.lock().unwrap().sync = "function(doc){}".into();
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &fake.url, true).await;
-    let db = section(&h.page("/status").await, "Database configured").to_owned();
-    assert!(db.contains(">No.<") && db.contains("See the deployment guide, section 2."), "{db}");
+    let db = section(&h.page("/status").await, "Sync database").to_owned();
+    assert!(db.contains(">Not set up for libreboox.<") && db.contains("See the deployment guide, section 2."), "{db}");
 }
 
 /// The owner pages' own stylesheet, as the page links it.
@@ -1970,16 +1983,18 @@ async fn owner_css(h: &Harness) -> String {
     text(h.get(&href).await).await
 }
 
-/// "No." is a sentence of its own; what to do follows on its own line.
+/// "Not reachable." is a sentence of its own; what to do follows on its own line.
 #[tokio::test]
 async fn status_no_is_followed_by_its_hint_on_its_own_line() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/status").await;
-    let gateway = section(&page, "Gateway admin");
-    assert!(gateway.starts_with("<dt>Gateway admin</dt>\n<dd class=\"lb-lines\">"), "{gateway}");
+    let gateway = section(&page, "Sync service (Sync Gateway)");
+    assert!(gateway.starts_with("<dt>Sync service (Sync Gateway)</dt>\n<dd class=\"lb-lines\">"), "{gateway}");
     assert!(
-        gateway.contains("<span>No.</span></span><span class=\"oc-secondary\">Sync Gateway does not answer."),
+        gateway.contains(
+            "<span>Not reachable.</span></span><span class=\"oc-secondary\">Check that sync-gateway is running"
+        ),
         "{gateway}"
     );
     let css = owner_css(&h).await;

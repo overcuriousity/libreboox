@@ -34,24 +34,24 @@ impl Store {
 struct StatusPage {
     reachable: bool,
     /// Why the database check failed, if it did.
-    database: Option<String>,
+    database: Option<Html>,
     objects: i64,
     bytes: String,
 }
 
 impl StatusPage {
     fn gateway(&self) -> Html {
-        state(self.reachable)
+        state(self.reachable, "Reachable", "Not reachable.")
     }
 
     fn database(&self) -> Html {
-        state(self.database.is_none())
+        state(self.database.is_none(), "Set up for libreboox", "Not set up for libreboox.")
     }
 }
 
-/// Yes or no, as symbol and word. "No." ends a sentence: what to do follows on its own line.
-fn state(ok: bool) -> Html {
-    let (class, icon, word) = if ok { ("success", Icon::Success, "Yes") } else { ("danger", Icon::Danger, "No.") };
+/// Symbol and words. The failing words end a sentence: what to do follows on its own line.
+fn state(ok: bool, yes: &str, no: &str) -> Html {
+    let (class, icon, word) = if ok { ("success", Icon::Success, yes) } else { ("danger", Icon::Danger, no) };
     Html::raw(format!(
         "<span class=\"oc-status oc-status--{class}\">{}<span>{word}</span></span>",
         icon.sized(IconSize::Row)
@@ -78,7 +78,7 @@ async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     let (objects, bytes) = st.store.blob_totals().await?;
     let body = Html::render(&StatusPage {
         reachable: gateway.reachable,
-        database: gateway.database.err().map(|e| e.to_string()),
+        database: gateway.database.err().map(|e| super::code_spans(&e.to_string())),
         objects,
         bytes: size(bytes),
     });

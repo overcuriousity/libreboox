@@ -18,6 +18,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - One verb for taking things away, always with **Undo**: Templates **Delete** is **Remove** (removed templates still stay under **Removed (n)** for 30 days, with **Restore**); Devices **Revoke** is **Remove**, the page says that the tablet loses access at once, and the status reads "Removed"; AI capture **Delete files** is **Remove files**.
 - Every form on the owner pages turns its button off while it waits for the answer (with a spinner after 400 ms), so a slow answer is not sent twice.
+- Status says it in plain words: **Sync service (Sync Gateway)** is "Reachable" or "Not reachable." with "Check that sync-gateway is running", and **Sync database** is "Set up for libreboox" or says what is wrong (it said "Gateway admin", "Database configured", "Yes" and "No.").
+- **Integrations, Tablet** shows config keys and environment variables as code instead of in backticks, and says once what the cluster entry is.
 - The companion's measurement (**Check connections**) is no longer refused as a whole for one odd value: hosts and settings libreboox did not ask for and addresses that are not IP addresses are dropped, an IPv6 zone (`%wlan0`) is cut off, control characters become spaces, and a long cluster entry keeps the fields libreboox judges.
 - **Integrations, AI**: each form answers only its own part (an endpoint's row, the feature models, the tablet models, a prompt's row), so unsaved edits elsewhere on the page stay. Parts that depend on a change follow it (the model dropdowns when an endpoint's model list changed).
 - **Change key** with an empty field changes nothing; it used to delete the key. **Remove key** does that now.

@@ -194,3 +194,30 @@ pub(crate) fn everyday(ctx: &Ctx, current: &str, title: &str, body: Html) -> Pag
 pub(crate) fn when(secs: Option<i64>) -> String {
     secs.and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok()).map_or_else(|| "Never".into(), oc_kit::ui::date)
 }
+
+/// Escaped text whose `quoted` parts (config keys, environment variables) become `<code>`.
+fn code_spans(s: &str) -> Html {
+    let mut out = String::new();
+    for (i, part) in s.split('`').enumerate() {
+        if i % 2 == 1 {
+            out.push_str(&format!("<code class=\"oc-mono\">{}</code>", integrations::addr(part)));
+        } else {
+            out.push_str(&integrations::addr(part).to_string());
+        }
+    }
+    Html::raw(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::code_spans;
+
+    #[test]
+    fn quoted_parts_become_code() {
+        assert_eq!(
+            code_spans("Files under config `data_dir` (env `A<B`).").to_string(),
+            "Files under config <code class=\"oc-mono\">data_dir</code> (env <code class=\"oc-mono\">A&#60;B</code>)."
+        );
+        assert_eq!(code_spans("Integrations → Library.").to_string(), "Integrations → Library.");
+    }
+}
