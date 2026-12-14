@@ -37,7 +37,7 @@ impl Store {
     }
 
     /// Notes one step report: always the time; an ok `finish` as the finish time; a companion
-    /// version when given (Setup's provision and Update's grant, once the companion is installed).
+    /// version when given (an ok `whoami`, which runs right after the companion's install).
     pub async fn note_setup(
         &self,
         installation: &str,

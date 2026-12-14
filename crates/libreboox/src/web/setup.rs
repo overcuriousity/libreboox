@@ -227,8 +227,9 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
     let Some(id) = installation(id) else {
         return fail(StatusCode::BAD_REQUEST, "installationId is not a UUID.");
     };
-    // Setup's provision and Update's grant both run after the companion's install.
-    let companion = if matches!(body.step.as_str(), "grant" | "provision") && body.ok == Some(true) {
+    // In both modes whoami is the first step after the companion's install that knows the
+    // installation, and it only runs once the bundled companion installed: so that is the version.
+    let companion = if body.step == "whoami" && body.ok == Some(true) {
         st.companion_apk
             .status()
             .await

@@ -556,9 +556,15 @@ async fn setup_info_holds_the_companion_version_only() {
     let h = harness(dir.path()).await;
     h.store_companion().await;
     let code = h.new_code().await;
-    for step in ["whoami", "grant", "provision"] {
+    // Provision (done early or not) and grant say nothing about the version; whoami, right after
+    // the install, does.
+    for step in ["grant", "provision"] {
         h.report(&code, json!({"installationId": INSTALL, "step": step, "ok": true})).await;
     }
+    assert_eq!(h.store.setup_info(INSTALL).await.unwrap().unwrap().companion, None);
+    h.report(&code, json!({"installationId": INSTALL, "step": "whoami", "ok": false})).await;
+    assert_eq!(h.store.setup_info(INSTALL).await.unwrap().unwrap().companion, None);
+    h.report(&code, json!({"installationId": INSTALL, "step": "whoami", "ok": true})).await;
     let info = h.store.setup_info(INSTALL).await.unwrap().unwrap();
     assert_eq!(info.companion.as_deref(), Some("0.1.0 (1)"));
     assert_eq!(info.finished_at, None);
@@ -749,8 +755,22 @@ async fn devices_page_shows_the_usb_setup() {
     let page = h.page("/devices").await;
     assert!(!page.contains("Set up over USB"), "{page}");
     let code = h.new_code().await;
-    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": true})).await;
+    h.report(&code, json!({"installationId": INSTALL, "step": "whoami", "ok": true})).await;
+    h.report(&code, json!({"installationId": INSTALL, "step": "provision", "ok": false})).await;
+    // A run that failed is not shown as a setup.
     let page = h.page("/devices").await;
-    assert!(page.contains("Set up over USB") && page.contains("companion 0.1.0 (1)"), "{page}");
+    assert!(!page.contains("Set up over USB"), "{page}");
+    assert!(page.contains("Setup not finished (last run 2027-01-15 08:00 UTC)"), "{page}");
+    h.now.store(T0 + 60, Ordering::SeqCst);
+    h.report(&code, json!({"installationId": INSTALL, "step": "finish", "ok": true})).await;
+    let page = h.page("/devices").await;
+    assert!(page.contains("Set up over USB 2027-01-15 08:01 UTC, companion 0.1.0 (1)"), "{page}");
+    assert!(!page.contains("did not finish") && !page.contains("not finished"), "{page}");
     assert!(!page.contains("mode=undo") && !page.contains("apps disabled"), "{page}");
+    // A later run that fails keeps the finished setup and says so.
+    h.now.store(T0 + 1500, Ordering::SeqCst);
+    let (status, _) = h.report(&code, json!({"installationId": INSTALL, "step": "check", "ok": false})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let page = h.page("/devices").await;
+    assert!(page.contains("Set up over USB 2027-01-15 08:01 UTC, companion 0.1.0 (1); a later run (2027-01-15 08:25 UTC) did not finish"), "{page}");
 }

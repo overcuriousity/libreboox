@@ -20,6 +20,9 @@ pub fn routes() -> Router<AppState> {
         .route("/devices/{id}/restore", post(restore))
 }
 
+/// Seconds after a finish from which a report belongs to another run.
+const LATER_RUN: i64 = 10 * 60;
+
 #[derive(Template)]
 #[template(path = "devices.html")]
 struct DevicesPage {
@@ -47,12 +50,20 @@ impl DeviceList {
         CopyButton::new(&d.account, "account")
     }
 
-    /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3)".
+    /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3)" for a finished setup; a run that
+    /// did not finish says so with its time instead.
     fn setup(&self, d: &DeviceSummary) -> Option<String> {
         let s = self.setups.get(&d.id)?;
-        let mut out = format!("Set up over USB {} UTC", when(Some(s.updated_at)));
+        let Some(done) = s.finished_at else {
+            return Some(format!("Setup not finished (last run {} UTC)", when(Some(s.updated_at))));
+        };
+        let mut out = format!("Set up over USB {} UTC", when(Some(done)));
         if let Some(c) = &s.companion {
             out.push_str(&format!(", companion {c}"));
+        }
+        // A finished run reports its restart seconds later; a report long after is a later run.
+        if s.updated_at > done + LATER_RUN {
+            out.push_str(&format!("; a later run ({} UTC) did not finish", when(Some(s.updated_at))));
         }
         Some(out)
     }

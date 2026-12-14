@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Fixed
 
+- Devices, **USB setup**: shows "Set up over USB" only for a setup that finished, with its finish time; a run that did not finish says so ("Setup not finished", or "a later run … did not finish"). The companion version is noted when the companion answers right after its install, so it is right also when connecting was skipped.
 - **Integrations, Tablet** and **Tablet apps** link "USB setup" to Set up tablet; Tablet apps' breadcrumb is Integrations › Tablet › Tablet apps, and Set up tablet leads back to Devices. The command-line section of Set up tablet no longer tells you to use the command line instead.
 - Set up tablet: when the companion refuses to connect because of a leftover state, setup says to press **Unenroll** in the companion and run setup again (also when libreboox no longer knows the tablet); when PowerSync is installed it says to uninstall it. The check step finds PowerSync under both package names, also when it is disabled. Connecting may take up to 3 minutes (was 1).
 - Set up tablet: hints no longer point at uploads under Tablet apps (update libreboox for a newer companion) or at PowerSync's Return; the browser runner checks the step list's version and mode like the script; the script no longer says the tablet restarts when the restart command failed, and its messages no longer claim that steps already done are skipped.

@@ -196,7 +196,7 @@ export class Server {
     const id = body.installationId;
     if (id) {
       const info = this.infos.get(id) ?? { companion: null, finished: null };
-      if (["provision", "grant"].includes(body.step) && body.ok) info.companion = this.companion;
+      if (body.step === "whoami" && body.ok) info.companion = this.companion;
       if (body.step === "finish" && body.ok) info.finished = Math.floor(this.clock.t / 1000);
       this.infos.set(id, info);
     }
