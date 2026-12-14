@@ -1,7 +1,7 @@
 //! Notes: how many notebooks libreboox holds, and how many each tablet's companion counted. A cue
 //! that notes are there, not a notes browser: only counts are kept, never titles or content.
 //!
-//! [`run`] reads the `<uid>-NOTE` changes feed (checkpoint [`FEED`]) every minute into
+//! [`run`] reads the `<uid>-NOTE_TREE` changes feed (checkpoint [`FEED`]) every minute into
 //! `gateway_note`, one row per live notebook or folder, so the count never asks Sync Gateway for
 //! more than what changed. The documents are the notes app's `NoteModel` as ksync syncs it: `type`
 //! 1 a notebook, 0 a folder; `status` 1 live, 0 in the notes app's trash, 2 deleted for good.
@@ -20,8 +20,9 @@ use crate::error::Error;
 use crate::gateway::Changes;
 use crate::store::Store;
 
-/// The checkpoint of the NOTE feed read here.
-pub const FEED: &str = "NOTES";
+/// The checkpoint of the NOTE_TREE feed read here.
+/// `NOTES_TREE`: 2026.12.12 read the wrong channel under `NOTES`; its position would skip the real notes.
+pub const FEED: &str = "NOTES_TREE";
 /// Documents read per request.
 const PAGE: u32 = 500;
 const TICK: Duration = Duration::from_secs(60);
@@ -113,7 +114,7 @@ pub async fn tick(st: &AppState) {
 /// Reads the NOTE changes since the last call into `gateway_note`. An `Err` leaves the rows and
 /// the checkpoint as they were.
 pub async fn sync(st: &AppState) -> Result<(), Error> {
-    let channel = format!("{}-NOTE", st.store.uid());
+    let channel = format!("{}-NOTE_TREE", st.store.uid());
     let mut since = st.store.checkpoint(FEED).await?.unwrap_or_default();
     let mut limit = PAGE;
     loop {

@@ -302,7 +302,7 @@ async fn overview_lists_four_areas_with_status() {
         .await
         .unwrap();
     let page = h.page("/integrations").await;
-    assert!(page.contains("0 books · 1 WebDAV folders"), "{page}");
+    assert!(page.contains("0 books · 1 WebDAV folder"), "{page}");
 }
 
 #[tokio::test]

@@ -332,9 +332,10 @@ async fn library_line(st: &AppState) -> Result<(String, bool), Error> {
     if let Some(problem) = failing.or(folder_error).or(waiting) {
         return Ok((problem, true));
     }
-    let mut line = format!("{books} books");
+    let mut line = if books == 1 { "1 book".to_owned() } else { format!("{books} books") };
     if !integ.library.dirs.is_empty() {
-        line.push_str(&format!(" · {} WebDAV folders", integ.library.dirs.len()));
+        let n = integ.library.dirs.len();
+        line.push_str(&if n == 1 { " · 1 WebDAV folder".to_owned() } else { format!(" · {n} WebDAV folders") });
         if let Some(ms) = statuses.iter().filter(|s| listed(&s.dir_id)).filter_map(|s| s.checked_at).max() {
             line.push_str(&format!(" · checked {} UTC", hh_mm(ms / 1000)));
         }

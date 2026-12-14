@@ -71,7 +71,7 @@ async fn setup() -> H {
 impl H {
     fn note(&self, id: &str, doc: Value) {
         let mut doc = doc;
-        doc["dbId"] = json!(format!("{}-NOTE", self.st.store.uid()));
+        doc["dbId"] = json!(format!("{}-NOTE_TREE", self.st.store.uid()));
         doc["user"] = json!(self.st.store.uid());
         self.gw.put_raw(id, doc);
     }
@@ -154,7 +154,7 @@ async fn live_notebooks_and_folders_are_counted_and_deletes_follow() {
     assert_eq!(notes::held(&h.st.store).await.unwrap(), (2, 1));
     let reads: Vec<String> = h.gw.calls()[before..].to_vec();
     assert_eq!(reads.len(), 1, "{reads:?}");
-    assert!(reads[0].contains(&format!("channels={uid}-NOTE")) && reads[0].contains("since=6"), "{reads:?}");
+    assert!(reads[0].contains(&format!("channels={uid}-NOTE_TREE")) && reads[0].contains("since=6"), "{reads:?}");
 
     h.note("n2", json!({"type": 1, "status": 0, "title": "Two"}));
     notes::sync(&h.st).await.unwrap();

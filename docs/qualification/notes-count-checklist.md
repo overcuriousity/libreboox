@@ -17,7 +17,7 @@ Read on 2026-12-14 (tablet a2655c9a), column names and numbers only.
 
 | To confirm | On the tablet | Result |
 |---|---|---|
-| The synced notebooks are in channel `<uid>-NOTE` and look like the notes app's rows (`type`, `status`, `title`). | Sync notes, then read one document of the channel on the server (`_changes?filter=sync_gateway/bychannel&channels=<uid>-NOTE&include_docs=true&limit=1` on the admin port); look at field names only. | |
+| The synced notebooks are in channel `<uid>-NOTE_TREE` and look like the notes app's rows (`type`, `status`, `title`). | Sync notes, then read one document of the channel on the server (`_changes?filter=sync_gateway/bychannel&channels=<uid>-NOTE_TREE&include_docs=true&limit=1` on the admin port); look at field names only. | |
 | The Notes count on Integrations matches the tablet. | Open the companion (its home screen shows "Notebooks on this tablet: n"), wait a minute, open Integrations: the Notes row shows the same number for libreboox and for the tablet. | |
 | A new notebook is counted. | Create a notebook, let it sync, open the companion: both numbers go up by one within a minute or two. | |
 | A notebook in the trash is not counted. | Delete a notebook in the notes app, let it sync, open the companion: both numbers go down by one. Restore it: both go back up. | |
