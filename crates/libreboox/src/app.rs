@@ -49,6 +49,8 @@ pub struct AppState {
     pub ai: crate::ai::AiState,
     /// The library mirror: "check now" and the one-pass-at-a-time lock.
     pub library: crate::library::Mirror,
+    /// The last read of the notes count from Sync Gateway.
+    pub notes: crate::notes::Notes,
 }
 
 impl AppState {
@@ -90,7 +92,19 @@ impl AppState {
         // No job survives a restart: a poll reads "failed", never "generating" forever.
         crate::ai::jobs::fail_unfinished(&store).await?;
         let library = crate::library::Mirror::default();
-        Ok(Self { cfg: Arc::new(cfg), store, auth, gateway, settings, accounts, templates, companion_apk, ai, library })
+        Ok(Self {
+            cfg: Arc::new(cfg),
+            store,
+            auth,
+            gateway,
+            settings,
+            accounts,
+            templates,
+            companion_apk,
+            ai,
+            library,
+            notes: crate::notes::Notes::default(),
+        })
     }
 }
 

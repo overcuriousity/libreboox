@@ -140,6 +140,8 @@ async fn serve(cfg: config::Config) -> Result<(), Error> {
     });
     // Books from the owner's WebDAV directories, now and every `poll_minutes`.
     tokio::spawn(libreboox::library::run(st.clone()));
+    // The notebooks Sync Gateway holds, counted now and every minute.
+    tokio::spawn(libreboox::notes::run(st.clone()));
     let router = app::build(st.clone()).await?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
