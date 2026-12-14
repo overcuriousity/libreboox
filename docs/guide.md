@@ -4,11 +4,22 @@ libreboox and Sync Gateway on one Linux server with systemd, nginx in front. One
 
 Which BOOX endpoints libreboox answers, blocks or leaves to BOOX: [endpoints.md](endpoints.md).
 
+## Order
+
+1. **A DNS name** for the server: an A or AAAA record, for example `libreboox.example.org`. It becomes `public_url`.
+2. **A certificate** for that name that the tablet trusts: a publicly trusted one, such as from Let's Encrypt. Android apps generally do not trust certificates the user installs, so a self-signed certificate or one from your own CA is not supported. Section 3 shows how to get one.
+3. **nginx** in front of libreboox, with that certificate (section 3). Until libreboox runs, nginx answers 502.
+4. **The installer** (section 1). It installs and starts libreboox and prints the owner's sign-in.
+5. **Sync Gateway**: the installer sets it up with `--system` (section 2).
+6. **Check** the deployment from outside (section 4).
+7. **Sign in** and change the password (section 5); set up the library, templates and AI in the web app.
+8. **The tablet**: section 6 while it still runs stock BOOX, then the USB setup (section 9).
+
 ## What runs where
 
 | Process | Listens on | Reachable from |
 |---|---|---|
-| nginx | 443 (and 80, which only redirects) | the internet |
+| nginx | 443 (and 80: ACME challenges, otherwise a redirect) | the internet |
 | libreboox | `127.0.0.1:8080` | nginx |
 | Sync Gateway, public API | `127.0.0.1:4984` | libreboox |
 | Sync Gateway, admin API | `127.0.0.1:4985` | libreboox |
@@ -164,14 +175,30 @@ The Status page in libreboox shows "Sync service (Sync Gateway)" as "Reachable" 
 
 ## 3. nginx
 
+The tablet only talks to a certificate it trusts: use a publicly trusted one for the host name of `public_url`, for example from Let's Encrypt. Android apps generally do not trust certificates the user installs, so a self-signed certificate or one from your own CA is not supported.
+
 ```sh
 cp /usr/local/share/libreboox/nginx.conf /etc/nginx/conf.d/libreboox.conf
 ```
 
-Replace `libreboox.example.org` with the host name of `public_url`, set the certificate paths, then `nginx -t && systemctl reload nginx`.
+(Before the installer has run, take `deploy/nginx.conf` from the repository.) Replace `libreboox.example.org` with the host name of `public_url` and set the certificate paths, then `nginx -t && systemctl reload nginx`.
+
+**Getting the certificate with ACME** (certbot here; any ACME client works). The template names the certificate files, so nginx refuses it until they exist. Get the first certificate with nginx stopped, then let renewals use the template's webroot:
+
+```sh
+systemctl stop nginx
+certbot certonly --standalone -d libreboox.example.org
+# ssl_certificate /etc/letsencrypt/live/libreboox.example.org/fullchain.pem;
+# ssl_certificate_key /etc/letsencrypt/live/libreboox.example.org/privkey.pem;
+mkdir -p /var/www/acme
+nginx -t && systemctl start nginx
+certbot reconfigure --cert-name libreboox.example.org --webroot -w /var/www/acme
+```
+
+`certbot reconfigure` needs certbot 2.3 or later; with an older one, set `authenticator = webroot` and `webroot_path = /var/www/acme` in `/etc/letsencrypt/renewal/libreboox.example.org.conf`. Renewals then go through port 80, which nginx keeps open for `/.well-known/acme-challenge/` only, and need `systemctl reload nginx` afterwards (certbot's `--deploy-hook "systemctl reload nginx"`). With a DNS-01 challenge port 80 can stay closed; remove the template's port 80 server then.
 
 What the template does:
-- one TLS server for that host name; 80 redirects to 443;
+- one TLS server for that host name; port 80 serves `/.well-known/acme-challenge/` from `/var/www/acme` and redirects everything else to 443;
 - no body size limit and no request buffering, because note blobs (OSS PUT) are tens of MB and may go to any path; libreboox limits every other body itself;
 - `/replicate` as a WebSocket upgrade with 1 h read and send timeouts and no buffering;
 - `X-Forwarded-For` set to the connecting address, never passed through from the client; libreboox trusts it only from loopback (`trusted_proxies`).
@@ -180,13 +207,13 @@ libreboox sets HSTS and the other security headers itself; nginx adds none.
 
 ## 4. Check
 
-From any machine:
+On the server, where the installer put the script:
 
 ```sh
 bash /usr/local/share/libreboox/check-deploy.sh https://libreboox.example.org
 ```
 
-It needs no credentials and checks: the TLS certificate, HSTS, a refused BOOX route answering in the BOOX JSON envelope, `/replicate` without credentials → 401 (a 502 means nginx does not reach libreboox), the owner UI sending a signed-out browser to sign-in, and Sync Gateway's ports 4984, 4985 and 4986 closed on the public host name. Run on the server itself, it also fails if the package's `sync_gateway` service is running. Each run adds one "refused" row (`GET /api/1/apks`) to the request record.
+From another machine, run a copy of it (`scripts/check-deploy.sh` in the repository, or `check-deploy.sh` in the release bundle) the same way; it needs `bash` and `curl`. It needs no credentials and checks: the TLS certificate, HSTS, a refused BOOX route answering in the BOOX JSON envelope, `/replicate` without credentials → 401 (a 502 means nginx does not reach libreboox), the owner UI sending a signed-out browser to sign-in, and Sync Gateway's ports 4984, 4985 and 4986 closed on the public host name. Run on the server itself, it also fails if the package's `sync_gateway` service is running. Each run adds one "refused" row (`GET /api/1/apks`) to the request record.
 
 ## 5. First sign-in
 
