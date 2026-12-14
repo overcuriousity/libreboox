@@ -10,4 +10,54 @@
   </form>
   <p><a href="/integrations/apps">Tablet apps</a> <span class="oc-secondary">The companion the USB setup installs, bundled with this release.</span></p>
   <p class="oc-secondary">Setup changes no network setting. To block BOOX hosts, give your firewall or DNS blocker the <a href="{{ blocklist }}">block list</a> or the <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this server, and switch blocking off before you return the tablet to stock.</p>
+  <section class="oc-stack" aria-labelledby="tab-measured">
+    <h2 class="oc-text-section" id="tab-measured">Measured on the tablet</h2>
+    <p class="oc-secondary">The companion reads the cluster entry the tablet uses and its network settings, and for every host looks it up and opens a connection to port 443 without sending anything. Run it on the tablet: companion, Troubleshooting, Check connections.</p>
+    {%- if measured.is_empty() %}
+    <div class="oc-empty"><p>No tablet has sent a measurement yet. Below is what libreboox expects.</p></div>
+    <ul class="oc-list lb-list" role="list">
+    {%- for r in reference %}
+      <li class="oc-list__item"><div class="oc-list__main oc-stack lb-tight">
+        <span class="oc-list__title">{{ r.label }}</span>
+        <span class="oc-secondary lb-break">{{ r.how }}</span>
+        {%- if !r.lines.is_empty() %}<span class="oc-secondary lb-break">{{ r.block }}: {% for l in r.lines %}<span class="oc-mono">{{ l.text }}</span>{% if !loop.last %}, {% endif %}{% endfor %}</span>{% endif %}
+      </div></li>
+    {%- endfor %}
+    </ul>
+    {%- endif %}
+    {%- for m in measured %}
+    <h3 class="oc-label">{{ m.device }}</h3>
+    <p class="oc-secondary">Received {{ m.received }}. {{ m.summary }}</p>
+    <ul class="oc-list lb-list" role="list" aria-label="{{ m.device }}">
+    {%- for r in m.rows %}
+      <li class="oc-list__item"><div class="oc-list__main oc-stack lb-tight">
+        <span class="oc-list__title">{{ r.label }} {{ r.badge }}</span>
+        <details{% if r.open %} open{% endif %}>
+          <summary>Measured and how</summary>
+          <ul class="lb-lines" role="list">
+          {%- for l in r.lines %}
+            <li class="lb-break">{{ l.badge }} {{ l.text }}</li>
+          {%- endfor %}
+          </ul>
+          <p class="oc-secondary lb-break">{{ r.how }}{% if !r.block.is_empty() %} {{ r.block }}.{% endif %}</p>
+        </details>
+      </div></li>
+    {%- endfor %}
+    </ul>
+    {%- endfor %}
+  </section>
+  <section class="oc-stack" aria-labelledby="tab-features">
+    <h2 class="oc-text-section" id="tab-features">Features through libreboox</h2>
+    <p class="oc-secondary">What the tablet reaches through the cluster entry, and how libreboox answers it now.</p>
+    <div class="oc-table-wrap">
+      <table class="oc-table">
+        <thead><tr><th scope="col">Feature</th><th scope="col">Routes</th><th scope="col">Cluster entry</th><th scope="col">Now</th><th scope="col">Set in</th></tr></thead>
+        <tbody>
+        {%- for r in features %}
+          <tr><td>{{ r.f.label }}</td><td class="oc-mono lb-break">{{ r.f.routes }}</td><td class="oc-mono lb-break">{{ r.f.via }}</td><td>{{ r.badge }} {{ r.f.state_text }}</td><td class="lb-break">{{ r.f.set_in }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
