@@ -393,6 +393,8 @@ async fn orphan_checks_wait_while_a_pass_runs() {
     t.st.store.request_orphan_check(&b.book_id, 0).await.unwrap();
     let gate = t.gate(0);
     t.set_file("a/new.epub", epub("new"), "en", None);
+    // Forget the first pass's downloads, so the wait below sees this pass's first GET.
+    t.clear();
     let st = t.st.clone();
     let running = tokio::spawn(async move { pass(&st).await });
     t.wait_gets(1).await;
