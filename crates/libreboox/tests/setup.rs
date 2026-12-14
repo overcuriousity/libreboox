@@ -259,7 +259,16 @@ async fn steps_per_mode_match_the_spec() {
     assert_eq!(wait.until, "state=connected");
     assert_eq!(wait.fail, ["state=failed", "state=idle"]);
     let idle = provision.hints.iter().find(|h| h.contains == "state=idle").unwrap();
-    assert_eq!(idle.say, "The companion stopped before it connected; run the command again for a fresh code.");
+    assert_eq!(idle.say, "The companion stopped before it connected. Run setup again.");
+    assert_eq!(wait.timeout_secs, 180, "enroll and connect get three minutes");
+    // Only a genuinely connected companion is done early; its other refusals fail with a hint.
+    assert_eq!(provision.done_if, "reason=connected-already");
+    let say = |c: &str| provision.hints.iter().find(|h| h.contains == c).map(|h| h.say.as_str()).unwrap_or_default();
+    assert!(say("reason=needs-unenroll").contains("press Unenroll"));
+    assert!(say("forgotten=true").starts_with("libreboox no longer knows this tablet."));
+    assert!(say("powersync").contains("Uninstall it") && !say("powersync").contains("Return"));
+    let at = |c: &str| provision.hints.iter().position(|h| h.contains == c).unwrap();
+    assert!(at("forgotten=true") < at("reason=needs-unenroll"), "the more specific hint first");
     let install = &setup.steps[1];
     assert!(matches!(install.action, Action::Install { app: AppKind::Companion, .. }));
     let incompatible = install.hints.iter().find(|h| h.contains == "INSTALL_FAILED_UPDATE_INCOMPATIBLE").unwrap();

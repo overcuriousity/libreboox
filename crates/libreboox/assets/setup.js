@@ -3,7 +3,7 @@
 // vendored in vendor/adb/), talks to libreboox with the owner's session, and shows progress.
 // Every text that comes from the tablet or from libreboox is set with textContent.
 
-import { providerCommand, runSteps } from "./setup-runner.mjs";
+import { listProblem, providerCommand, runSteps } from "./setup-runner.mjs";
 import {
   Adb,
   AdbDaemonTransport,
@@ -119,6 +119,8 @@ async function start(manager, mode, label) {
   try {
     const list = await steps(mode);
     if (list.error) return failed({ title: "libreboox did not hand out the steps.", say: list.error });
+    const problem = listProblem(list, mode);
+    if (problem) return failed({ title: "libreboox did not hand out the steps.", say: problem });
     show("runner-running");
     el("runner-log").replaceChildren();
     const result = await runSteps(list, tablet(adb), server(), progress, { again: label });

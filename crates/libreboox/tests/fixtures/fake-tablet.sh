@@ -8,6 +8,8 @@
 #   tmp/                   /data/local/tmp
 #   id                     the companion's installation id
 #   prov, connected, prov-fail, prov-idle, armed   the provisioning provider's state
+#   prov-refuse            provision refuses with `reason=<its content>` (such as `needs-unenroll, phase=x`)
+#   reboot-fails           `svc power reboot` fails and the tablet stays up
 #   model                  ro.product.model (default Go103_2)
 #   calls                  every provider call: method, then key=value per extra (decoded)
 # Output formats are the Go 10.3's (docs/research/2026-12-usb-setup-spike.md, task U3 report).
@@ -85,13 +87,14 @@ pm() {
         echo "$5" >>"$D/perm/$4"
         ;;
     list)
-        # pm list packages -e --user 0 <filter>
+        # pm list packages [-e] --user 0 <filter>: -e lists enabled packages only
         f=$(last "$@")
+        case " $* " in *" -e "*) only=1 ;; *) only= ;; esac
         for x in "$D"/pkg/*; do
             [ -e "$x" ] || continue
             p=${x##*/}
             case $p in *"$f"*) ;; *) continue ;; esac
-            case $(cat "$x") in 0 | 1) echo "package:$p" ;; esac
+            case $(cat "$x") in 0 | 1) echo "package:$p" ;; *) [ -n "$only" ] || echo "package:$p" ;; esac
         done
         ;;
     esac
@@ -166,6 +169,10 @@ appops() {
 
 svc() {
     # svc power reboot: the connection drops; a pending finish switches adb off at the boot.
+    if [ -e "$FAKE_TABLET/reboot-fails" ]; then
+        echo 'Error: reboot refused' >&2
+        return 1
+    fi
     : >"$FAKE_TABLET/rebooting"
     if [ -e "$FAKE_TABLET/armed" ]; then
         command rm -f "$FAKE_TABLET/armed"
@@ -261,6 +268,10 @@ content() {
         echo "Result: Bundle[{installationId=$(cat "$D/id"), ok=true}]"
         ;;
     provision)
+        if [ -s "$D/prov-refuse" ]; then
+            echo "Result: Bundle[{reason=$(cat "$D/prov-refuse"), ok=false}]"
+            return 0
+        fi
         if [ -e "$D/connected" ]; then
             echo 'Result: Bundle[{reason=connected-already, ok=false, phase=active}]'
             return 0

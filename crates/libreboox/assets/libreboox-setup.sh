@@ -44,8 +44,8 @@ die() {
 fail_run() {
     warn ""
     warn "$*"
-    warn "USB debugging is still on. Fix the problem, then run the same command again (steps already done are"
-    warn "recognised), or turn USB debugging off on the tablet: Settings, Developer options."
+    warn "USB debugging is still on. Fix the problem, then run the same command again (it repeats every step;"
+    warn "that does no harm), or turn USB debugging off on the tablet: Settings, Developer options."
     exit 1
 }
 
@@ -125,7 +125,7 @@ id_member() {
 lost() {
     warn ""
     warn "The tablet is not connected any more. Plug the tablet in again and run the same command again:"
-    warn "steps already done are recognised."
+    warn "it repeats every step, which does no harm."
     warn "USB debugging is still on."
     exit 1
 }
@@ -237,9 +237,22 @@ install_app() {
     dev "$2" "$T/act"
 }
 
-# Action `reboot`: the connection dropping is success.
+# Action `reboot`: the connection dropping is success. An adb error with the tablet still connected
+# 10 s later means it did not restart (the browser runner fails then too): `why` says so.
 reboot_tablet() {
-    adb shell "$1" </dev/null >"$T/raw" 2>&1 || true
+    rc=0
+    adb shell "$1" </dev/null >"$T/raw" 2>&1 || rc=$?
+    strip_cr "$T/raw" >>"$T/all"
+    [ "$rc" -ne 0 ] || return 0
+    i=0
+    while connected; do
+        [ "$i" -lt 10 ] || {
+            why="The tablet did not restart: $(tail -n 2 "$T/all" | clean)"
+            return 0
+        }
+        sleep 1
+        i=$((i + 1))
+    done
 }
 
 # After the reboot's report: wait for the sign-in (every 5 s, up to 5 minutes).
@@ -305,7 +318,9 @@ run_step() {
     # 3.-5. Done early, check, wait.
     ok=1
     done_if=$(fld 6)
-    if [ -n "$done_if" ] && grep -Fq -e "$done_if" "$T/act"; then
+    if [ -n "$why" ]; then
+        ok=
+    elif [ -n "$done_if" ] && grep -Fq -e "$done_if" "$T/act"; then
         say "  Already done."
     else
         expect=$(fld 8)
@@ -448,7 +463,7 @@ if ! http GET "/api/v1/setup/steps?mode=$MODE&format=lines" "$STEPS"; then
 else
     case $HTTP_CODE in
     200) ;;
-    401) die "libreboox refused the setup code: it is wrong or older than 30 minutes. Press Set up tablet again for a new one." ;;
+    401) die "libreboox refused the setup code: it is wrong or older than 30 minutes. Press Create setup code again for a new one." ;;
     *) die "libreboox did not hand out the step list: $(error_of "$STEPS") (HTTP $HTTP_CODE)" ;;
     esac
 fi

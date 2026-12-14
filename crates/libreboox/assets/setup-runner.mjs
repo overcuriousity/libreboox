@@ -18,6 +18,8 @@
 // failure).
 
 export const AUTHORITY = "dev.overcuriousity.libreboox.companion.provision";
+/** The step list format this runner speaks (`steps::VERSION`). */
+export const VERSION = 2;
 const OK = "LBX_OK";
 const INFO = "LBX_INFO ";
 const ENROLL_CODE = "{enroll-code}";
@@ -52,6 +54,14 @@ export function providerCommand(method, extras) {
   let cmd = `content call --uri content://${AUTHORITY} --method ${method}`;
   for (const e of extras) cmd += ` --extra ${quoteExtra(e.key, e.type, e.value)}`;
   return cmd;
+}
+
+/** Why `list` is not a step list for `mode` this runner can run; null when it is (like the script's check). */
+export function listProblem(list, mode) {
+  if (list?.version !== VERSION || list?.mode !== mode || !Array.isArray(list?.steps)) {
+    return "The step list from libreboox is not in the expected form. Reload this page, then try again.";
+  }
+  return null;
 }
 
 // ---- running a list ------------------------------------------------------------------------------

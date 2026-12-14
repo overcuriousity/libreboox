@@ -7,7 +7,7 @@
       "title": "Check the tablet",
       "action": {
         "kind": "shell",
-        "cmd": "echo \"LBX_INFO Android $(getprop ro.build.version.release), $(getprop ro.product.model), firmware $(getprop ro.build.display.id)\"; ok=1; [ \"$(getprop ro.build.version.sdk)\" -ge 30 ] 2>/dev/null || { echo LBX_FAIL android; ok=0; }; set -- $(df -k /data | tail -n 1); [ \"${4:-0}\" -ge 204800 ] 2>/dev/null || { echo LBX_FAIL space; ok=0; }; pm list packages -e --user 0 dev.aragonite.powersync.client | grep -q powersync && echo 'LBX_INFO PowerSync is installed. If it still holds a connection the companion will not connect: use Return in PowerSync or uninstall it.'; [ $ok = 1 ] && echo LBX_OK"
+        "cmd": "echo \"LBX_INFO Android $(getprop ro.build.version.release), $(getprop ro.product.model), firmware $(getprop ro.build.display.id)\"; ok=1; [ \"$(getprop ro.build.version.sdk)\" -ge 30 ] 2>/dev/null || { echo LBX_FAIL android; ok=0; }; set -- $(df -k /data | tail -n 1); [ \"${4:-0}\" -ge 204800 ] 2>/dev/null || { echo LBX_FAIL space; ok=0; }; pm list packages --user 0 dev.aragonite.powersync | grep -qE '^package:dev[.]aragonite[.]powersync([.]client)?$' && echo 'LBX_INFO PowerSync is installed (also when disabled): uninstall it, or the companion may not connect.'; [ $ok = 1 ] && echo LBX_OK"
       },
       "doneIf": "",
       "check": {
@@ -51,7 +51,7 @@
         },
         {
           "contains": "INSTALL_FAILED_VERSION_DOWNGRADE",
-          "say": "The tablet has a newer libreboox Companion than libreboox stores. Upload the newer APK under Integrations, Tablet apps."
+          "say": "The tablet has a newer libreboox Companion than libreboox bundles. Update libreboox to a release that bundles a newer companion."
         },
         {
           "contains": "INSTALL_FAILED_INSUFFICIENT_STORAGE",

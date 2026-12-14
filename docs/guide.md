@@ -308,7 +308,7 @@ LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org 
 
 Passing the code in the environment keeps it out of the process list. The form `sh libreboox-setup.sh https://libreboox.example.org <code> setup` works too. The script does the same steps and prints each one. Allow on the tablet is asked once per computer. The script is a POSIX `sh` script and is tested on Linux; macOS and the BSDs are untested.
 
-**What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; finish. libreboox keeps the companion's version and when setup last finished (shown on the Devices page), nothing else. Running setup again does no harm, so an unplugged cable is fixed by starting over.
+**What happens**, in order: check (Android version, free space, whether PowerSync is installed, even disabled); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; finish. libreboox keeps the companion's version and when setup last finished (shown on the Devices page), nothing else. Running setup again does no harm, so an unplugged cable is fixed by starting over.
 
 **Finish.** The tablet restarts, because the BOOX apps take their new endpoints only after a restart. The companion switches USB debugging off after that restart. The page then waits up to 5 minutes for the tablet to sign in to libreboox or use its account again and shows "Tablet signed in" or what to check. If the companion cannot switch it off, it shows "USB debugging is still on: turn it off in Developer options": do that. After a failed run the page also says USB debugging is still on.
 
@@ -326,6 +326,9 @@ Passing the code in the environment keeps it out of the process list. The form `
 | Nothing happens after choosing the tablet | It waits for Allow on the tablet's screen. If the prompt never came, switch USB debugging off and on. |
 | "USB debugging is still on" | Turn it off in Developer options. |
 | Companion is "not installed" or frozen | BOOX froze it. Run setup again; it enables the companion. |
+| "Open libreboox Companion on the tablet, press Unenroll" | The companion holds a leftover or broken connection (or libreboox no longer knows the tablet). Press **Unenroll** in the companion, then run setup again. |
+| "PowerSync is installed" | Uninstall PowerSync (Settings, Apps), then run setup again. |
+| The restart failed | The tablet stayed on. Restart it by hand; the companion switches USB debugging off after that. |
 
 **Linux udev rule.** The tablet's USB vendor id is `18d1` (check with `lsusb`). Give the logged-in user access:
 

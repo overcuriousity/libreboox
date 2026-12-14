@@ -261,7 +261,8 @@ async fn setup_runs_every_step_in_order() {
     let methods: Vec<&str> = calls.lines().map(|l| l.split(' ').next().unwrap()).collect();
     assert_eq!(methods.first(), Some(&"whoami"));
     assert_eq!(methods.last(), Some(&"finish"), "{calls}");
-    assert!(log.lines().last().unwrap().ends_with("svc power reboot"), "{log}");
+    // The restart is the last command on the tablet (adb only asks whether it is still there).
+    assert!(log.lines().rfind(|l| l.starts_with("shell ")).unwrap().ends_with("svc power reboot"), "{log}");
     // Extras reach the provider intact: the URL's `:`.
     let provision = calls.lines().find(|l| l.starts_with("provision ")).unwrap();
     assert!(provision.contains(&format!(" url={}", e.url.replace("http:", "https:"))), "{provision}");
@@ -381,13 +382,60 @@ async fn a_companion_that_reads_idle_after_starting_fails_at_once() {
     let o = e.setup().await;
     let text = out(&o);
     assert!(!o.status.success(), "{text}");
-    assert!(
-        text.contains("The companion stopped before it connected; run the command again for a fresh code."),
-        "{text}"
-    );
+    assert!(text.contains("The companion stopped before it connected. Run setup again."), "{text}");
     assert!(text.contains("USB debugging is still on"), "{text}");
     let calls = read(&e.tablet.join("calls"));
     assert_eq!(calls.lines().filter(|l| *l == "status").count(), 1, "{calls}");
     assert!(text.contains("Go[31m103"), "{text}");
     assert!(!text.chars().any(|c| c.is_control() && c != '\n'), "{text:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provision_refusals_say_what_to_do_on_the_tablet() {
+    for (reason, say) in [
+        (
+            "needs-unenroll, phase=broken",
+            "Open libreboox Companion on the tablet, press Unenroll, then run setup again.",
+        ),
+        (
+            "needs-unenroll, phase=needs_signin, forgotten=true",
+            "libreboox no longer knows this tablet. Open libreboox Companion",
+        ),
+        ("powersync-installed, package=dev.aragonite.powersync", "PowerSync is installed on the tablet. Uninstall it"),
+    ] {
+        let e = env().await;
+        write(&e.tablet.join("prov-refuse"), reason);
+        let o = e.setup().await;
+        let text = out(&o);
+        assert!(!o.status.success(), "{text}");
+        assert!(text.contains(say), "{reason}: {text}");
+        assert!(text.contains("USB debugging is still on"), "{text}");
+        assert!(!e.log().contains("svc power reboot"), "{}", e.log());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_check_names_powersync_even_when_it_is_disabled() {
+    for pkg in ["dev.aragonite.powersync", "dev.aragonite.powersync.client"] {
+        let e = env().await;
+        write(&e.tablet.join(format!("pkg/{pkg}")), "3\n");
+        let o = e.setup().await;
+        let text = out(&o);
+        assert!(text.contains("PowerSync is installed (also when disabled): uninstall it"), "{pkg}: {text}");
+    }
+    let e = env().await;
+    write(&e.tablet.join("pkg/dev.aragonite.powersyncfoo"), "1\n");
+    assert!(!out(&e.setup().await).contains("PowerSync is installed"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_that_fails_is_not_reported_as_done() {
+    let e = env().await;
+    write(&e.tablet.join("reboot-fails"), "");
+    let o = e.setup().await;
+    let text = out(&o);
+    assert!(!o.status.success(), "{text}");
+    assert!(text.contains("The tablet did not restart") && text.contains("reboot refused"), "{text}");
+    assert!(!text.contains("restarts now"), "{text}");
+    assert!(text.contains("USB debugging is still on"), "{text}");
 }

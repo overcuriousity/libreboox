@@ -36,6 +36,10 @@
 //!    `until` (passed), contains any of the `fail` values (failed), or `timeoutSecs` have passed
 //!    (failed). Provision's wait fails on `state=failed` and on `state=idle` (after `ok=started`,
 //!    `idle` means the companion's process died and lost its result; it never turns `connected`).
+//!    Provision is done early on `reason=connected-already` (the companion is connected); its
+//!    other refusals (`reason=needs-unenroll` with `phase=<phase>` and `forgotten=true` when
+//!    libreboox no longer knows the tablet: a leftover state only Unenroll clears;
+//!    `reason=powersync-installed` with `package=<package>`) fail the step with their hint.
 //! 6. **Capture.** If `capture` is not empty, take the value after `<capture>=` in the action's stdout
 //!    up to the next `,` `}` or whitespace (the provider answers `Result: Bundle[{ok=true, k=v}]`).
 //!    `whoami` captures `installationId`, which every later report carries.
@@ -85,6 +89,8 @@ pub const VERSION: u32 = 2;
 pub const AUTHORITY: &str = "dev.overcuriousity.libreboox.companion.provision";
 /// Replaced by the runner with a fresh enrollment code.
 pub const ENROLL_CODE: &str = "{enroll-code}";
+/// How long provision's wait gives the companion to enroll and connect.
+pub const PROVISION_SECS: u32 = 180;
 /// The line a check prints when it passed.
 pub const OK: &str = "LBX_OK";
 /// The shop and BOOX-only apps setup disables (S0 §5; owner may extend).
@@ -329,7 +335,7 @@ fn check_tablet() -> Step {
     let cmd = "echo \"LBX_INFO Android $(getprop ro.build.version.release), $(getprop ro.product.model), firmware $(getprop ro.build.display.id)\"; \
 ok=1; [ \"$(getprop ro.build.version.sdk)\" -ge 30 ] 2>/dev/null || { echo LBX_FAIL android; ok=0; }; \
 set -- $(df -k /data | tail -n 1); [ \"${4:-0}\" -ge 204800 ] 2>/dev/null || { echo LBX_FAIL space; ok=0; }; \
-pm list packages -e --user 0 dev.aragonite.powersync.client | grep -q powersync && echo 'LBX_INFO PowerSync is installed. If it still holds a connection the companion will not connect: use Return in PowerSync or uninstall it.'; \
+pm list packages --user 0 dev.aragonite.powersync | grep -qE '^package:dev[.]aragonite[.]powersync([.]client)?$' && echo 'LBX_INFO PowerSync is installed (also when disabled): uninstall it, or the companion may not connect.'; \
 [ $ok = 1 ] && echo LBX_OK";
     let mut s = step("check", "Check the tablet", shell(cmd), output_line_ok());
     s.hints = vec![
@@ -359,7 +365,7 @@ fn install(app: AppKind) -> Step {
         hint(
             "INSTALL_FAILED_VERSION_DOWNGRADE",
             &format!(
-                "The tablet has a newer {who} than libreboox stores. Upload the newer APK under Integrations, Tablet apps."
+                "The tablet has a newer {who} than libreboox bundles. Update libreboox to a release that bundles a newer companion."
             ),
         ),
         hint("INSTALL_FAILED_INSUFFICIENT_STORAGE", "The tablet is out of space. Free some space, then start again."),
@@ -424,18 +430,22 @@ fn provision(public_url: &str) -> Step {
         until: "state=connected".into(),
         // `idle` after `ok=started`: the companion's process died and lost its result (U3).
         fail: vec!["state=failed".into(), "state=idle".into()],
-        timeout_secs: 60,
+        // Enrolling, signing in and applying the cluster entry can take a while on a slow network.
+        timeout_secs: PROVISION_SECS,
     });
     s.hints = vec![
         hint("reason=bad-url", "The companion refused libreboox's address: public_url must be https with no path."),
         hint("reason=boox-host", "The companion refused libreboox's address: it is a BOOX host."),
         hint("reason=missing-code", "No enrollment code reached the companion. Start again."),
         hint("reason=busy", "The companion is busy with another operation. Wait a minute, then start again."),
-        hint("state=idle", "The companion stopped before it connected; run the command again for a fresh code."),
         hint(
-            "failed:error_uninstall_powersync",
-            "PowerSync still holds a connection. Use Return in PowerSync or uninstall it, then start again.",
+            "forgotten=true",
+            "libreboox no longer knows this tablet. Open libreboox Companion on the tablet, press Unenroll, then run setup again.",
         ),
+        hint("reason=needs-unenroll", "Open libreboox Companion on the tablet, press Unenroll, then run setup again."),
+        hint("state=idle", "The companion stopped before it connected. Run setup again."),
+        // `reason=powersync-installed` and the connection's `failed:error_uninstall_powersync`.
+        hint("powersync", "PowerSync is installed on the tablet. Uninstall it, then run setup again."),
         hint("failed:error_server_http_status", "libreboox refused the enrollment. Start again for a fresh code."),
         hint("failed:", "The companion could not connect. Open it on the tablet to see why, then start again."),
     ];

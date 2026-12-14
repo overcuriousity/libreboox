@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Fixed
 
+- Set up tablet: when the companion refuses to connect because of a leftover state, setup says to press **Unenroll** in the companion and run setup again (also when libreboox no longer knows the tablet); when PowerSync is installed it says to uninstall it. The check step finds PowerSync under both package names, also when it is disabled. Connecting may take up to 3 minutes (was 1).
+- Set up tablet: hints no longer point at uploads under Tablet apps (update libreboox for a newer companion) or at PowerSync's Return; the browser runner checks the step list's version and mode like the script; the script no longer says the tablet restarts when the restart command failed, and its messages no longer claim that steps already done are skipped.
 - Set up tablet: the wait after the restart no longer runs out although the tablet is back. The companion signs in while it connects, before the restart, and the BOOX apps then keep using that sign-in; any request the tablet makes with it after setup now counts (libreboox notes when a device was last seen, at most every 30 seconds).
 ### Changed
 

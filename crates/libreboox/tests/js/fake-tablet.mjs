@@ -41,6 +41,7 @@ export class Tablet {
     this.journal = "restored";
     this.status = "idle";
     this.provisionOutcome = o.provisionOutcome ?? "connected";
+    this.provisionRefusal = o.provisionRefusal ?? null; // "needs-unenroll, phase=x": provision refuses
     this.finishArmed = false;
     this.provisioned = [];
     this.connected = true;
@@ -147,6 +148,7 @@ export class Tablet {
       case "whoami":
         return `Result: Bundle[{installationId=${this.installationId}, ok=true}]\n`;
       case "provision":
+        if (this.provisionRefusal) return `Result: Bundle[{ok=false, reason=${this.provisionRefusal}}]\n`;
         if (this.journal !== "restored") return `Result: Bundle[{ok=false, reason=connected-already, phase=${this.journal}}]\n`;
         if (!extras.code?.value) return "Result: Bundle[{ok=false, reason=missing-code}]\n";
         this.provisioned.push({ url: extras.url?.value, code: extras.code.value });
