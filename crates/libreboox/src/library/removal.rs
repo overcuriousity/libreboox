@@ -1,4 +1,4 @@
-//! Removing a library folder together with its books, and single books (Remove, Hide, and checks
+//! Removing a library folder together with its books, and single books (Delete, and checks
 //! after a file changed or went away upstream).
 //!
 //! A book has sources: the files of listed folders that hold its bytes (`library_file` rows), and
@@ -11,11 +11,12 @@
 //! - "Remove folder, keep books" ([`keep_folder`]) forgets the folder's rows; a book no listed folder
 //!   holds then is kept as if uploaded, so it stays until it is removed on its own. Its Undo
 //!   ([`undo_keep_folder`]) puts the folder, its rows and those books' sources back.
-//! - Remove drops the upload source; the book goes when no listed folder holds it.
+//! - Delete (the owner's in Browse books, or the tablet's: owner decision 2026-12-14) takes the book
+//!   whatever holds it; when a listed folder holds its bytes, the content hash is recorded
+//!   (`library_hidden`, listed under Deleted) so no check publishes them again.
 //! - A file that changed or is gone upstream asks for a check (`orphan`): the book goes when no
 //!   source holds it any more. Checks wait while a pass runs (a moved file may turn up in another
 //!   folder).
-//! - Hide records the content hash and takes the book whatever holds it.
 //!
 //! Taking a book out of the tablet's Library: its metadata record, if libreboox's (its marker, or
 //! an id libreboox published: `library_own_book`), gets `status` 1 and a new `updatedAt`, written
@@ -132,36 +133,39 @@ pub(crate) async fn listed_holders(st: &AppState, book_id: &str) -> Result<Vec<F
         .collect())
 }
 
-/// One Remove, Hide or check, under the work lock.
+/// One Delete (the owner's or the tablet's) or check, under the work lock.
 async fn remove_single(st: &AppState, req: &BookRemoval) -> Result<Single, Error> {
     let Some(book) = st.store.book_by_id(&req.book_id).await? else {
         st.store.drop_book_removal(&req.book_id).await?;
         return Ok(Single::Removed);
     };
     let lang = crate::boox::cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket())["lang"].clone();
-    if req.hide {
-        st.store.hide(&book.sha256, &book.name, st.store.now().saturating_mul(1000)).await?;
-        let removed = remove_book(st, &book, &lang, req.requested_at).await?;
-        if !removed {
-            // The record is not ours: the book stays, and so do its bytes.
-            st.store.unhide(&book.sha256).await?;
-            return Ok(Single::Foreign);
-        }
-        return Ok(Single::Removed);
-    }
-    let uploaded = st.store.book_flags(&book.book_id).await?.is_some_and(|f| f.uploaded);
     if req.orphan {
+        let uploaded = st.store.book_flags(&book.book_id).await?.is_some_and(|f| f.uploaded);
         if uploaded || !listed_holders(st, &book.book_id).await?.is_empty() {
             return Ok(Single::Kept);
         }
-    } else {
-        // The owner's Remove takes the upload source; a listed folder still holding the book wins.
-        st.store.set_uploaded(&book.book_id, false).await?;
-        if !listed_holders(st, &book.book_id).await?.is_empty() {
-            return Ok(Single::Kept);
-        }
+        return Ok(if remove_book(st, &book, &lang, req.requested_at).await? {
+            Single::Removed
+        } else {
+            Single::Foreign
+        });
     }
-    Ok(if remove_book(st, &book, &lang, req.requested_at).await? { Single::Removed } else { Single::Foreign })
+    // A Delete (the owner's, or the tablet's): the book goes whatever holds it. A listed folder that
+    // holds its bytes would publish them again, so the hash is remembered (listed under Deleted).
+    st.store.set_uploaded(&book.book_id, false).await?;
+    let remember = !listed_holders(st, &book.book_id).await?.is_empty();
+    if remember {
+        st.store.hide(&book.sha256, &book.name, st.store.now().saturating_mul(1000)).await?;
+    }
+    if remove_book(st, &book, &lang, req.requested_at).await? {
+        return Ok(Single::Removed);
+    }
+    // The record is not ours: the book stays, and so do its bytes.
+    if remember {
+        st.store.unhide(&book.sha256).await?;
+    }
+    Ok(Single::Foreign)
 }
 
 async fn run_folder_removals(st: &AppState, r: &mut RemovalReport) -> Result<(), Error> {
@@ -365,6 +369,11 @@ pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, reques
     let (mut written, mut marked) = (false, false);
     for _ in 0..TRIES {
         match st.gateway.get_doc(&id).await? {
+            // Already out of the tablet's Library (deleted there): nothing to write.
+            Some(doc) if doc["status"].as_i64().is_some_and(|s| s != 0) && owns(st, &doc, book).await? => {
+                written = true;
+                break;
+            }
             Some(mut doc) if owns(st, &doc, book).await? => {
                 doc["status"] = json!(1);
                 doc["updatedAt"] = json!(st.store.now().saturating_mul(1000));

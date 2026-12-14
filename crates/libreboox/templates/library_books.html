@@ -1,13 +1,13 @@
 <div id="library-books" class="oc-stack" data-lb-keep-open hx-get="/integrations/library/books" hx-include="#lib-search, #lib-state" hx-trigger="lb-books from:body" hx-swap="outerHTML">
   <p class="oc-row lb-wrap"><span class="oc-secondary">{{ count }}</span>
   {%- if hidden %} <button type="button" class="oc-btn" hx-get="/integrations/library/books" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">All books</button>
-  {%- else if hidden_count > 0 %} <button type="button" class="oc-btn" hx-get="/integrations/library/books?hidden=1" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">Hidden ({{ hidden_count }})</button>
+  {%- else if hidden_count > 0 %} <button type="button" class="oc-btn" hx-get="/integrations/library/books?hidden=1" hx-include="#lib-search" hx-target="#library-books" hx-swap="outerHTML">Deleted ({{ hidden_count }})</button>
   {%- endif %}</p>
   <span id="lib-state" hidden><input type="hidden" name="page" value="{{ page }}"><input type="hidden" id="lib-view" name="hidden" value="{% if hidden %}1{% endif %}"></span>
   {%- if rows.is_empty() %}
   <div class="oc-empty"><p>{{ empty }}</p></div>
   {%- else %}
-  <ul class="oc-list lb-list" role="list" aria-label="{% if hidden %}Hidden books{% else %}Books{% endif %}">
+  <ul class="oc-list lb-list" role="list" aria-label="{% if hidden %}Deleted books{% else %}Books{% endif %}">
   {%- for r in rows %}
     <li class="oc-list__item">
       <div class="oc-list__main oc-stack lb-tight">
@@ -20,20 +20,9 @@
       <span class="oc-row lb-actions">
         {%- if let Some(href) = r.download %}<a class="oc-btn" href="{{ href }}" download>Download</a>{% endif %}
         {%- for a in r.actions %}
-        {%- if let Some(dialog) = a.confirm %}<button type="button" class="oc-btn" data-oc-dialog-open="{{ dialog }}">{{ a.label }}</button>
-        {%- else %}<button type="button" class="oc-btn" hx-post="{{ a.post }}" hx-include="#lib-search, #lib-state" hx-target="#library-books" hx-swap="outerHTML">{{ a.label }}</button>{% endif %}
+        <button type="button" class="oc-btn" hx-post="{{ a.post }}" hx-include="#lib-search, #lib-state" hx-target="#library-books" hx-swap="outerHTML">{{ a.label }}</button>
         {%- endfor %}
       </span>
-      {%- for a in r.actions %}{% if let Some(dialog) = a.confirm %}
-      <dialog id="{{ dialog }}" class="oc-dialog" aria-labelledby="{{ dialog }}-title">
-        <h2 class="oc-dialog__title" id="{{ dialog }}-title">Hide '{{ r.title }}'</h2>
-        <div class="oc-dialog__body oc-stack">
-          <p>It leaves the tablet's Library, and its handwriting, notes and reading progress are deleted on this server. No WebDAV folder brings it back.</p>
-          <p class="oc-secondary">Show (under Hidden) brings it back as a new book, without them.</p>
-        </div>
-        <div class="oc-dialog__actions"><button type="button" class="oc-btn" data-oc-dialog-close>Cancel</button><button type="button" class="oc-btn oc-btn--danger" hx-post="{{ a.post }}" hx-include="#lib-search, #lib-state" hx-target="#library-books" hx-swap="outerHTML">Hide</button></div>
-      </dialog>
-      {%- endif %}{% endfor %}
     </li>
   {%- endfor %}
   </ul>

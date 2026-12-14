@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 //! Integrations → Library through the finished app: the books list (search, paging, upload,
-//! Remove, Hide, Download) first, then the optional WebDAV import with its edit dialogs.
+//! Delete, Download) first, then the optional WebDAV import with its edit dialogs.
 
 mod support;
 
@@ -168,7 +168,7 @@ async fn upload_route_reports_each_file() {
 }
 
 #[tokio::test]
-async fn remove_and_hide_buttons_by_source() {
+async fn delete_buttons_by_source() {
     let d = tempfile::tempdir().unwrap();
     let o = Owner::new(d.path(), true).await;
     o.upload(UPLOAD, &[("Uploaded.epub", &epub("u"))]).await;
@@ -190,36 +190,45 @@ async fn remove_and_hide_buttons_by_source() {
         .unwrap();
     let html = text(o.get(BOOKS).await).await;
     let up = row(&html, "Uploaded.epub");
-    assert!(up.contains("Uploaded here") && up.contains(">Remove<") && !up.contains(">Hide<"), "{up}");
+    assert!(up.contains("Uploaded here") && up.contains(">Delete<"), "{up}");
     let dav = row(&html, "Mirrored.epub");
-    assert!(dav.contains("WebDAV · Books") && dav.contains(">Hide<") && !dav.contains(">Remove<"), "{dav}");
+    assert!(dav.contains("WebDAV · Books") && dav.contains(">Delete<"), "{dav}");
     let tab = row(&html, "Tablet.epub");
-    assert!(tab.contains("From the tablet") && !tab.contains(">Remove<") && !tab.contains(">Hide<"), "{tab}");
+    assert!(tab.contains("From the tablet") && !tab.contains(">Delete<"), "{tab}");
     for r in [up, dav, tab] {
         assert!(r.contains(">Download<"), "{r}");
+        assert!(!r.contains("Hide") && !r.contains(">Remove<"), "{r}");
     }
+    assert!(!html.contains("<dialog"), "Delete asks nothing; Undo covers it: {html}");
 
-    // Hide: "Removing…" with Undo; Undo puts the row back.
-    let html = unescape(&text(o.post(&format!("{BOOKS}/w1/hide"), "").await).await);
-    assert!(html.contains("Hidden 'Mirrored'") && html.contains("Undo"), "{html}");
+    // Delete: "Removing…" with Undo; Undo puts the row back.
+    let html = unescape(&text(o.post(&format!("{BOOKS}/w1/delete"), "").await).await);
+    assert!(html.contains("Deleted 'Mirrored'") && html.contains("Undo"), "{html}");
     assert!(html.contains("/integrations/library/books/w1/undo"), "{html}");
     assert!(row(&html, "Mirrored.epub").contains("Removing…"), "{html}");
     let html = text(o.post(&format!("{BOOKS}/w1/undo"), "").await).await;
     assert!(!row(&html, "Mirrored.epub").contains("Removing…"), "{html}");
-    // A tablet book cannot be removed yet; an unknown book is not found.
-    assert_eq!(o.post(&format!("{BOOKS}/t1/remove"), "").await.status(), StatusCode::NOT_FOUND);
-    assert_eq!(o.post(&format!("{BOOKS}/nope/remove"), "").await.status(), StatusCode::NOT_FOUND);
+    // A tablet book cannot be deleted here; an unknown book is not found.
+    assert_eq!(o.post(&format!("{BOOKS}/t1/delete"), "").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(o.post(&format!("{BOOKS}/nope/delete"), "").await.status(), StatusCode::NOT_FOUND);
+    // Hide and Remove are gone.
+    for old in ["hide", "remove"] {
+        assert!(!o.post(&format!("{BOOKS}/w1/{old}"), "").await.status().is_success(), "{old}");
+    }
 
-    // Hidden (n): a hidden hash can be shown again.
+    // Deleted (n): a deleted book can be published again from WebDAV.
     o.st.store.hide(&"f".repeat(64), "Gone.epub", 7).await.unwrap();
     let html = text(o.get(BOOKS).await).await;
-    assert!(html.contains("Hidden (1)"), "{html}");
+    assert!(html.contains("Deleted (1)") && !html.contains("Hidden"), "{html}");
     let html = text(o.get(&format!("{BOOKS}?hidden=1")).await).await;
     let gone = row(&html, "Gone.epub");
-    assert!(gone.contains(&format!("/integrations/library/hidden/{}/show", "f".repeat(64))), "{gone}");
-    let html = text(o.post(&format!("/integrations/library/hidden/{}/show", "f".repeat(64)), "").await).await;
+    let publish = format!("/integrations/library/deleted/{}/publish", "f".repeat(64));
+    assert!(gone.contains(&publish) && gone.contains(">Publish again<"), "{gone}");
+    let html = unescape(&text(o.post(&publish, "").await).await);
+    assert!(html.contains("Checking now; it comes back as a new book if a listed folder still has it."), "{html}");
     assert!(!html.contains("Gone.epub"), "{html}");
     assert!(!o.st.store.is_hidden(&"f".repeat(64)).await.unwrap());
+    assert_eq!(o.post(&publish, "").await.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -228,7 +237,7 @@ async fn books_routes_require_sign_in() {
     let o = Owner::new(d.path(), false).await;
     assert_ne!(o.get(BOOKS).await.status(), StatusCode::OK);
     assert_ne!(o.get(&format!("{BOOKS}/x/file")).await.status(), StatusCode::OK);
-    for uri in [UPLOAD, "/integrations/library/books/x/remove", "/integrations/library/hidden/x/show"] {
+    for uri in [UPLOAD, "/integrations/library/books/x/delete", "/integrations/library/deleted/x/publish"] {
         assert_ne!(o.post(uri, "").await.status(), StatusCode::OK, "{uri}");
     }
 }
@@ -243,8 +252,8 @@ async fn actions_keep_the_page_and_view() {
     let html = text(o.get(&format!("{BOOKS}?page=2")).await).await;
     assert!(html.contains("name=\"page\" value=\"2\""), "the list says where it is: {html}");
     assert!(html.contains("hx-include=\"#lib-search, #lib-state\""), "{html}");
-    // Hide a book on page 2 (the oldest ones): the answer stays on page 2.
-    let html = text(o.post(&format!("{BOOKS}/p0/hide"), "q=&page=2&hidden=0").await).await;
+    // Delete a book on page 2 (the oldest ones): the answer stays on page 2.
+    let html = text(o.post(&format!("{BOOKS}/p0/delete"), "q=&page=2&hidden=0").await).await;
     assert!(html.contains("name=\"page\" value=\"2\""), "{html}");
     assert!(html.contains("Paged 00"), "{html}");
     // Past the last page: the last page.
@@ -261,7 +270,7 @@ async fn the_books_list_is_a_dialog_and_the_page_keeps_a_summary() {
     let page = o.page(PAGE).await;
     let summary = &page[page.find("id=\"lib-summary\"").unwrap()..];
     let summary = &summary[..summary.find("</div>").unwrap()];
-    assert!(summary.contains("1 book · 1 hidden") && summary.contains(">Browse books<"), "{summary}");
+    assert!(summary.contains("1 book · 1 deleted") && summary.contains(">Browse books<"), "{summary}");
     let dialog = &page[page.find("<dialog id=\"lib-books\"").expect(&page)..];
     let dialog = &dialog[..dialog.find("</dialog>\n").unwrap()];
     assert!(dialog.contains("id=\"lib-search\"") && dialog.contains("id=\"library-books\""), "{dialog}");
@@ -275,32 +284,20 @@ async fn the_books_list_is_a_dialog_and_the_page_keeps_a_summary() {
 }
 
 #[tokio::test]
-async fn remove_and_hide_are_checked_on_the_server() {
+async fn delete_takes_any_book_and_waits_with_undo() {
     let d = tempfile::tempdir().unwrap();
     let o = Owner::new(d.path(), true).await;
     add_webdav(&o, "w1", "Mirrored.epub", 5).await;
+    o.st.store.set_uploaded("w1", true).await.unwrap();
     o.upload(UPLOAD, &[("Uploaded.epub", &epub("u"))]).await;
     let up = o.st.store.recent_books(10).await.unwrap().into_iter().find(|b| b.name == "Uploaded.epub").unwrap();
-    // Hide asks first, saying what goes.
+    // A book a folder holds (uploaded too) and an upload: both are deleted, after the Undo window.
+    for id in ["w1", up.book_id.as_str()] {
+        let html = text(o.post(&format!("{BOOKS}/{id}/delete"), "").await).await;
+        assert!(html.contains(&format!("{BOOKS}/{id}/undo")), "{html}");
+    }
+    assert_eq!(o.st.store.book_removal_count().await.unwrap(), 2);
     let html = text(o.get(BOOKS).await).await;
-    let dav = row(&html, "Mirrored.epub");
-    assert!(dav.contains(">Hide…<") && dav.contains("data-oc-dialog-open=\"lib-hide-w1\""), "{dav}");
-    assert!(dav.contains("handwriting, notes and reading progress are deleted on this server"), "{dav}");
-    assert!(dav.contains("brings it back as a new book"), "{dav}");
-    // Remove of a book only a folder holds: refused. Hide of an upload: refused.
-    let html = unescape(&text(o.post(&format!("{BOOKS}/w1/remove"), "").await).await);
-    assert!(html.contains("WebDAV folder Books holds 'Mirrored'. Hide takes it off the tablet."), "{html}");
-    let html = unescape(&text(o.post(&format!("{BOOKS}/{}/hide", up.book_id), "").await).await);
-    assert!(html.contains("is in no listed folder"), "{html}");
-    assert_eq!(o.st.store.book_removal_count().await.unwrap(), 0);
-    // An uploaded book a folder holds too: Remove drops only the upload.
-    o.st.store.set_uploaded("w1", true).await.unwrap();
-    let html = unescape(&text(o.post(&format!("{BOOKS}/w1/remove"), "").await).await);
-    assert!(html.contains("Removed the upload of 'Mirrored'. It stays in the library"), "{html}");
-    assert!(!o.st.store.book_flags("w1").await.unwrap().unwrap().uploaded);
-    assert_eq!(o.st.store.book_removal_count().await.unwrap(), 0);
-    // A waiting Remove shows Undo in the list.
-    let html = text(o.post(&format!("{BOOKS}/{}/remove", up.book_id), "").await).await;
     let r = row(&html, "Uploaded.epub");
     assert!(r.contains("Removing…") && r.contains(&format!("{BOOKS}/{}/undo", up.book_id)), "{r}");
 }

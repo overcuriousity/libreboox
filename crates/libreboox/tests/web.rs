@@ -846,13 +846,20 @@ async fn picker_rows_open_folders_and_tick_apart() {
     let html = picker(&h, &acc, "Books", &[]).await;
     // A subfolder row: the checkbox, then a button that opens the folder.
     let novels = picker_row(&html, ">Novels<");
-    let (tick, open) = (novels.find("<input type=\"checkbox\"").expect(novels), novels.find("class=\"lb-folder\"").expect(novels));
+    let (tick, open) =
+        (novels.find("<input type=\"checkbox\"").expect(novels), novels.find("class=\"lb-folder\"").expect(novels));
     assert!(tick < open, "{novels}");
     let button = &novels[novels[..open].rfind("<button").expect(novels)..];
     assert!(button.starts_with("<button type=\"button\" class=\"lb-folder\""), "{novels}");
-    assert!(button.contains("data-lb-keep-open") && button.contains("hx-get=\"/integrations/library/picker?"), "{novels}");
+    assert!(
+        button.contains("data-lb-keep-open") && button.contains("hx-get=\"/integrations/library/picker?"),
+        "{novels}"
+    );
     assert!(button.contains("data-icon=\"folder\""), "{novels}");
-    assert!(!button[..button.find("</button>").unwrap()].contains("<input"), "the checkbox is not in the button: {novels}");
+    assert!(
+        !button[..button.find("</button>").unwrap()].contains("<input"),
+        "the checkbox is not in the button: {novels}"
+    );
     // This folder: a tick, no folder icon, nothing to open.
     let here = picker_row(&html, "This folder");
     assert!(!here.contains("lb-folder\"") && !here.contains("data-icon=\"folder\""), "{here}");

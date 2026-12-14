@@ -517,3 +517,106 @@ async fn undo_of_remove_folder_keep_books_puts_the_folder_its_rows_and_sources_b
     assert_eq!(run_removals(&t.st).await.unwrap().books_removed, 1);
     assert!(t.book("kept.epub").await.is_none());
 }
+
+// ---- One Delete (owner, 2026-12-14) ----
+
+impl T {
+    /// The owner's Delete of `book`, run once its Undo window is over.
+    async fn delete(&self, book: &str) -> libreboox::library::removal::RemovalReport {
+        self.st.store.request_book_removal(book, false, self.st.store.now() * 1000).await.unwrap();
+        self.clock.fetch_add(60, Ordering::SeqCst);
+        run_removals(&self.st).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn delete_of_a_webdav_book_lists_it_under_deleted() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert_eq!(t.doc(&format!("{uid}#{}", one.book_id))["status"], 1);
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+    assert!(t.st.store.is_hidden(&one.sha256).await.unwrap(), "listed under Deleted");
+    // The next check does not bring it back (it reads the file once to learn its hash); the check
+    // after that does not even download it.
+    pass(&t.st).await;
+    assert!(t.book("one.epub").await.is_none());
+    t.clear();
+    pass(&t.st).await;
+    assert!(t.book("one.epub").await.is_none());
+    assert!(t.dav_log().iter().all(|l| !l.starts_with("GET")), "{:?}", t.dav_log());
+}
+
+#[tokio::test]
+async fn delete_of_a_book_no_folder_holds_leaves_nothing() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    // The folder is no longer listed and the book was kept (as an upload would be).
+    t.st.settings.update(&t.st.store, |i| i.library.dirs.clear()).await.unwrap();
+    t.st.store.set_uploaded(&one.book_id, true).await.unwrap();
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+    assert!(!t.st.store.is_hidden(&one.sha256).await.unwrap(), "nothing to remember");
+}
+
+#[tokio::test]
+async fn deleted_bytes_in_two_folders_stay_deleted() {
+    let files = [("a/one.epub", epub("one")), ("b/copy.epub", epub("one"))];
+    let t = setup(&files, vec![dir("da", "a", false), dir("db", "b", false)]).await;
+    pass(&t.st).await;
+    let one = t.st.store.recent_books(10).await.unwrap().remove(0);
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.books_kept, r.errors), (1, 0, 0), "{r:?}");
+    pass(&t.st).await;
+    assert!(t.st.store.recent_books(10).await.unwrap().is_empty(), "neither copy comes back");
+}
+
+#[tokio::test]
+async fn publish_again_downloads_from_webdav() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.delete(&one.book_id).await;
+    assert!(t.st.store.unhide(&one.sha256).await.unwrap());
+    t.clear();
+    pass(&t.st).await;
+    let again = t.book("one.epub").await.expect("published again");
+    assert_ne!(again.book_id, one.book_id, "a new book");
+    assert!(t.dav_log().contains(&"GET a/one.epub".to_owned()), "{:?}", t.dav_log());
+}
+
+#[tokio::test]
+async fn publish_again_when_the_file_is_gone_publishes_nothing() {
+    let t = setup(&[("a/one.epub", epub("one")), ("a/two.epub", epub("two"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.delete(&one.book_id).await;
+    t.dav.lock().unwrap().files.remove("a/one.epub");
+    assert!(t.st.store.unhide(&one.sha256).await.unwrap());
+    pass(&t.st).await;
+    assert!(t.book("one.epub").await.is_none());
+    assert!(!t.st.store.is_hidden(&one.sha256).await.unwrap());
+}
+
+#[tokio::test]
+async fn remove_book_skips_a_record_already_deleted() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    let id = format!("{uid}#{}", one.book_id);
+    let mut doc = t.gw.doc(&id).unwrap();
+    doc["status"] = json!(1);
+    t.st.gateway.put_doc(&id, &doc).await.unwrap();
+    t.clear();
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.puts().is_empty(), "no record, commit or MESSAGE written: {:?}", t.puts());
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+}

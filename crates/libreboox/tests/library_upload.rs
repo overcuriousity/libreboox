@@ -413,7 +413,7 @@ async fn uploading_bytes_being_removed_says_so() {
 }
 
 #[tokio::test]
-async fn removing_an_upload_a_listed_folder_holds_keeps_the_book() {
+async fn deleting_an_upload_a_listed_folder_holds_deletes_it() {
     let bytes = epub("both");
     let t = setup(&[("Books/Both.epub", bytes.clone())], vec![dir("d1", "Books")]).await;
     let b = t.added("Both.epub", bytes).await;
@@ -422,10 +422,10 @@ async fn removing_an_upload_a_listed_folder_holds_keeps_the_book() {
     t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
     t.later(7);
     let r = run_removals(&t.st).await.unwrap();
-    assert_eq!((r.books_removed, r.books_kept), (0, 1), "{r:?}");
-    let flags = t.st.store.book_flags(&b.book_id).await.unwrap().unwrap();
-    assert!(!flags.uploaded, "only the upload source went");
-    assert_eq!(t.doc(&format!("{}#{}", t.uid(), b.book_id))["status"], 0);
+    assert_eq!((r.books_removed, r.books_kept), (1, 0), "{r:?}");
+    assert!(t.st.store.book_by_id(&b.book_id).await.unwrap().is_none());
+    assert_eq!(t.doc(&format!("{}#{}", t.uid(), b.book_id))["status"], 1);
+    assert!(t.st.store.is_hidden(&b.sha256).await.unwrap(), "the folder would bring it back: listed under Deleted");
 }
 
 #[tokio::test]

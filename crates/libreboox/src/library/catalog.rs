@@ -35,7 +35,7 @@ pub struct CatalogRow {
     pub size: i64,
     pub source: Source,
     /// "In library", "Waiting", "Removing…", "Deleted on the tablet", "Not added: record already
-    /// used on the tablet", "Hidden".
+    /// used on the tablet", "Deleted".
     pub state: String,
     pub created_at: i64,
     /// A Remove, Hide or check waits for it.
@@ -139,7 +139,7 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
                 name: h.name,
                 size: 0,
                 source: Source::Kept { folder: String::new() },
-                state: "Hidden".to_owned(),
+                state: "Deleted".to_owned(),
                 created_at: h.hidden_at,
                 removing: false,
                 undoable: false,
