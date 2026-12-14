@@ -1405,7 +1405,6 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
 
 Used by:
-- ed25519-dalek 2.2.0
 - ed25519-dalek 3.0.0
 
 Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
@@ -1443,7 +1442,6 @@ BSD 3-Clause &quot;New&quot; or &quot;Revised&quot; License (BSD-3-Clause)
 
 Used by:
 - alloc-stdlib 0.3.0
-- curve25519-dalek 4.1.3
 - sha1_smol 1.0.1
 
 Copyright (c) &lt;year&gt; &lt;owner&gt;. 
@@ -2851,40 +2849,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- base16ct 0.2.0
-
-Copyright (c) 2014 Steve &quot;Sc00bz&quot; Thomas (steve at tobtu dot com)
-Copyright (c) 2022 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the &quot;Software&quot;), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
--------------------------------------------------------------------------------
-MIT License (MIT)
-
-Used by:
 - base16ct 1.0.0
 
 Copyright (c) 2014 Steve &quot;Sc00bz&quot; Thomas (steve at tobtu dot com)
@@ -3341,7 +3305,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- hkdf 0.12.4
 - hkdf 0.13.0
 
 Copyright (c) 2015-2018 Vlad Filippov
@@ -4653,40 +4616,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- ecdsa 0.16.9
-- rfc6979 0.4.0
-
-Copyright (c) 2018-2022 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the &quot;Software&quot;), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
--------------------------------------------------------------------------------
-MIT License (MIT)
-
-Used by:
 - cbc 0.1.2
 - cbc 0.2.1
 - ctr 0.10.1
@@ -4723,7 +4652,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- ed25519 2.2.3
 - signature 2.2.0
 
 Copyright (c) 2018-2023 RustCrypto Developers
@@ -5622,43 +5550,9 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- p384 0.13.1
 - p384 0.14.0
 
 Copyright (c) 2020-2021 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the &quot;Software&quot;), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
--------------------------------------------------------------------------------
-MIT License (MIT)
-
-Used by:
-- elliptic-curve 0.13.8
-
-Copyright (c) 2020-2022 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -5722,9 +5616,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- p256 0.13.2
 - password-hash 0.5.0
-- primeorder 0.13.6
 - primeorder 0.14.0
 
 Copyright (c) 2020-2023 RustCrypto Developers
@@ -5931,7 +5823,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- crypto-bigint 0.5.5
 - pem-rfc7468 0.7.0
 
 Copyright (c) 2021 The RustCrypto Project Developers
@@ -5968,39 +5859,6 @@ Used by:
 - aes-kw 0.3.1
 
 Copyright (c) 2021-2022 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the &quot;Software&quot;), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-
-
--------------------------------------------------------------------------------
-MIT License (MIT)
-
-Used by:
-- sec1 0.7.3
-
-Copyright (c) 2021-2022 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -6630,9 +6488,9 @@ Used by:
 - serde_spanned 0.6.9
 - serde_spanned 1.1.3
 - toml 0.8.23
-- toml 0.9.12+spec-1.1.0
+- toml 1.2.3+spec-1.1.0
 - toml_datetime 0.6.11
-- toml_datetime 0.7.5+spec-1.1.0
+- toml_datetime 1.1.3+spec-1.1.0
 - toml_edit 0.22.27
 - toml_parser 1.1.7+spec-1.1.0
 - toml_write 0.1.2
@@ -7437,8 +7295,8 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- oc-check 2026.11.3
-- oc-kit 2026.11.3
+- oc-check 2026.12.2
+- oc-kit 2026.12.2
 - adobe-cmap-parser 0.4.1
 - asn1-rs-impl 0.2.0
 - brotli-decompressor 6.4.2
@@ -7749,7 +7607,6 @@ Used by:
 - dyn-clone 1.0.20
 - event-listener 5.4.2
 - fastrand 2.5.0
-- group 0.13.0
 - group 0.14.0
 - itoa 1.0.19
 - lazy_static 1.5.1
@@ -8031,6 +7888,7 @@ Used by:
 - globset 0.4.22
 - memchr 2.8.4
 - walkdir 2.5.1
+- walkdir 3.1.1
 
 The MIT License (MIT)
 
@@ -8148,7 +8006,7 @@ THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- jsonwebtoken 11.1.0
+- jsonwebtoken 12.0.0
 
 The MIT License (MIT)
 
@@ -8177,7 +8035,6 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- fiat-crypto 0.2.9
 - fiat-crypto 0.3.0
 
 The MIT License (MIT)
@@ -8207,7 +8064,7 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- pem 3.0.6
+- pem 4.0.1
 
 The MIT License (MIT)
 
@@ -8266,7 +8123,6 @@ THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- ff 0.13.1
 - ff 0.14.0
 
 The MIT License (MIT)

@@ -4,14 +4,14 @@ libreboox answers a BOOX tablet's cloud calls on the owner's own server: one own
 
 ## Rules
 
-This app follows the overcuriousity dev manifest **v2026.11.3**:
-https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/manifest
+This app follows the overcuriousity dev manifest **v2026.12.2**:
+https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.12.2/manifest
 
 - Language: rust. Kind: web.
 - Profile: everyday.
 - Read the manifest files in number order before changing UI, security or ops.
 - Before declaring work done, run `manifest/99-review-checklist.md` and `oc-check .`.
-- Depends on `oc-kit` at tag `v2026.11.3`, wired as the manifest's `crates/demo/src/app.rs`.
+- Depends on `oc-kit` at tag `v2026.12.2`, wired as the manifest's `crates/demo/src/app.rs`.
 
 ## Layout
 
