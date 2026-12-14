@@ -4,7 +4,7 @@ What a BOOX tablet calls, what libreboox answers, and what it leaves alone. Ever
 
 ## What this is
 
-- The tablet's vendor apps call Onyx's cloud ("BOOX cloud") and some third parties. libreboox answers the Onyx calls on the owner's server, refuses the ones it does not replace, and leaves third-party calls to your firewall or DNS blocker ([block list](blocklist/libreboox-blocklist.txt)).
+- The tablet's vendor apps call Onyx's cloud ("BOOX cloud") and some third parties. libreboox answers the Onyx calls on the owner's server, refuses the ones it does not replace, and leaves the hosts built into the apps and the engines they call directly to a firewall or DNS blocker on the tablet ([block list](blocklist/libreboox-blocklist.txt)); third parties the owner chooses are left alone.
 - Gathered by static analysis of the network interfaces in the vendor's system apps (firmware for the BOOX Go 10.3, Android 13): the Retrofit annotations in every dex file (HTTP method and path), plus host names from the apps' strings. Nothing ran on the network; this shows what the firmware *can* call. What the tablet really calls shows up in libreboox's request record (web app, **Requests**).
 - Endpoint names only: interface names, HTTP methods, paths and method names. No vendor code is included.
 - "Done" means libreboox's code answers it today. "Planned" means the design has it in a later phase; until then libreboox refuses it as listed. Phases are those of the design: 2 companion tablet settings and the block list, 3 AI endpoints, 3c cloud library from WebDAV directories, 5 research on engines the firmware calls directly.
@@ -228,7 +228,7 @@ Purchases, store accounts and the books' licences belong to the store operators;
 | ZhiShu | `ZhiShuShopContentService` | 25 | never reaches libreboox |
 | iGet (luojilab SDK) | `StandardWebArticleAPIService$API`, `AutoPointApiService`, `EmbedApiService` | 9, all with the URL set at call time | never reaches libreboox |
 
-Owner's options: accept (the apps stay disabled), or Return to stock to buy or download, then put the books in a WebDAV folder libreboox publishes in the cloud library (phase 3c).
+Owner's options: accept (the apps stay disabled), or Unenroll in the companion (back to stock) to buy or download, then put the books in a WebDAV folder libreboox publishes in the cloud library (phase 3c).
 
 ### Services the owner signs into in an app
 

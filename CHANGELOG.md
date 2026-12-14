@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- Bundles libreboox Companion 0.3.0. The companion sets the tablet's time server and connectivity check to libreboox's values (**Integrations, Tablet**) and restores them on **Unenroll**, so neither needs a BOOX host. It is down to three things: its status, **Check connections** (now with the block list, to copy or save) and **Unenroll**. Update the tablet with Set up tablet, **Update the companion**.
+- The block list is minimal and for a blocker on the tablet: 26 hosts. The hosts the cluster entry sends to libreboox are no longer listed (Check connections shows them for information); BOOX's time servers and connectivity-check host are, as the companion now sets those settings. The header names no IP addresses and no network-wide blocking.
+- **Integrations, Tablet**: the connectivity check address must be https (the companion writes it into Android's https probe too). The field is called **Connectivity check**.
+
+### Removed
+
+- USB **Undo**, and the setup record behind it (the before values on libreboox and the copy on the tablet). The way back is the companion's **Unenroll**, then uninstalling it; re-enable the BOOX shop and app store by hand if wanted. libreboox keeps only the companion's version and when setup last finished, shown on the Devices page; existing records are migrated to that. The setup step list format is version 2: a `libreboox-setup.sh` downloaded before refuses it, so download it again from Set up tablet.
+
 ## [2026.12.10] - 2026-12-14
 
 ### Added

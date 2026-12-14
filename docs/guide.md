@@ -221,7 +221,7 @@ After the switch these paths answer 404 and show up under Requests as refused or
 
 The USB setup installs **libreboox Companion**. It is not uploaded: every libreboox release bundle carries the release-signed companion as `companion.apk`, and `install.sh` puts it at `<prefix>/share/libreboox/companion.apk` (`/usr/local/share/libreboox/companion.apk` for `--system` with the default prefix) on every install and update. The config key `[app] companion_apk` names that file; the config `install.sh --system` writes sets it (for a kept config or a user install it prints the line to add), and the default is `/usr/local/share/libreboox/companion.apk`. If the companion cannot be put in place, the installer warns and prints the command that finishes the job. libreboox reads the file at start and again whenever it changes, and refuses it unless it is a signed APK of `dev.overcuriousity.libreboox.companion`.
 
-**Integrations, Tablet, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start (Undo still works). A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
+**Integrations, Tablet, Tablet apps** shows the bundled companion read-only: version, SHA-256, signing certificate and file. Without a file there, the page and **Set up tablet** say "This libreboox has no companion bundled; install a release bundle or set companion_apk", and setup and update refuse to start. A libreboox built from source has no companion: put a release-signed APK at `companion_apk` yourself, or install a release bundle.
 
 A tablet set up with one signing key can only be updated with an APK signed by the same key. Keep the key (section 8) and the certificate fingerprint you see on that page; if a newer libreboox bundles a companion with another certificate, the tablet refuses the update.
 
@@ -240,7 +240,7 @@ Needs JDK 17 and the Android SDK (build-tools) used for the companion build. Com
    chmod 600 ~/libreboox-release.jks
    ```
 
-   (An EC P-256 key works as well: `-keyalg EC -groupname secp256r1`.) The keystore is PKCS12, so the key's password is the keystore's password. Back the file and its password up somewhere safe and offline. Never commit either. If the key is lost or you change it, a tablet cannot be updated: on the Set up tablet page run Undo, in the companion use Return to stock, uninstall the companion, then install a libreboox release that bundles the companion signed with the new key, and set up again.
+   (An EC P-256 key works as well: `-keyalg EC -groupname secp256r1`.) The keystore is PKCS12, so the key's password is the keystore's password. Back the file and its password up somewhere safe and offline. Never commit either. If the key is lost or you change it, a tablet cannot be updated: in the companion use **Unenroll**, then uninstall the companion (Settings, Apps), install a libreboox release that bundles the companion signed with the new key, and set up again.
 
 2. Tell the build where the key is. The companion's Gradle build reads `~/.local/share/libreboox-companion/signing/app.properties`:
 
@@ -300,7 +300,7 @@ One operation from libreboox's web app does all of it: the companion is installe
 3. The tablet asks "Allow USB debugging?": tap **Allow**. The browser keeps its own key, so this is asked once per browser. These two prompts are the only taps.
 4. The page shows each step and its result as text. It ends with the tablet's restart.
 
-**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, open **Command line (Firefox)** and press **Create setup code** (in the Set up, Update the companion or Undo tab, for that operation): the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` once from the page and keep it on your computer (offline Undo needs it, see below), plug the tablet in, and run:
+**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, open **Command line (Firefox)** and press **Create setup code** (in the Set up or Update the companion tab, for that operation): the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` from the page, plug the tablet in, and run:
 
 ```sh
 LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org setup
@@ -308,21 +308,13 @@ LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org 
 
 Passing the code in the environment keeps it out of the process list. The form `sh libreboox-setup.sh https://libreboox.example.org <code> setup` works too. The script does the same steps and prints each one. Allow on the tablet is asked once per computer. The script is a POSIX `sh` script and is tested on Linux; macOS and the BSDs are untested.
 
-**What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; finish. Every change is recorded first, on libreboox and on the tablet, so Undo can restore it. Running setup again does no harm, so an unplugged cable is fixed by starting over. If the tablet holds a setup record that libreboox does not have (libreboox was restored from an older backup, say), Setup and Update stop before changing anything: run Undo first, then set up again.
+**What happens**, in order: check (Android version, no old PowerSync connection, free space); install the companion; grant what it needs; provision (the companion enrolls and connects with a one-time enrollment code that never touches the tablet's screen); disable the BOOX shop and app store; finish. libreboox keeps the companion's version and when setup last finished (shown on the Devices page), nothing else. Running setup again does no harm, so an unplugged cable is fixed by starting over. After the restart the companion sets the tablet's time server and connectivity check to libreboox's values (Integrations, Tablet), so no BOOX host is needed for either.
 
 **Finish.** The tablet restarts, because the BOOX apps take their new endpoints only after a restart. The companion switches USB debugging off after that restart. The page then waits up to 5 minutes for the tablet's first sign-in and shows "Tablet signed in" or what to check. If the companion cannot switch it off, it shows "USB debugging is still on: turn it off in Developer options": do that. After a failed run the page also says USB debugging is still on.
 
 **Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update the companion**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
-**Undo.** Choose **Undo** on the same page (or the Undo link next to the tablet on the Devices page). It re-enables exactly the apps setup disabled and restores exactly the Android settings it changed, from the tablet's record. If libreboox cannot be reached or has no record, only the command-line script can undo, from the copy of the record kept on the tablet (the browser page is served by libreboox, so download `libreboox-setup.sh` once and keep it on your computer). Without a setup code, run:
-
-```sh
-sh libreboox-setup.sh https://libreboox.example.org undo
-```
-
-The script then does not contact libreboox at all and restores from the tablet's copy only (it says so); libreboox still lists the setup until you run Undo again with a code. With a setup code it also asks libreboox, and carries on from the tablet's copy if libreboox cannot be reached: `LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org undo`. Where the two copies differ, the tablet's copy wins and the script says so. The companion stays installed. The tablet restarts afterwards.
-
-**Return to stock** stays in the companion (Return restores the BOOX settings); do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
+**Going back.** There is one way back, in the companion: **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry, the time server and the connectivity check) and revokes the device. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
 
 **If the tablet does not connect:**
 
@@ -348,31 +340,30 @@ The manual way, typing libreboox's address and an enrollment code into the compa
 
 ## 10. Blocking BOOX hosts
 
-**Why.** Once the companion is connected, the BOOX apps reach libreboox through the cluster entry, not BOOX's servers. Some hosts are built into the apps instead (server discovery, Onyx's static files, test servers) and some engines call third parties directly (ByteDance speech, Baidu speech, OCR and translation). Blocking them makes sure nothing leaves the tablet for BOOX or those engines, also if an app ignores the cluster entry. libreboox sets up nothing for this on the tablet and changes no network setting: you block the hosts with the firewall or DNS blocker of your choice, on the tablet or for your whole network.
+**Why.** Once the companion is connected, the BOOX apps reach libreboox through the cluster entry, not BOOX's servers. Some hosts are built into the apps instead (server discovery, Onyx's static files, test servers) and some engines call third parties directly (ByteDance speech, Baidu speech, OCR and translation). Blocking them makes sure nothing leaves the tablet for BOOX or those engines. The hosts the cluster entry sends to libreboox are not on the list, and neither are third parties you choose to use (cloud storage, a translation engine): the list stays minimal. libreboox installs no blocker: you block the hosts on the tablet with the firewall or DNS blocker of your choice.
 
 **What.** libreboox publishes the list in two formats, the same for every libreboox:
 
 - `https://<your libreboox>/blocklist.txt`: one host per line (for DNS blockers and firewalls that take a domain list).
 - `https://<your libreboox>/blocklist-hosts.txt`: hosts-file format, `0.0.0.0 <host>` per line.
 
-Both are linked on **Integrations, Tablet** and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. Each file's header names two IP addresses of Onyx test servers, which only a firewall rule can block, and the NTP and connectivity-check hosts that are deliberately not listed yet (below).
+Both are linked on **Integrations, Tablet** and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. The companion shows the same list on the tablet (**Check connections**, **Block list**), with **Copy** and **Save as file**, for a blocker on the tablet that imports a list.
 
 **How, with any firewall or DNS blocker:**
 
 1. Add the list as a block list or subscription. If the app only imports files, download `blocklist.txt` (or `blocklist-hosts.txt` if it wants a hosts file) and import it.
 2. Block exactly these host names. Do not widen them to whole domains such as `aliyuncs.com`: other services share those.
-3. Never block your libreboox host, and do not add the NTP and connectivity-check hosts (`ntp1.boox.com`, `ntp2.boox.com`, `en-ntp.boox.com`, `eu-ntp.boox.com`) yet: Android uses them for the clock and to see whether a network has internet. A wrong clock breaks https and libreboox's signed note uploads (more than 15 minutes off), and a failed connectivity check marks every network as without internet. They become safe to block once the companion points those settings elsewhere (planned, phase 2).
-4. If the blocker can, block the two IP addresses from the header with a firewall rule.
-5. Check: open **Requests** in libreboox after a sync. Calls that should reach libreboox still do; a blocked host shows up in your blocker's log, not in libreboox.
-6. Measure on the tablet: in the companion, **Troubleshooting**, **Check connections**. It reads the cluster entry the tablet uses and the NTP, captive-portal and Private DNS settings, and for every host in [endpoints.md](endpoints.md) looks it up and opens a connection to port 443 without sending anything. The companion shows the result row by row; **Integrations, Tablet**, **Measured on the tablet** keeps the last one per tablet, each row with how it is handled (cluster entry field, config key and environment variable, block list). A listed host that is reachable is marked **Check**; a cluster entry field that does not point at libreboox is marked **Wrong**. The same page lists the features behind the cluster entry and how libreboox answers each now (**Features through libreboox**).
+3. Never block your libreboox host. The list holds BOOX's time servers and connectivity-check host (`ntp1.boox.com`, `ntp2.boox.com`, `en-ntp.boox.com`, `eu-ntp.boox.com`): they are safe to block because the companion points those Android settings at libreboox's values. Until the companion shows **Time server** and **Connectivity check** as set, it leaves them out of the list it shows.
+4. Check: open **Requests** in libreboox after a sync. Calls that should reach libreboox still do; a blocked host shows up in your blocker's log, not in libreboox.
+5. Measure on the tablet: in the companion, **Check connections**. It reads the cluster entry the tablet uses and the NTP, captive-portal and Private DNS settings, and for every host in [endpoints.md](endpoints.md) looks it up and opens a connection to port 443 without sending anything. The companion shows the result row by row; **Integrations, Tablet**, **Measured on the tablet** keeps the last one per tablet, each row with how it is handled (cluster entry field, config key and environment variable, block list). A listed host that is reachable is marked **Check**; a cluster entry field that does not point at libreboox is marked **Wrong**. A host the cluster entry covers is shown for information only: reachable is fine, as the apps go to libreboox. The same page lists the features behind the cluster entry and how libreboox answers each now (**Features through libreboox**).
 
 If the blocker runs on the tablet in Android's VPN slot, choose "always-on VPN" without "block connections without VPN" unless you accept losing all traffic while it is not running. That is a trade-off for you to decide; libreboox does not set it.
 
-**Before going back to stock.** Stock BOOX needs these hosts. Switch the blocking off for the tablet before **Return** in the companion or a firmware update on stock (section 11), and on again after setting up.
+**Before going back to stock.** Stock BOOX needs these hosts. Switch the blocking off before **Unenroll** in the companion or a firmware update on stock (section 11), and on again after setting up.
 
 ## 11. Firmware updates
 
-libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Return** (the stock BOOX settings come back), update the firmware, then set the tablet up again from section 9 (or reconnect with a new enrollment code). The companion's guide has the steps.
+libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Unenroll** (the stock BOOX settings come back), update the firmware, then set the tablet up again from section 9 (or reconnect with a new enrollment code). The companion's guide has the steps.
 
 ## 12. Backup and restore
 
