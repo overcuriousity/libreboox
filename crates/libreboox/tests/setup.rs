@@ -394,30 +394,46 @@ async fn bad_expired_or_missing_setup_codes_get_401_on_every_route() {
 }
 
 #[tokio::test]
-async fn a_new_setup_code_invalidates_the_owners_earlier_ones() {
+async fn several_setup_codes_stay_open_for_tablets_set_up_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
     h.store_companion().await;
-    // Another owner's session (here: a user id that does not exist) is not this owner's to delete.
+    // Another owner's session (here: a user id that does not exist) is never touched.
     sqlx::query("INSERT INTO setup_session (code_hash, owner_id, created_at, expires_at) VALUES ('other', 999, ?, ?)")
         .bind(T0)
         .bind(T0 + 1800)
         .execute(h.store.pool())
         .await
         .unwrap();
-    let first = h.new_code().await;
     let uri = "/api/v1/setup/steps?mode=setup";
-    assert!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0.is_success());
+    let first = h.new_code().await;
     let second = h.new_code().await;
     assert_ne!(first, second);
+    assert!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0.is_success(), "the first run goes on");
+    assert!(h.json(Method::GET, uri, Auth::Code(&second), None).await.0.is_success());
+    // Each still counts its own enrollment codes.
+    assert_eq!(h.json(Method::POST, "/api/v1/setup/enroll-code", Auth::Code(&first), None).await.0, StatusCode::OK);
+    // Only the newest OPEN_MAX stay open.
+    for _ in 0..libreboox::setup::session::OPEN_MAX - 1 {
+        h.new_code().await;
+    }
     assert_eq!(h.json(Method::GET, uri, Auth::Code(&first), None).await.0, StatusCode::UNAUTHORIZED);
     assert!(h.json(Method::GET, uri, Auth::Code(&second), None).await.0.is_success());
-    let owners: Vec<i64> = sqlx::query_scalar("SELECT owner_id FROM setup_session ORDER BY owner_id")
-        .fetch_all(h.store.pool())
+    let mine: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_session WHERE owner_id <> 999")
+        .fetch_one(h.store.pool())
         .await
         .unwrap();
-    assert_eq!(owners.len(), 2, "this owner's newest session and the other owner's: {owners:?}");
-    assert_eq!(owners[1], 999);
+    assert_eq!(mine, libreboox::setup::session::OPEN_MAX);
+    let other: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_session WHERE owner_id = 999")
+        .fetch_one(h.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(other, 1);
+    // Expired codes go when the next one is made.
+    h.now.store(T0 + 31 * 60, Ordering::SeqCst);
+    h.new_code().await;
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM setup_session").fetch_one(h.store.pool()).await.unwrap();
+    assert_eq!(left, 1);
 }
 
 #[tokio::test]

@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM setup_session WHERE expires_at <= ?1 OR code_hash IN (\n               SELECT code_hash FROM setup_session WHERE owner_id = ?2\n               ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "a2bddfed931995dfe1574f0c130074a5f57995ae5e993cdec044997eb659de7b"
+}

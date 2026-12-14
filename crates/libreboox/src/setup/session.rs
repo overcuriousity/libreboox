@@ -14,6 +14,8 @@ pub const ENROLL_CODES_MAX: i64 = 10;
 /// How long past [`TTL`] the read-only `signed-in` route still accepts a setup code (the 5-minute
 /// wait after the reboot may start near the end of the 30).
 pub const SIGNED_IN_GRACE: i64 = 10 * 60;
+/// Open setup codes one owner may hold: one per tablet set up at the same time, with room to spare.
+pub const OPEN_MAX: i64 = 10;
 /// Longest `Authorization: Setup` value looked up.
 pub const CODE_MAX: usize = 128;
 
@@ -25,14 +27,23 @@ pub struct Session {
 }
 
 impl Store {
-    /// A new setup session for `owner_id`; its code. The owner's other sessions end here (an
-    /// earlier code stops working), and expired sessions are deleted on the way.
+    /// A new setup session for `owner_id`; its code. The owner's earlier codes keep working (several
+    /// tablets may be set up at once), except that only the newest [`OPEN_MAX`] stay open; expired
+    /// sessions are deleted on the way.
     pub async fn create_setup_session(&self, owner_id: i64) -> Result<String, Error> {
         let now = (self.clock)();
-        sqlx::query!("DELETE FROM setup_session WHERE expires_at <= ? OR owner_id = ?", now, owner_id)
-            .execute(self.pool())
-            .await
-            .map_err(OcError::from)?;
+        let keep = OPEN_MAX - 1;
+        sqlx::query!(
+            "DELETE FROM setup_session WHERE expires_at <= ?1 OR code_hash IN (
+               SELECT code_hash FROM setup_session WHERE owner_id = ?2
+               ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?3)",
+            now,
+            owner_id,
+            keep
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
         let code = token();
         let hash = token_hash(&code);
         let expires = now + TTL;

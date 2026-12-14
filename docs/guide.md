@@ -300,7 +300,7 @@ One operation from libreboox's web app does all of it: the companion is installe
 3. The tablet asks "Allow USB debugging?": tap **Allow**. The browser keeps its own key, so this is asked once per browser. These two prompts are the only taps.
 4. The page shows each step and its result as text. It ends with the tablet's restart.
 
-**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, open **Command line (Firefox)** and press **Create setup code** (in the Set up or Update the companion tab, for that operation): the page shows a one-time setup code (once, valid 30 minutes) and the command. Download `libreboox-setup.sh` from the page, plug the tablet in, and run:
+**In Firefox or any browser without WebUSB**, use the command line. Install Google's platform tools (they bring `adb`; `curl` is needed too). On the **Set up tablet** page, open **Command line (Firefox)** and press **Create setup code** (in the Set up or Update the companion tab, for that operation): the page shows a one-time setup code (once, valid 30 minutes) and the command. To set up several tablets at once, press it again for each: earlier codes keep working (up to 10 open). Download `libreboox-setup.sh` from the page, plug the tablet in, and run:
 
 ```sh
 LIBREBOOX_SETUP_CODE=<code> sh libreboox-setup.sh https://libreboox.example.org setup
