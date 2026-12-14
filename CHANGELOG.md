@@ -4,18 +4,27 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- **Integrations, AI**, **Jobs**: meeting minutes, book summaries and transcriptions, which run one at a time. Each waiting or running job and the last 20 show their state, when they were asked, started and finished, what a waiting job waits behind, and why a failed one failed. The list updates by itself.
+- **Integrations, AI**: **Remove key** on an endpoint, with Undo.
+
 ### Changed
 
+- **Integrations, AI**: each form answers only its own part (an endpoint's row, the feature models, the tablet models, a prompt's row), so unsaved edits elsewhere on the page stay. Parts that depend on a change follow it (the model dropdowns when an endpoint's model list changed).
+- **Change key** with an empty field changes nothing; it used to delete the key. **Remove key** does that now.
+- **Models on the tablet** says when the chat model is Off (the tablet's chat then answers "not set up" whatever model is picked) and **Add a model** is off until a chat model is chosen.
+- **Add endpoint** and **Change key** disable their buttons and say "Checking the endpoint…" while libreboox asks the endpoint for its models.
+- The Integrations overview shows the AI as "Needs a model" instead of "Working" while no feature has a model.
+- The guide and the tablet checklist name the page **Integrations, AI** (it said "AI endpoints").
 - AI capture files are deleted when capture ends: **Turn off** deletes them (Undo puts them back and turns capture on again until it would have ended), and so does the end of the 24 hours (checked every minute and at start). Files left from an earlier capture are deleted at the first start. The Capture section says what the files hold (prompts, answers, book text) and that they are deleted.
 - The capture banner shows the end with its date (UTC), says when capture is full and nothing more is written, and changes or goes by itself when capture fills up or ends.
-
 - An AI endpoint answering HTTP 429 now gives the tablet "The AI endpoint is rate-limiting; try again later." instead of "The AI endpoint refused the request." (code `100008` as before).
 - A failed meeting-minutes or transcription job sends its reason to the tablet in the answer's `message` (their answers have no other field for it); a failed book summary also fills `message`, besides `errorMessage`. Whether the tablet shows it is on the tablet checklist.
 
 ### Fixed
 
 - **Turn off** in the capture banner on a page other than AI no longer answers an out-of-band swap for the AI page's Capture section, which that page does not have.
-
 - A failed book summary's `errorCode` no longer depends on the wording of its message: libreboox stores why a job failed (not set up, endpoint, other) with the job.
 
 ## [2026.12.11] - 2026-12-14

@@ -339,13 +339,27 @@ async fn key_replace_and_remove() {
     h.fragment(&uri, &form(&[("key", "sk-other-2")])).await;
     assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some("sk-other-2"));
     assert_eq!(fake.calls().last().unwrap().auth.as_deref(), Some("Bearer sk-other-2"), "the list is asked again");
+    // An empty field changes nothing: it is refused at the row, and the key stays.
     let html = h.fragment(&uri, &form(&[("key", "")])).await;
-    assert!(html.contains("No key"), "{html}");
+    assert!(html.contains("Enter the new key. Remove key takes the key away."), "{html}");
+    assert!(html.starts_with(&format!("<li id=\"ai-ep-{id}\"")), "the row only: {html}");
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some("sk-other-2"));
+    // Remove key takes it away, with Undo.
+    let html = h.fragment(&format!("{uri}/remove"), "").await;
+    assert!(html.contains("No key") && html.contains("Undo"), "{html}");
     assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap(), None);
     let (up, model) = upstream(&h.st, Feature::Chat).await.unwrap().expect("keyless endpoints are allowed");
     assert_eq!(model, "c");
     assert_eq!(up.base.as_str(), format!("{}/", fake.url));
+    let restored = h.fragment(&restore_uri(&html), "").await;
+    assert!(
+        restored.contains(&format!("<li id=\"ai-ep-{id}\" class=\"oc-list__item\" hx-swap-oob=\"true\"")),
+        "{restored}"
+    );
+    assert!(restored.contains("Key stored"), "{restored}");
+    assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some("sk-other-2"));
     assert_eq!(h.post("/integrations/ai/endpoints/nope/key", "key=k").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(h.post("/integrations/ai/endpoints/nope/key/remove", "").await.status(), StatusCode::NOT_FOUND);
     assert_eq!(h.st.store.secret(&ai_key_id("nope")).await.unwrap(), None);
 }
 
@@ -793,6 +807,12 @@ async fn remove_endpoint_undo() {
     assert_eq!(h.ai().endpoints, before, "back where it was, same id");
     assert_eq!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().as_deref(), Some(KEY), "and its key");
     assert!(h.fragment(&restore, "").await.contains("Undo is no longer possible"));
+    // Removing the last endpoint answers the whole Endpoints part, which then says what to do.
+    h.fragment(&format!("/integrations/ai/endpoints/{id}/remove"), "").await;
+    let res = h.post(&format!("/integrations/ai/endpoints/{}/remove", h.id_of(&first.url)), "").await;
+    assert_eq!(res.headers()["hx-retarget"], "#ai-endpoints");
+    let html = text(res).await;
+    assert!(html.contains("No endpoint yet. Add one below.") && html.contains("Add an endpoint first."), "{html}");
 }
 
 #[tokio::test]
@@ -900,6 +920,7 @@ async fn ai_page_passes_oc_check() {
         "/integrations/ai",
         "/integrations/ai/endpoints",
         format!("/integrations/ai/endpoints/{id}/key").as_str(),
+        format!("/integrations/ai/endpoints/{id}/key/remove").as_str(),
         format!("/integrations/ai/endpoints/{id}/refresh").as_str(),
         format!("/integrations/ai/endpoints/{id}/remove").as_str(),
         "/integrations/ai/models",
@@ -918,6 +939,168 @@ async fn ai_page_passes_oc_check() {
     }
     assert_eq!(h.ai(), before);
     assert!(h.st.store.secret(&ai_key_id(&id)).await.unwrap().is_none());
+}
+
+/// Each form answers its own part of the page, never the whole page: unsaved edits elsewhere stay.
+#[tokio::test]
+async fn every_action_answers_only_its_own_part() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c", "d"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let page = h.page().await;
+    assert!(!page.contains("hx-target=\"#ai-settings\""), "{page}");
+    let added = h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    // Adding an endpoint answers the Endpoints part and the dropdowns its models feed.
+    assert!(added.contains("id=\"ai-endpoints-head\"") && added.contains("innerHTML:#ai-features"), "{added}");
+    assert!(!added.contains("ai-prompt-add") && !added.contains("id=\"ai-settings\""), "{added}");
+    let only = |html: &str, wanted: &str, not: &[&str]| {
+        assert!(html.contains(wanted), "{wanted}: {html}");
+        assert!(!html.contains("id=\"ai-settings\""), "{html}");
+        for n in not {
+            assert!(!html.contains(n), "{n} in {html}");
+        }
+    };
+    let ep = format!("id=\"ai-ep-{id}\"");
+    let features = h.choose(&[("chat", &opt(&id, "c"))]).await;
+    only(&features, "id=\"ai-features-head\"", &[&ep, "ai-own-list", "ai-prompt-add"]);
+    // The model list did not change: Refresh answers the row only.
+    let refreshed = h.fragment(&format!("/integrations/ai/endpoints/{id}/refresh"), "").await;
+    only(&refreshed, &ep, &["ai-features", "ai-models", "ai-prompt"]);
+    let model = h.fragment("/integrations/ai/models", &form(&[("name", "Fast"), ("upstream", &opt(&id, "d"))])).await;
+    only(&model, "id=\"ai-models-list\"", &[&ep, "ai-features-head", "ai-prompt-add"]);
+    let tid = h.ai().tablet_models[0].id.clone();
+    let def = h.fragment(&format!("/integrations/ai/models/{tid}/remove"), "").await;
+    only(&def, "id=\"ai-models-list\"", &["ai-model-name", &ep, "ai-features-head"]);
+    let added = h
+        .fragment("/integrations/ai/prompts", &form(&[("name", "sum"), ("scene", "conversation"), ("template", "x")]))
+        .await;
+    only(&added, "innerHTML:#ai-own-list", &[&ep, "ai-features-head", "ai-b-reading"]);
+    let edited = h.fragment("/integrations/ai/prompts/sum", &form(&[("template", "y")])).await;
+    assert!(edited.starts_with("<li class=\"oc-list__item\">"), "the row first: {edited}");
+    only(&edited, "innerHTML:#ai-seen-table", &["ai-prompt-add", "innerHTML:#ai-own-list", &ep]);
+    let builtin = h.fragment("/integrations/ai/builtin/reading", &form(&[("template", "Be brief.")])).await;
+    assert!(builtin.starts_with("<li id=\"ai-b-reading\""), "{builtin}");
+    only(&builtin, "Saved Reading.", &["ai-prompt-add", "ai-b-asking", &ep]);
+    // The last own prompt went: the answer goes into the list, which says so; the Undo puts it
+    // back out of band.
+    let res = h.post("/integrations/ai/prompts/sum/remove", "").await;
+    assert_eq!(
+        (&res.headers()["hx-retarget"], &res.headers()["hx-reswap"]),
+        (&"#ai-own-list".parse().unwrap(), &"innerHTML".parse().unwrap())
+    );
+    let removed = text(res).await;
+    only(&removed, "None yet. Every request uses a built-in prompt.", &["ai-prompt-add", &ep]);
+    let back = h.fragment(&restore_uri(&removed), "").await;
+    only(&back, "innerHTML:#ai-own-list", &["ai-prompt-add", &ep]);
+    assert!(back.contains("sum"), "{back}");
+}
+
+/// The tablet's chat answers only while a chat model is set; until then the tablet models say so
+/// and cannot be added.
+#[tokio::test]
+async fn tablet_models_wait_for_a_chat_model() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    let page = h.page().await;
+    assert!(page.contains("The chat model is Off"), "{page}");
+    assert!(page.contains("<fieldset class=\"lb-plain\" disabled>"), "{page}");
+    // Choosing a chat model brings the tablet models along: the warning goes, the form opens.
+    let on = h.choose(&[("chat", &opt(&id, "c"))]).await;
+    assert!(on.contains("innerHTML:#ai-models") && !on.contains("The chat model is Off"), "{on}");
+    assert!(on.contains("<fieldset class=\"lb-plain\">"), "{on}");
+    // Saving again without a change leaves them alone.
+    let same = h.choose(&[("chat", &opt(&id, "c"))]).await;
+    assert!(!same.contains("ai-models"), "{same}");
+    let off = h.choose(&[]).await;
+    assert!(off.contains("The chat model is Off"), "{off}");
+}
+
+/// The Integrations overview says what is missing instead of "Working" while no feature has a model.
+#[tokio::test]
+async fn overview_asks_for_a_model() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let overview = || async {
+        let r = h.req(Method::GET, "/integrations").header(header::ACCEPT, "text/html").body(Body::empty()).unwrap();
+        text(h.send(r).await).await
+    };
+    h.add(&fake.url, "", "").await;
+    let id = h.id_of(&fake.url);
+    assert!(overview().await.contains("Needs a model"));
+    h.choose(&[("vision", &opt(&id, "c"))]).await;
+    let html = overview().await;
+    assert!(html.contains("Working") && !html.contains("Needs a model"), "{html}");
+}
+
+/// Adding an endpoint and changing a key wait on the endpoint: the form disables its buttons and
+/// says what it waits for.
+#[tokio::test]
+async fn forms_that_wait_on_the_endpoint_say_so() {
+    let fake = FakeAi::start();
+    fake.serve_models(Script::Models(vec!["c"]));
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.add(&fake.url, KEY, "").await;
+    let page = h.page().await;
+    for action in ["/integrations/ai/endpoints\"", "/key\""] {
+        let form = page.split("<form").find(|f| f.contains(action)).unwrap_or_else(|| panic!("{action}: {page}"));
+        let tag = &form[..form.find('>').unwrap()];
+        assert!(
+            tag.contains("hx-disabled-elt=\"find button\"") && tag.contains("hx-indicator=\"find .lb-busy\""),
+            "{tag}"
+        );
+        assert!(form.contains("<span class=\"lb-busy oc-secondary\" role=\"status\">Checking the endpoint…</span>"));
+    }
+}
+
+/// The job list: what runs, what waits and behind which job, what failed and why.
+#[tokio::test]
+async fn job_list_shows_the_one_lane() {
+    use libreboox::ai::jobs::JobKind;
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let page = h.page().await;
+    assert!(page.contains("No jobs. The tablet starts them."), "{page}");
+    assert!(page.contains("hx-get=\"/integrations/ai/jobs\" hx-trigger=\"every 30s\""), "{page}");
+    let store = &h.st.store;
+    let set = |id: String, sql: &'static str| async move {
+        sqlx::query(sql).bind(&id).execute(store.pool()).await.unwrap();
+    };
+    let failed = store.ai_job_create(JobKind::Asr, &serde_json::json!({})).await.unwrap();
+    set(
+        failed,
+        "UPDATE ai_job SET status = 'failed', error = 'The AI endpoint is rate-limiting; try again later.', \
+         error_kind = 'upstream', started_at = 1800000000, finished_at = 1800000060 WHERE id = ?",
+    )
+    .await;
+    h.now.store(NOW + 120, Ordering::SeqCst);
+    let running = store.ai_job_create(JobKind::BookParse, &serde_json::json!({"name": "Emma"})).await.unwrap();
+    set(running, "UPDATE ai_job SET status = 'running', started_at = 1800000120 WHERE id = ?").await;
+    h.now.store(NOW + 180, Ordering::SeqCst);
+    store.ai_job_create(JobKind::Minutes, &serde_json::json!({})).await.unwrap();
+    h.now.store(NOW + 240, Ordering::SeqCst);
+    store.ai_job_create(JobKind::Minutes, &serde_json::json!({})).await.unwrap();
+
+    let r = h.req(Method::GET, "/integrations/ai/jobs").header("hx-request", "true").body(Body::empty()).unwrap();
+    let html = text(h.send(r).await).await;
+    assert!(oc_check::check_html_for(&html, ORIGIN).is_empty(), "{html}");
+    assert!(html.contains("hx-trigger=\"every 3s\""), "polls while a job waits: {html}");
+    assert!(html.contains("Book summary &#39;Emma&#39;") && html.contains("Running"), "{html}");
+    assert!(html.contains("Waiting behind Book summary &#39;Emma&#39;, started 2027-01-15 08&#58;02 UTC."), "{html}");
+    assert!(
+        html.contains("Waiting behind Book summary &#39;Emma&#39;, started 2027-01-15 08&#58;02 UTC and 1 more."),
+        "{html}"
+    );
+    assert!(html.contains("Failed") && html.contains("The AI endpoint is rate-limiting; try again later."), "{html}");
+    assert!(html.contains("2027-01-15 08:01 UTC"), "finished: {html}");
 }
 
 /// Makes the database look as 2026.12.6 left it: `AppState::open` has loaded the settings already,
@@ -1107,10 +1290,10 @@ async fn legacy_key_deleted_with_default_key() {
     let h = harness(dir.path(), true).await;
     h.st.settings.update(&h.st.store, |i| i.ai.endpoints.push(endpoint(&fake.url))).await.unwrap();
     let uri = format!("/integrations/ai/endpoints/{DEFAULT_ENDPOINT}/key");
-    for (body, kept) in [("sk-other-2", Some("sk-other-2")), ("", None)] {
+    for (path, body, kept) in [("", "key=sk-other-2", Some("sk-other-2")), ("/remove", "", None)] {
         h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
         h.st.store.set_secret(&key_id(), KEY).await.unwrap();
-        h.fragment(&uri, &form(&[("key", body)])).await;
+        h.fragment(&format!("{uri}{path}"), body).await;
         assert_eq!(h.st.store.secret(&key_id()).await.unwrap().as_deref(), kept);
         assert_eq!(h.st.store.secret(AI_KEY).await.unwrap(), None, "key {body:?}");
     }
@@ -1129,7 +1312,7 @@ async fn legacy_key_deleted_with_default_key() {
     h.add(&second.url, KEY, "Other").await;
     let other = h.ai().endpoints.iter().find(|e| e.id != DEFAULT_ENDPOINT).unwrap().id.clone();
     h.st.store.set_secret(AI_KEY, KEY).await.unwrap();
-    h.fragment(&format!("/integrations/ai/endpoints/{other}/key"), &form(&[("key", "")])).await;
+    h.fragment(&format!("/integrations/ai/endpoints/{other}/key/remove"), "").await;
     assert_eq!(h.st.store.secret(AI_KEY).await.unwrap().as_deref(), Some(KEY));
 }
 

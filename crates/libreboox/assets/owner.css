@@ -112,3 +112,9 @@ section .oc-empty { padding-block: 0; }
 .lb-ref td.lb-via { overflow-wrap: normal; }
 .lb-ref td:last-child { white-space: nowrap; }
 .lb-ref .lb-setby { display: block; font-weight: normal; overflow-wrap: anywhere; }
+
+/* AI page: "Checking the endpoint…" shows only while its form waits (htmx marks the indicator). */
+.lb-busy { display: none; }
+.lb-busy.htmx-request { display: inline; }
+/* A fieldset that only disables its fields; the form keeps laying them out. */
+.lb-plain { display: contents; }

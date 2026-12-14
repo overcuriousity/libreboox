@@ -116,9 +116,10 @@ async fn query(st: &AppState, ticket: String) -> Response {
         JobStatus::Running => status(ticket, 3, ""),
         JobStatus::Done => status(ticket, 1, job.result.as_ref().and_then(Value::as_str).unwrap_or("")),
         // The bean has no message field: the job's sentence goes in the envelope's.
-        JobStatus::Failed => {
-            super::ok_with_message(json!({"ticket": ticket, "status": 2, "result": ""}), job.error.as_deref().unwrap_or(""))
-        }
+        JobStatus::Failed => super::ok_with_message(
+            json!({"ticket": ticket, "status": 2, "result": ""}),
+            job.error.as_deref().unwrap_or(""),
+        ),
     }
 }
 

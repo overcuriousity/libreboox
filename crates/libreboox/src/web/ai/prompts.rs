@@ -23,7 +23,7 @@ use crate::ai::seen::{self, Kind};
 use crate::app::AppState;
 use crate::boox::ai::{bookparse, minutes, translate};
 use crate::error::Error;
-use crate::settings::AiSettings;
+use crate::settings::{AiSettings, Prompt};
 use crate::web::integrations::{badge, utc};
 
 /// The sample values a preview is rendered with.
@@ -54,7 +54,11 @@ pub(super) struct PreviewView {
     pub text: String,
 }
 
+#[derive(Template)]
+#[template(path = "ai_prompt_builtin.html")]
 struct BuiltinRow {
+    /// Rendered as an out-of-band swap (an Undo of Reset).
+    oob: bool,
     id: &'static str,
     label: &'static str,
     used_for: &'static str,
@@ -68,6 +72,8 @@ struct BuiltinRow {
     preview: String,
     /// The Change form's text (a refused draft, else the text in use).
     draft: String,
+    /// Why the Change was refused.
+    error: Option<Html>,
 }
 
 struct FixedRow {
@@ -76,6 +82,8 @@ struct FixedRow {
     text: String,
 }
 
+#[derive(Template)]
+#[template(path = "ai_prompt_own.html")]
 struct OwnRow {
     name: String,
     title: String,
@@ -88,6 +96,8 @@ struct OwnRow {
     draft_title: String,
     draft_scene: String,
     draft_template: String,
+    /// Why the Edit was refused.
+    error: Option<Html>,
 }
 
 struct SeenRow {
@@ -97,12 +107,14 @@ struct SeenRow {
     answer: String,
 }
 
+/// The section; its blocks are the parts other answers swap: `own_list` (`#ai-own-list`), `add`
+/// (`#ai-prompt-add`), `scenes` (`#ai-scenes`) and `seen_table` (`#ai-seen-table`).
 #[derive(Template)]
-#[template(path = "ai_prompts.html")]
+#[template(path = "ai_prompts.html", blocks = ["own_list", "add", "scenes", "seen_table"])]
 pub(super) struct PromptsView {
-    builtins: Vec<BuiltinRow>,
+    builtins: Vec<Html>,
     fixed: Vec<FixedRow>,
-    own: Vec<OwnRow>,
+    own: Vec<Html>,
     seen: Vec<SeenRow>,
     /// Scenes offered in the scene field's list.
     scenes: Vec<String>,
@@ -118,28 +130,81 @@ pub(super) struct PromptsView {
 
 impl PromptsView {
     fn err(&self, name: &str) -> Option<Html> {
-        self.errors.iter().find(|(n, _)| n == name).map(|(_, m)| Html::from(oc_kit::ui::Notice::danger(m.clone())))
+        error(&self.errors, name)
     }
 
     fn has_err(&self, name: &str) -> bool {
         self.errors.iter().any(|(n, _)| n == name)
     }
 
-    fn own_err(&self, name: &str) -> Option<Html> {
-        self.err(&format!("prompt-{name}"))
+    /// The parts that depend on the own prompts, as out-of-band swaps: the list, the scene list
+    /// and the table of names seen.
+    pub(super) fn own_parts(&self) -> Html {
+        Html::join([oob("ai-own-list", Html::render(&self.as_own_list())), self.dependent_parts()])
     }
 
-    fn has_own_err(&self, name: &str) -> bool {
-        self.has_err(&format!("prompt-{name}"))
+    /// The parts every prompt change can alter, as out-of-band swaps: the scene list and the table
+    /// of names seen (what each gets).
+    pub(super) fn dependent_parts(&self) -> Html {
+        Html::join([
+            oob("ai-scenes", Html::render(&self.as_scenes())),
+            oob("ai-seen-table", Html::render(&self.as_seen_table())),
+        ])
     }
 
-    fn builtin_err(&self, id: &str) -> Option<Html> {
-        self.err(&format!("builtin-{id}"))
+    /// The Add a prompt form.
+    pub(super) fn add_form(&self) -> Html {
+        Html::render(&self.as_add())
     }
+}
 
-    fn has_builtin_err(&self, id: &str) -> bool {
-        self.has_err(&format!("builtin-{id}"))
-    }
+/// `inner` as an out-of-band swap of the children of `#id`.
+pub(super) fn oob(id: &str, inner: Html) -> Html {
+    Html::join([Html::raw(format!("<div hx-swap-oob=\"innerHTML:#{id}\">")), inner, Html::raw("</div>")])
+}
+
+fn error(errors: &[(String, String)], name: &str) -> Option<Html> {
+    errors.iter().find(|(n, _)| n == name).map(|(_, m)| Html::from(oc_kit::ui::Notice::danger(m.clone())))
+}
+
+/// A built-in prompt's row (`#ai-b-<id>`), with `d`'s draft and refusal for it.
+pub(super) fn builtin_row(ai: &AiSettings, b: &'static prompt::Builtin, d: &Draft, oob: bool) -> Html {
+    let text = ai.builtin.get(b.id).cloned().unwrap_or_else(|| b.text.to_owned());
+    let draft = d.builtin.as_ref().filter(|(id, _)| id == b.id).map_or_else(|| text.clone(), |(_, t)| t.clone());
+    Html::render(&BuiltinRow {
+        oob,
+        id: b.id,
+        label: b.label,
+        used_for: b.used_for,
+        changed: ai.builtin.contains_key(b.id),
+        state: if ai.builtin.contains_key(b.id) {
+            badge("warning", Icon::Warning, "Changed")
+        } else {
+            badge("none", Icon::Info, "Built-in")
+        },
+        preview: preview(&text),
+        text,
+        original: b.text,
+        draft,
+        error: error(&d.errors, &format!("builtin-{}", b.id)),
+    })
+}
+
+/// An own prompt's row, with `d`'s draft and refusal for it.
+pub(super) fn own_row(p: &Prompt, d: &Draft) -> Html {
+    let draft = d.edit.as_ref().filter(|(n, _)| n == &p.name).map(|(_, f)| f);
+    Html::render(&OwnRow {
+        name: p.name.clone(),
+        title: p.title.clone(),
+        scene: p.scene.clone(),
+        template: p.template.clone(),
+        preview: preview(&p.template),
+        picked_by: picked_by(&p.name, &p.scene),
+        draft_title: draft.map_or_else(|| p.title.clone(), |f| f.title.clone()),
+        draft_scene: draft.map_or_else(|| p.scene.clone(), |f| f.scene.clone()),
+        draft_template: draft.map_or_else(|| p.template.clone(), |f| f.template.clone()),
+        error: error(&d.errors, &format!("prompt-{}", p.name)),
+    })
 }
 
 /// What a request naming `name` (or of chat type `cluster`) is answered with, in words.
@@ -158,29 +223,7 @@ fn picked_by(name: &str, scene: &str) -> String {
 }
 
 pub(super) async fn view(st: &AppState, ai: &AiSettings, d: &Draft) -> Result<PromptsView, Error> {
-    let builtins = EDITABLE
-        .iter()
-        .map(|b| {
-            let text = ai.builtin.get(b.id).cloned().unwrap_or_else(|| b.text.to_owned());
-            let draft =
-                d.builtin.as_ref().filter(|(id, _)| id == b.id).map_or_else(|| text.clone(), |(_, t)| t.clone());
-            BuiltinRow {
-                id: b.id,
-                label: b.label,
-                used_for: b.used_for,
-                changed: ai.builtin.contains_key(b.id),
-                state: if ai.builtin.contains_key(b.id) {
-                    badge("warning", Icon::Warning, "Changed")
-                } else {
-                    badge("none", Icon::Info, "Built-in")
-                },
-                preview: preview(&text),
-                text,
-                original: b.text,
-                draft,
-            }
-        })
-        .collect();
+    let builtins = EDITABLE.iter().map(|b| builtin_row(ai, b, d, false)).collect();
     let fixed = vec![
         FixedRow {
             label: "Translation",
@@ -203,24 +246,7 @@ pub(super) async fn view(st: &AppState, ai: &AiSettings, d: &Draft) -> Result<Pr
             text: minutes::system(&["summary".into(), "todos".into()], SAMPLE_LANG),
         },
     ];
-    let own = ai
-        .prompts
-        .iter()
-        .map(|p| {
-            let draft = d.edit.as_ref().filter(|(n, _)| n == &p.name).map(|(_, f)| f);
-            OwnRow {
-                name: p.name.clone(),
-                title: p.title.clone(),
-                scene: p.scene.clone(),
-                template: p.template.clone(),
-                preview: preview(&p.template),
-                picked_by: picked_by(&p.name, &p.scene),
-                draft_title: draft.map_or_else(|| p.title.clone(), |f| f.title.clone()),
-                draft_scene: draft.map_or_else(|| p.scene.clone(), |f| f.scene.clone()),
-                draft_template: draft.map_or_else(|| p.template.clone(), |f| f.template.clone()),
-            }
-        })
-        .collect();
+    let own = ai.prompts.iter().map(|p| own_row(p, d)).collect();
     let mut seen_rows = Vec::new();
     let mut scenes = vec!["conversation".to_owned()];
     for kind in Kind::ALL {
