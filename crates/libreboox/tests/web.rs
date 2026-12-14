@@ -2041,8 +2041,11 @@ async fn the_browse_block_has_its_own_heading() {
         .find(|s| s.contains("owner") && s.contains(".js"));
     let js = text(h.get(src.expect("the owner script")).await).await;
     assert!(js.contains("data-lb-keep-open") && js.contains("stopImmediatePropagation"), "{js}");
-    // Only a successful request is kept from closing it; a failed one reaches oc-kit (busy state).
-    assert!(js.contains("e.detail.successful && e.detail.elt.closest?.(\"[data-lb-keep-open]\")"), "{js}");
+    // Only a successful request is kept from closing it; a failed one reaches oc-kit (busy state). The
+    // sender is requestConfig.elt: htmx fires the event again on the dialog once the swap removed it
+    // (tests/js/owner.test.mjs checks keepOpen itself).
+    assert!(js.contains("if (keepOpen(e.detail)) e.stopImmediatePropagation()"), "{js}");
+    assert!(js.contains("detail.requestConfig?.elt ?? detail.elt"), "{js}");
 }
 
 /// No empty box under Books.

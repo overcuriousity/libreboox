@@ -12,6 +12,14 @@ export function uploadText(files, percent) {
   return percent >= 100 ? `Sent ${what}; checking them…` : `Uploading ${what}…`;
 }
 
+// Whether a successful htmx request came from an element marked data-lb-keep-open. When the swap
+// removed that element (the picker replaces itself), htmx fires afterRequest a second time on the
+// nearest ancestor still in the page and sets `elt` to it; `requestConfig.elt` stays the sender.
+export function keepOpen(detail) {
+  const sender = detail.requestConfig?.elt ?? detail.elt;
+  return Boolean(detail.successful && sender?.closest?.("[data-lb-keep-open]"));
+}
+
 if (typeof document !== "undefined") {
   // htmx settles the `class` of every element whose id is in both the old and the new
   // content (`attributesToSettle`, STK-06): after the swap it puts back the class the server sent.
@@ -25,9 +33,10 @@ if (typeof document !== "undefined") {
 
   // The folder picker browses inside its dialog. oc-kit closes a dialog after any successful request
   // from inside it, so a successful request from an element marked data-lb-keep-open stops that event
-  // first. A failed one passes, so oc-kit's busy state is cleared (the dialog stays open anyway).
+  // first (both times htmx fires it, see keepOpen). A failed one passes, so oc-kit's busy state is
+  // cleared (the dialog stays open anyway).
   document.addEventListener("htmx:afterRequest", (e) => {
-    if (e.detail.successful && e.detail.elt.closest?.("[data-lb-keep-open]")) e.stopImmediatePropagation();
+    if (keepOpen(e.detail)) e.stopImmediatePropagation();
   }, true);
   // A dialog sent with data-lb-show (the picker after an account was added) opens as a modal.
   const showSent = () => {
