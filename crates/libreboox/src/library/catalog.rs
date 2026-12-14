@@ -34,7 +34,7 @@ pub struct CatalogRow {
     pub name: String,
     pub size: i64,
     pub source: Source,
-    /// "In library", "Waiting", "Removing…", "Deleted on the tablet", "Not added: record already
+    /// "In library", "Waiting", "Deleting…", "Not added: record already
     /// used on the tablet", "Deleted".
     pub state: String,
     pub created_at: i64,
@@ -67,7 +67,7 @@ pub fn title(name: &str) -> &str {
 
 fn state_words(state: &str, removing: bool) -> &'static str {
     if removing {
-        return "Removing…";
+        return "Deleting…";
     }
     match state {
         "published" => "In library",

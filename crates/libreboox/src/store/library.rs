@@ -61,7 +61,7 @@ pub struct CatalogBook {
     pub size: i64,
     pub source: String,
     pub state: String,
-    /// A Remove or Hide waits for its Undo window (or the minute tick).
+    /// A Delete waits for its Undo window (or the minute tick).
     pub removing: bool,
     /// The waiting removal is the owner's Delete, so it can be undone.
     pub undoable: bool,
@@ -93,7 +93,7 @@ pub struct TabletBook {
     pub hash_tag: Option<String>,
 }
 
-/// A content hash the mirror does not publish (Hide), with the name it had.
+/// A content hash the mirror does not publish (a deleted book, listed under Deleted), with the name it had.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiddenRow {
     pub sha256: String,
@@ -101,13 +101,13 @@ pub struct HiddenRow {
     pub hidden_at: i64,
 }
 
-/// A Remove or Hide of one book whose Undo window has ended.
+/// A Delete of one book (the owner's or the tablet's) whose Undo window has ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BookRemoval {
     pub book_id: String,
     pub requested_at: i64,
     pub hide: bool,
-    /// A check after a file changed or went away upstream, not the owner's Remove.
+    /// A check after a file changed or went away upstream, not a Delete.
     pub orphan: bool,
 }
 
@@ -451,7 +451,7 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a book: the rows of every file holding its bytes, a waiting Remove or Hide, then the
+    /// Forgets a book: the rows of every file holding its bytes, a waiting Delete, then the
     /// book itself. The same bytes
     /// seen again later become a new book.
     pub async fn forget_book(&self, book_id: &str) -> Result<(), Error> {
@@ -580,7 +580,7 @@ impl Store {
         Ok(())
     }
 
-    /// Asks for a book's Remove (or Hide); the minute tick runs it once `now + UNDO_MS` passed.
+    /// Asks for a book's Delete; the minute tick runs it once `now + UNDO_MS` passed.
     /// Asking again starts the window again.
     pub async fn request_book_removal(&self, book_id: &str, hide: bool, now: i64) -> Result<(), Error> {
         let until = now + i64::from(oc_kit::trash::UNDO_MS);
@@ -630,7 +630,7 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Drops a pending Remove or Hide whatever its window (the tick is done with it).
+    /// Drops a pending Delete whatever its window (the tick is done with it).
     pub async fn drop_book_removal(&self, book_id: &str) -> Result<bool, Error> {
         let n = sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ?", book_id)
             .execute(self.pool())
@@ -640,7 +640,7 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Marks the Removes and Hides whose Undo window ended by `now` as started (no Undo from now
+    /// Marks the Deletes whose Undo window ended by `now` as started (no Undo from now
     /// on) and returns every started one, oldest first. Checks after an upstream change
     /// (`orphan`) are left out while `with_orphans` is false (a pass runs: a moved file may be
     /// found again in another folder).
@@ -663,7 +663,7 @@ impl Store {
     }
 
     /// Asks the minute tick to remove `book_id` once no source holds it (a file of it changed or
-    /// went away upstream). An owner's waiting Remove or Hide is left as it is.
+    /// went away upstream). A waiting Delete is left as it is.
     pub async fn request_orphan_check(&self, book_id: &str, now: i64) -> Result<(), Error> {
         sqlx::query!(
             "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until, orphan) VALUES (?, ?, 0, ?, 1)
@@ -678,7 +678,7 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a Remove, Hide or check waits for `book_id`, and whether the owner can still undo it.
+    /// Whether a Delete or check waits for `book_id`, and whether the owner can still undo it.
     pub async fn book_removal_state(&self, book_id: &str) -> Result<Option<bool>, Error> {
         let r = sqlx::query!(
             r#"SELECT (orphan = 0 AND claimed = 0) AS "undoable!: bool" FROM library_book_removal WHERE book_id = ?"#,
@@ -1019,7 +1019,7 @@ impl Store {
                       (SELECT COUNT(*) FROM tablet_book WHERE stored = 1) AS "d!: i64",
                       (SELECT COALESCE(MAX(updated_at), 0) FROM tablet_book) AS "e!: i64",
                       (SELECT COUNT(*) FROM tablet_book WHERE sha256 IS NOT NULL) AS "f!: i64",
-                      (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) FROM library_book_removal) AS "g!: i64",
+                      (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) + 2 * COALESCE(SUM(tablet), 0) FROM library_book_removal) AS "g!: i64",
                       (SELECT COUNT(*) FROM library_hidden) AS "h!: i64""#
         )
         .fetch_one(self.pool())

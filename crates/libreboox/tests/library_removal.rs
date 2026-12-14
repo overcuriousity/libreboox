@@ -749,3 +749,87 @@ async fn books_deleted_on_the_tablet_before_the_update_are_deleted() {
     assert!(t.blobs(&one.book_id).await.is_empty());
     assert!(t.st.store.is_hidden(&one.sha256).await.unwrap());
 }
+
+#[tokio::test]
+async fn a_marked_book_with_a_waiting_owner_delete_is_deleted_without_undo() {
+    let mut t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    // The state 2026.12.14 left: marked deleted on the tablet, and the owner's Delete waiting.
+    let db = t.dir.path().join("data/libreboox.sqlite");
+    let cfg = t.st.cfg.clone();
+    drop(t.st);
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display())).await.unwrap();
+    for q in [
+        "ALTER TABLE library_book ADD COLUMN tablet_deleted_at INTEGER",
+        "ALTER TABLE library_book_removal DROP COLUMN tablet",
+        "DELETE FROM _sqlx_migrations WHERE version = 20261215100003",
+    ] {
+        sqlx::query(q).execute(&pool).await.unwrap();
+    }
+    sqlx::query("UPDATE library_book SET tablet_deleted_at = 1 WHERE book_id = ?")
+        .bind(&one.book_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The owner's Delete (2026.12.14: a Hide) still waited in its Undo window.
+    sqlx::query("INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until) VALUES (?, 1, 1, ?)")
+        .bind(&one.book_id)
+        .bind(i64::MAX)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    t.st = AppState::open((*cfg).clone()).await.unwrap();
+    let clock = t.clock.clone();
+    t.st.store = t.st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+    assert!(!t.st.store.cancel_book_removal(&one.book_id).await.unwrap(), "the tablet's Delete has no Undo");
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.is_hidden(&one.sha256).await.unwrap());
+}
+
+/// A Delete whose record write went through but whose commit write failed: the feed reads
+/// libreboox's own `status` 1, and the retry still writes the commit and MESSAGE.
+#[tokio::test]
+async fn a_retry_after_the_record_write_still_writes_commit_and_message() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    let requested = t.st.store.now() * 1000;
+    t.st.store.request_book_removal(&one.book_id, false, requested).await.unwrap();
+    t.clock.fetch_add(60, Ordering::SeqCst);
+    // What the first attempt left: the record written by libreboox, no commit, no MESSAGE.
+    let id = format!("{uid}#{}", one.book_id);
+    t.gw.set_fail(true);
+    let r = run_removals(&t.st).await.unwrap();
+    t.gw.set_fail(false);
+    assert_eq!(r.books_removed, 0, "{r:?}");
+    let mut d = t.gw.doc(&id).unwrap();
+    d.as_object_mut().unwrap().remove("_rev");
+    d["status"] = json!(1);
+    d["librebooxRemoved"] = json!(requested);
+    t.gw.put_raw(&id, d);
+    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
+
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    let (cid, commit) = removal_commit_doc(&uid, &one.book_id, requested);
+    assert_eq!(t.doc(&cid), commit);
+    let (mid, msg) = removal_message_doc(&uid, &one.book_id, &t.lang(), requested);
+    assert_eq!(t.doc(&mid), msg);
+}
+
+/// The tablet taking over a waiting Delete changes what the list shows (no Undo), so the books
+/// signature changes and an open list reloads.
+#[tokio::test]
+async fn a_tablet_takeover_changes_the_books_signature() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.st.store.request_book_removal(&one.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    let before = t.st.store.books_signature().await.unwrap();
+    t.st.store.request_tablet_deletion(&one.book_id, t.st.store.now() * 1000).await.unwrap();
+    assert_ne!(t.st.store.books_signature().await.unwrap(), before);
+}

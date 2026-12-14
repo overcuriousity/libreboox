@@ -4,7 +4,7 @@
 //!
 //! Every change answers the list fragment, with the current search, page and view when the
 //! request carries them (`hx-include` of the search form and `#lib-state`), the summary and its
-//! notices out of band. Remove and Hide check on the server what holds the book.
+//! notices out of band. Delete and Publish again are checked on the server.
 
 use askama::Template;
 use axum::body::Body;

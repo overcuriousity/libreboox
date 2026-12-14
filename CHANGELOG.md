@@ -16,6 +16,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Fixed
 
+- An upload (a template, for example) could fail with "libreboox could not store the file." when libreboox wrote something else at the same moment. Every write now waits for the others instead.
 - **Add folders**: **Open ›**, the path, a tick and **×** in the picker no longer close the dialog. Each swaps the picker's content, and htmx then reported the request a second time from the dialog, which oc-kit closed.
 
 ## [2026.12.14] - 2026-12-14

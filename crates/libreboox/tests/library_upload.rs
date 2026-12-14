@@ -315,7 +315,7 @@ async fn remove_with_undo_then_final() {
     let (uid, id) = (t.uid(), b.book_id.clone());
     let now = t.st.store.now() * 1000;
     t.st.store.request_book_removal(&id, false, now).await.unwrap();
-    assert_eq!(t.rows("").await[0].state, "Removing…");
+    assert_eq!(t.rows("").await[0].state, "Deleting…");
     assert!(t.st.store.cancel_book_removal(&id).await.unwrap());
     assert!(!t.st.store.cancel_book_removal(&id).await.unwrap());
     assert_eq!(t.rows("").await[0].state, "In library");

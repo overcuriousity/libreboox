@@ -357,6 +357,10 @@ pub async fn adopt_unlisted(st: &AppState) -> Result<(), Error> {
     st.store.set_library_step_done(STEP).await
 }
 
+/// The field libreboox adds to a Library record when it sets `status` 1 itself (the request's
+/// time): a retry tells its own write from the tablet's deletion by it.
+const REMOVED_FIELD: &str = "librebooxRemoved";
+
 /// Takes the book out of the tablet's Library (only a record of libreboox's), deletes its objects
 /// and forgets it; false, with nothing changed, when its record is not libreboox's. The record is
 /// written over the revision read; a write in between (the tablet) is read again. The commit and
@@ -369,14 +373,16 @@ pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, reques
     let (mut written, mut marked) = (false, false);
     for _ in 0..TRIES {
         match st.gateway.get_doc(&id).await? {
-            // Already out of the tablet's Library (deleted there): nothing to write.
+            // Already out of the tablet's Library. Set by libreboox (a retry after the commit or
+            // MESSAGE failed): those are written now. Deleted on the tablet: nothing to write.
             Some(doc) if doc["status"].as_i64().is_some_and(|s| s != 0) && owns(st, &doc, book).await? => {
-                written = true;
+                (written, marked) = (true, doc.get(REMOVED_FIELD).is_some());
                 break;
             }
             Some(mut doc) if owns(st, &doc, book).await? => {
                 doc["status"] = json!(1);
                 doc["updatedAt"] = json!(st.store.now().saturating_mul(1000));
+                doc[REMOVED_FIELD] = json!(requested_at);
                 if st.gateway.put_doc_if(&id, &doc).await? {
                     (written, marked) = (true, true);
                     break;

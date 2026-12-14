@@ -201,13 +201,13 @@ async fn delete_buttons_by_source() {
     }
     assert!(!html.contains("<dialog"), "Delete asks nothing; Undo covers it: {html}");
 
-    // Delete: "Removing…" with Undo; Undo puts the row back.
+    // Delete: "Deleting…" with Undo; Undo puts the row back.
     let html = unescape(&text(o.post(&format!("{BOOKS}/w1/delete"), "").await).await);
     assert!(html.contains("Deleted 'Mirrored'") && html.contains("Undo"), "{html}");
     assert!(html.contains("/integrations/library/books/w1/undo"), "{html}");
-    assert!(row(&html, "Mirrored.epub").contains("Removing…"), "{html}");
+    assert!(row(&html, "Mirrored.epub").contains("Deleting…"), "{html}");
     let html = text(o.post(&format!("{BOOKS}/w1/undo"), "").await).await;
-    assert!(!row(&html, "Mirrored.epub").contains("Removing…"), "{html}");
+    assert!(!row(&html, "Mirrored.epub").contains("Deleting…"), "{html}");
     // A tablet book cannot be deleted here; an unknown book is not found.
     assert_eq!(o.post(&format!("{BOOKS}/t1/delete"), "").await.status(), StatusCode::NOT_FOUND);
     assert_eq!(o.post(&format!("{BOOKS}/nope/delete"), "").await.status(), StatusCode::NOT_FOUND);
@@ -299,5 +299,5 @@ async fn delete_takes_any_book_and_waits_with_undo() {
     assert_eq!(o.st.store.book_removal_count().await.unwrap(), 2);
     let html = text(o.get(BOOKS).await).await;
     let r = row(&html, "Uploaded.epub");
-    assert!(r.contains("Removing…") && r.contains(&format!("{BOOKS}/{}/undo", up.book_id)), "{r}");
+    assert!(r.contains("Deleting…") && r.contains(&format!("{BOOKS}/{}/undo", up.book_id)), "{r}");
 }
