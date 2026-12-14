@@ -2,17 +2,17 @@
   {%- let crumb = "Tablet" %}{% include "breadcrumb.html" %}
   <div class="oc-page-head"><h1 class="oc-text-page">Tablet</h1></div>
   <form class="oc-form" hx-post="/integrations/tablet" hx-target="#tablet" hx-swap="outerHTML">
-    <div class="oc-field"><label for="tab-captive">Captive portal check</label><input class="oc-input oc-mono" id="tab-captive" name="captive" type="url" inputmode="url" value="{{ captive }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="tab-captive-default"><span class="oc-secondary" id="tab-captive-default">Empty: <span class="oc-mono">{{ captive_default }}</span></span></div>
+    <div class="oc-field"><label for="tab-captive">Connectivity check</label><input class="oc-input oc-mono" id="tab-captive" name="captive" type="url" inputmode="url" value="{{ captive }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="tab-captive-default"><span class="oc-secondary" id="tab-captive-default">Empty: <span class="oc-mono">{{ captive_default }}</span></span></div>
     {%- if let Some(e) = self.err("captive") %}{{ e }}{% endif %}
     <div class="oc-field"><label for="tab-ntp">Time server</label><input class="oc-input oc-mono" id="tab-ntp" name="ntp" value="{{ ntp }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="tab-ntp-default"><span class="oc-secondary" id="tab-ntp-default">Empty: <span class="oc-mono">{{ ntp_default }}</span></span></div>
     {%- if let Some(e) = self.err("ntp") %}{{ e }}{% endif %}
     <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button></div>
   </form>
   <p><a href="/integrations/apps">Tablet apps</a> <span class="oc-secondary">The companion the USB setup installs, bundled with this release.</span></p>
-  <p class="oc-secondary">Setup changes no network setting. To block BOOX hosts, give your firewall or DNS blocker the <a href="{{ blocklist }}">block list</a> or the <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this server, and switch blocking off before you return the tablet to stock.</p>
+  <p class="oc-secondary">To block BOOX hosts, use a firewall or DNS blocker on the tablet with the <a href="{{ blocklist }}">block list</a> (or the <a href="{{ blocklist_hosts }}">hosts file</a>); the companion shows it under Check connections. Never block this server.</p>
   <section class="oc-stack" aria-labelledby="tab-measured">
     <h2 class="oc-text-section" id="tab-measured">Measured on the tablet</h2>
-    <p class="oc-secondary">Companion: Troubleshooting → Check connections. Hosts: DNS lookup and a connection to port 443, nothing sent. Via: cluster entry (set from config `public_url`), block list (your blocker), Android setting. Set by: config key, environment variable or web setting.</p>
+    <p class="oc-secondary">Companion: Check connections. Hosts: DNS lookup and a connection to port 443, nothing sent. Via: cluster entry (set from config `public_url`), block list (your blocker), Android setting. Set by: config key, environment variable or web setting.</p>
     {%- if measured.is_empty() %}
     <div class="oc-empty"><p>No tablet has sent a measurement yet. Expected:</p></div>
       <div class="oc-table-wrap">

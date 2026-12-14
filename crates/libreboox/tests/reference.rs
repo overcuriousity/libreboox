@@ -41,10 +41,9 @@ fn listed_rows_are_exactly_the_block_list() {
             assert!(!listed.contains(h), "{h} is listed but its row says not");
         }
     }
-    let ips: Vec<&str> = reference::ROWS.iter().flat_map(|r| r.hosts.iter().copied()).filter(|h| is_ip(h)).collect();
-    for ip in ips {
-        assert!(list.contains(ip), "{ip} named in the list's header");
-    }
+    // Tablet only: no IP address is measured or listed (a DNS blocker cannot block one).
+    assert!(reference::ROWS.iter().flat_map(|r| r.hosts.iter()).all(|h| !is_ip(h)));
+    assert!(!list.contains("59.41.197.202"));
 }
 
 fn cfg(dir: &Path) -> libreboox::config::Config {
@@ -96,7 +95,7 @@ async fn measurement_is_judged_against_the_reference() {
     let mut settings = BTreeMap::new();
     settings.insert("ntp_server".into(), "ptbtime2.ptb.de".into());
     settings.insert("private_dns_specifier".into(), "dns.example".into());
-    settings.insert("captive_portal_mode".into(), reference::UNREADABLE.into());
+    settings.insert("captive_portal_fallback_url".into(), reference::UNREADABLE.into());
     let r = Report {
         version: 1,
         measured_at: 1,
@@ -112,7 +111,6 @@ async fn measurement_is_judged_against_the_reference() {
             host("ntp1.boox.com", "none", &[], "skipped"),
             host("ntp2.boox.com", "ok", &["203.0.113.7"], "open"),
             host("api.cognitive.microsofttranslator.com", "ok", &["203.0.113.8"], "open"),
-            host("59.41.197.202", "skipped", &[], "refused"),
             host("test.boox.com", "error", &[], "skipped"),
         ],
     };
@@ -122,14 +120,14 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!(line(&rows, "shop", "shopBookUrl").state, State::Fail, "a field elsewhere breaks it");
     assert_eq!(line(&rows, "log", "onyxLogHostBaseUrl").state, State::Fail, "a missing field too");
     assert_eq!(line(&rows, "templates", "onyxMaterialHostBaseUrl").state, State::Info, "except the material host");
-    assert_eq!(line(&rows, "main", "data.boox.com").state, State::Ok);
-    assert_eq!(line(&rows, "main", "en-data.boox.com").state, State::Ok);
-    assert_eq!(line(&rows, "main", "eur.boox.com").state, State::Ok, "at libreboox counts as kept away");
+    // The cluster entry covers the main hosts: measured, judged for information only.
+    assert_eq!(line(&rows, "main", "data.boox.com").state, State::Info);
+    assert_eq!(line(&rows, "main", "eur.boox.com").state, State::Info);
     let reachable = line(&rows, "main", "en-lon.boox.com");
-    assert_eq!(reachable.state, State::Warn);
+    assert_eq!(reachable.state, State::Info);
     assert_eq!(
         (reachable.via, reachable.expected.as_str(), reachable.result.as_str()),
-        ("block list", "blocked", "open (203.0.113.5)")
+        ("not listed", "any", "open (203.0.113.5)")
     );
     let wrong = line(&rows, "shop", "shopBookUrl");
     assert_eq!((wrong.via, wrong.result.as_str()), ("cluster entry", "push.boox.com"), "the table shows no scheme");
@@ -137,18 +135,18 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").result, "libreboox");
     assert_eq!(line(&rows, "main", "eur.boox.com").result, "DNS → libreboox");
     assert_eq!(line(&rows, "main", "en-data.boox.com").result, "DNS → 0.0.0.0");
-    assert_eq!(line(&rows, "replication", "cb.boox.com").state, State::Ok);
-    assert_eq!(line(&rows, "ntp", "ntp1.boox.com").state, State::Warn, "blocked while still needed");
-    assert_eq!(line(&rows, "ntp", "ntp2.boox.com").state, State::Info);
+    assert_eq!(line(&rows, "replication", "cb.boox.com").state, State::Info);
+    // The companion sets the clock and the connectivity check: BOOX's hosts go on the block list.
+    assert_eq!(line(&rows, "ntp", "ntp1.boox.com").state, State::Ok);
+    assert_eq!(line(&rows, "ntp", "ntp2.boox.com").state, State::Warn);
     assert_eq!(line(&rows, "ntp", "ntp_server").state, State::Ok, "one of libreboox's hosts");
-    assert_eq!(line(&rows, "captive", "captive_portal_https_url").state, State::Warn, "not written yet");
+    assert_eq!(line(&rows, "captive", "captive_portal_https_url").state, State::Warn, "not written");
     assert_eq!(line(&rows, "engines", "microsofttranslator").state, State::Info);
-    assert_eq!(line(&rows, "dev", "59.41.197.202").state, State::Ok);
     assert_eq!(line(&rows, "dev", "test.boox.com").state, State::Info, "a failed lookup proves nothing");
     assert_eq!(line(&rows, "dev", "cloud.o-in.me").result, "not measured");
     assert_eq!(line(&rows, "private-dns", "private_dns_specifier").result, "dns.example");
     assert_eq!(line(&rows, "private-dns", "private_dns_mode").result, "unset");
-    let unreadable = line(&rows, "captive", "captive_portal_mode");
+    let unreadable = line(&rows, "captive", "captive_portal_fallback_url");
     assert_eq!((unreadable.state, unreadable.result.as_str()), (State::Info, "unreadable"));
     assert_eq!(line(&rows, "ntp", "ntp_server").expected, "ptbtime1.ptb.de, ptbtime2.ptb.de, ptbtime3.ptb.de");
 
@@ -210,7 +208,7 @@ async fn companion_gets_reference_and_posts_probe() {
     let (s, r) = call(Method::GET, "/api/v1/companion/reference", Some(tok.clone()), None).await;
     assert_eq!(s, StatusCode::OK);
     let hosts: Vec<&str> = r["hosts"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
-    assert!(hosts.contains(&"data.boox.com") && hosts.contains(&"59.41.197.202"), "{hosts:?}");
+    assert!(hosts.contains(&"data.boox.com") && !hosts.contains(&"59.41.197.202"), "{hosts:?}");
     assert!(r["settings"].as_array().unwrap().contains(&json!("private_dns_specifier")));
     assert_eq!(r["port"], 443);
     assert_eq!(
@@ -226,7 +224,9 @@ async fn companion_gets_reference_and_posts_probe() {
     let (s, v) = call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(report)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let main = v["rows"].as_array().unwrap().iter().find(|r| r["id"] == "main").unwrap();
-    assert_eq!(main["state"], "warn", "{main}");
+    assert_eq!(main["state"], "info", "the cluster entry covers a reachable data.boox.com: {main}");
+    let ntp = v["rows"].as_array().unwrap().iter().find(|r| r["id"] == "ntp").unwrap();
+    assert_eq!(ntp["state"], "warn", "a time server that is not libreboox's: {ntp}");
     assert!(main["how"].as_str().unwrap().contains("LIBREBOOX__PUBLIC_URL"));
     let stored = reference::latest(&store).await.unwrap();
     assert_eq!(stored.len(), 1);
@@ -256,4 +256,84 @@ fn request_names_setting_hosts() {
     let r = reference::request();
     let hosts: Vec<&str> = r["settingHosts"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
     assert_eq!(hosts, ["ntp1.boox.com", "ntp2.boox.com", "en-ntp.boox.com", "eu-ntp.boox.com"]);
+}
+
+/// A group (a) host reachable on the tablet is no finding: the cluster entry sends the apps to
+/// libreboox, so the row is judged by its fields.
+#[tokio::test]
+async fn cluster_host_reachable_is_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let st = AppState::open(cfg.clone()).await.unwrap();
+    let integ = st.settings.current();
+    let (uid, bucket) = (st.store.uid().to_owned(), st.store.bucket());
+    let r = Report {
+        version: 1,
+        measured_at: 1,
+        server_addresses: vec!["192.0.2.10".into()],
+        cluster: Some(flat(&cluster::cluster(&cfg, &uid, &bucket))),
+        settings: BTreeMap::new(),
+        hosts: vec![
+            host("data.boox.com", "ok", &["203.0.113.5"], "open"),
+            host("send2boox.com", "ok", &["203.0.113.6"], "open"),
+            host("push.boox.com", "ok", &["203.0.113.7"], "open"),
+            host("en-log.boox.com", "ok", &["203.0.113.8"], "open"),
+        ],
+    };
+    let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&r));
+    for (row, h) in
+        [("main", "data.boox.com"), ("content", "send2boox.com"), ("shop", "push.boox.com"), ("log", "en-log.boox.com")]
+    {
+        let l = line(&rows, row, h);
+        assert_eq!((l.state, l.via), (State::Info, "not listed"), "{h}");
+        assert_eq!(rows.iter().find(|x| x.id == row).unwrap().state, State::Ok, "{row}: its cluster fields are right");
+    }
+    for id in ["main", "content", "replication", "shop", "log"] {
+        assert_eq!(reference::ROWS.iter().find(|r| r.id == id).unwrap().block, Block::No, "{id}");
+    }
+}
+
+/// The companion writes libreboox's check address to every captive-portal key it sets, and an
+/// empty list of other fallbacks.
+#[tokio::test]
+async fn captive_expected_for_every_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let st = AppState::open(cfg.clone()).await.unwrap();
+    let integ = st.settings.current();
+    let (uid, bucket) = (st.store.uid().to_owned(), st.store.bucket());
+    let want = cluster::settings(&cfg, &integ)["captivePortal"].as_str().unwrap().to_owned();
+    let row = reference::ROWS.iter().find(|r| r.id == "captive").unwrap();
+    assert_eq!(
+        row.settings,
+        [
+            "captive_portal_http_url",
+            "captive_portal_https_url",
+            "captive_portal_fallback_url",
+            "captive_portal_other_fallback_urls"
+        ]
+    );
+    for id in ["ntp", "captive"] {
+        let r = reference::ROWS.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(r.block, Block::Listed, "{id}");
+        assert!(r.how.contains("set by the companion"), "{id}: {}", r.how);
+    }
+    let mut settings = BTreeMap::new();
+    for k in &row.settings[..3] {
+        settings.insert((*k).to_owned(), want.clone());
+    }
+    settings.insert("captive_portal_other_fallback_urls".to_owned(), String::new());
+    let r = Report { version: 1, measured_at: 1, settings, ..Report::default() };
+    assert!(r.check());
+    let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&r));
+    for k in row.settings {
+        assert_eq!(line(&rows, "captive", k).state, State::Ok, "{k}");
+    }
+    assert_eq!(line(&rows, "captive", "captive_portal_other_fallback_urls").expected, "empty");
+    assert_eq!(line(&rows, "captive", "captive_portal_other_fallback_urls").result, "empty");
+    // Anything else in the other fallbacks is a finding.
+    let mut odd = r.clone();
+    odd.settings.insert("captive_portal_other_fallback_urls".into(), "http://example.org/gen".into());
+    let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&odd));
+    assert_eq!(line(&rows, "captive", "captive_portal_other_fallback_urls").state, State::Warn);
 }

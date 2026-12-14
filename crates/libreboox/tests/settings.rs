@@ -178,6 +178,28 @@ async fn invalid_values_are_refused_and_change_nothing() {
     st.settings.update(&st.store, |i| i.nextcloud.push(nc("a", "https://cloud.example/"))).await.unwrap();
 }
 
+/// The companion writes the check address into Android's https probe too, and refuses http: so
+/// does libreboox, before anything is stored.
+#[tokio::test]
+async fn http_check_address_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let e = st
+        .settings
+        .update(&st.store, |i| i.captive_portal_url = Some("http://portal.example/ok".parse().unwrap()))
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains("The connectivity check address must be https; got http://portal.example/ok."),
+        "{e}"
+    );
+    assert_eq!(st.settings.current().captive_portal_url, None);
+    st.settings
+        .update(&st.store, |i| i.captive_portal_url = Some("https://portal.example/ok".parse().unwrap()))
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn an_unreadable_row_falls_back_and_stays_until_saved() {
     let d = tempfile::tempdir().unwrap();

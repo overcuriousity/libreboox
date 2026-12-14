@@ -302,16 +302,21 @@ async fn tablet_page_saves_ntp_and_captive_portal() {
     assert!(page.contains("id=\"tab-captive\"") && page.contains("id=\"tab-ntp\""), "{page}");
     assert!(page.contains("href=\"/integrations/apps\""), "{page}");
     let html = h.fragment("/integrations/tablet", &form(&[("captive", "ftp://x.example/"), ("ntp", "")])).await;
-    assert!(html.contains("Use an http or https address."), "{html}");
+    assert!(html.contains("Use an https address."), "{html}");
+    let html = h.fragment("/integrations/tablet", &form(&[("captive", "http://portal.example/ok"), ("ntp", "")])).await;
+    assert!(html.contains("Use an https address."), "http is refused too: {html}");
     assert!(html.contains("id=\"tablet\""), "answers the Tablet page: {html}");
     let html = h.fragment("/integrations/tablet", &form(&[("captive", ""), ("ntp", "ntp.example.org/x")])).await;
     assert!(html.contains("Enter a host name or address"), "{html}");
     let html = h
-        .fragment("/integrations/tablet", &form(&[("captive", "http://portal.example/ok"), ("ntp", "ntp.example.org")]))
+        .fragment(
+            "/integrations/tablet",
+            &form(&[("captive", "https://portal.example/ok"), ("ntp", "ntp.example.org")]),
+        )
         .await;
     assert!(html.contains("Saved."), "{html}");
     let i = h.settings.current();
-    assert_eq!(i.captive_portal_url.as_ref().map(url::Url::as_str), Some("http://portal.example/ok"));
+    assert_eq!(i.captive_portal_url.as_ref().map(url::Url::as_str), Some("https://portal.example/ok"));
     assert_eq!(i.ntp_override.as_deref(), Some("ntp.example.org"));
     let page = h.page("/integrations/tablet").await;
     assert!(page.contains("ntp.example.org") && page.contains("ptbtime1.ptb.de"), "{page}");

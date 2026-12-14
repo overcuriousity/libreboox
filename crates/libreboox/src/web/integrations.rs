@@ -117,7 +117,7 @@ const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 pub(super) fn field_message(field: Field) -> (&'static str, &'static str) {
     match field {
         Field::Ntp => ("ntp", "Enter a host name or address, optionally with a port, like ntp.example.org."),
-        Field::CaptivePortal => ("captive", "Use an http or https address."),
+        Field::CaptivePortal => ("captive", "Use an https address."),
         Field::NextcloudUrl => ("url", "Use an http or https address."),
         Field::NextcloudHttp => ("url", "Use https. Plain http is accepted only for an address on your own network."),
         Field::NextcloudDuplicate => ("url", "This WebDAV account is added already."),

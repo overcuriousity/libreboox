@@ -461,11 +461,11 @@ impl Integrations {
             ));
         }
         if let Some(u) = &self.captive_portal_url
-            && !is_http(u)
+            && !(u.scheme() == "https" && u.has_host())
         {
             return Err(invalid(
                 Field::CaptivePortal,
-                format!("The captive portal address must be http or https; got {u}."),
+                format!("The connectivity check address must be https; got {u}."),
             ));
         }
         if let Some(a) = self.nextcloud.iter().find(|a| !is_http(&a.url)) {
