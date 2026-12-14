@@ -68,7 +68,7 @@ impl Store {
         let now = (self.clock)();
         let expires = now + SESSION_TTL;
         let id = token_hash(front);
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         sqlx::query!("DELETE FROM grants WHERE device_id = ? AND kind = 'session' AND expires_at <= ?", device, now)
             .execute(&mut *tx)
             .await

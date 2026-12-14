@@ -427,33 +427,6 @@ async fn a_record_without_the_marker_is_still_libreboox_s() {
 }
 
 #[tokio::test]
-async fn a_book_deleted_on_the_tablet_is_shown_and_published_again_on_request() {
-    let t = setup(&tree(), vec![dir("da", "a", false)]).await;
-    pass(&t.st).await;
-    let b = t.books().await.remove(0);
-    let id = format!("{}#{}", t.uid(), b.book_id);
-    let mut doc = t.gw.doc(&id).unwrap();
-    doc["status"] = json!(2);
-    t.gw.put_raw(&id, doc);
-    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
-    let rows = libreboox::library::catalog::page(&t.st, "", 1, false).await.unwrap().0;
-    assert_eq!(rows[0].state, "Deleted on the tablet");
-    assert!(rows[0].tablet_deleted);
-    // The mirror does not bring it back on its own.
-    t.clear();
-    pass(&t.st).await;
-    assert!(t.puts().is_empty(), "{:?}", t.puts());
-    // Publish again: a new id, the bytes moved along, the old id's objects gone.
-    let again = libreboox::library::mirror::republish(&t.st, &b.book_id).await.unwrap().unwrap();
-    assert_ne!(again.book_id, b.book_id);
-    assert_eq!(again.state, "published");
-    assert_eq!(t.gw.doc(&format!("{}#{}", t.uid(), again.book_id)).unwrap()["status"], 0);
-    assert!(t.blobs(&b.book_id).await.is_empty());
-    assert_eq!(t.blobs(&again.book_id).await.len(), 1);
-    assert!(!libreboox::library::catalog::page(&t.st, "", 1, false).await.unwrap().0[0].tablet_deleted);
-}
-
-#[tokio::test]
 async fn an_object_of_an_interrupted_add_is_swept_and_nothing_else() {
     let t = setup(&tree(), vec![dir("da", "a", false)]).await;
     pass(&t.st).await;

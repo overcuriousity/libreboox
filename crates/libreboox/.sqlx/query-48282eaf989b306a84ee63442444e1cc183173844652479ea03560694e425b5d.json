@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT book_id AS \"book_id!\", name AS \"name!\", size AS \"size!\", source AS \"source!\", state AS \"state!\",\n                      removing AS \"removing!: bool\", undoable AS \"undoable!: bool\", uploaded AS \"uploaded!: bool\",\n                      tablet_deleted AS \"tablet_deleted!: bool\", account AS \"account!\", path AS \"path!\",\n                      created_at AS \"created_at!\"\n               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,\n                            (r.book_id IS NOT NULL AND r.orphan = 0 AND r.claimed = 0) AS undoable,\n                            b.uploaded, b.tablet_deleted_at IS NOT NULL AS tablet_deleted,\n                            b.account, b.path, b.created_at, b.name_fold\n                     FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id\n                     UNION ALL\n                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, 0, 0, 0, '', '', t.created_at,\n                            t.name_fold\n                     FROM tablet_book t WHERE t.stored = 1 AND (t.sha256 IS NULL OR (\n                       NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)\n                       AND NOT EXISTS (SELECT 1 FROM tablet_book o WHERE o.stored = 1 AND o.sha256 = t.sha256\n                         AND (o.created_at < t.created_at OR (o.created_at = t.created_at AND o.doc_id < t.doc_id))))))\n               WHERE name_fold LIKE ?1 ESCAPE '\\'\n               ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3",
+  "query": "SELECT book_id AS \"book_id!\", name AS \"name!\", size AS \"size!\", source AS \"source!\", state AS \"state!\",\n                      removing AS \"removing!: bool\", undoable AS \"undoable!: bool\", uploaded AS \"uploaded!: bool\",\n                      account AS \"account!\", path AS \"path!\",\n                      created_at AS \"created_at!\"\n               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,\n                            (r.book_id IS NOT NULL AND r.orphan = 0 AND r.claimed = 0 AND r.tablet = 0) AS undoable,\n                            b.uploaded,\n                            b.account, b.path, b.created_at, b.name_fold\n                     FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id\n                     UNION ALL\n                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, 0, 0, '', '', t.created_at,\n                            t.name_fold\n                     FROM tablet_book t WHERE t.stored = 1 AND (t.sha256 IS NULL OR (\n                       NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)\n                       AND NOT EXISTS (SELECT 1 FROM tablet_book o WHERE o.stored = 1 AND o.sha256 = t.sha256\n                         AND (o.created_at < t.created_at OR (o.created_at = t.created_at AND o.doc_id < t.doc_id))))))\n               WHERE name_fold LIKE ?1 ESCAPE '\\'\n               ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3",
   "describe": {
     "columns": [
       {
@@ -67,26 +67,20 @@
         "origin": "Expression"
       },
       {
-        "name": "tablet_deleted!: bool",
-        "ordinal": 8,
-        "type_info": "Integer",
-        "origin": "Expression"
-      },
-      {
         "name": "account!",
-        "ordinal": 9,
+        "ordinal": 8,
         "type_info": "Text",
         "origin": "Expression"
       },
       {
         "name": "path!",
-        "ordinal": 10,
+        "ordinal": 9,
         "type_info": "Text",
         "origin": "Expression"
       },
       {
         "name": "created_at!",
-        "ordinal": 11,
+        "ordinal": 10,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -110,9 +104,8 @@
       false,
       false,
       false,
-      false,
       false
     ]
   },
-  "hash": "be470e65bc0ae4335dd3f80bff8a834edbad8212bd6dd3de1bca173abec346a9"
+  "hash": "48282eaf989b306a84ee63442444e1cc183173844652479ea03560694e425b5d"
 }

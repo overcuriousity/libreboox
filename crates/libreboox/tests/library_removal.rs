@@ -517,3 +517,319 @@ async fn undo_of_remove_folder_keep_books_puts_the_folder_its_rows_and_sources_b
     assert_eq!(run_removals(&t.st).await.unwrap().books_removed, 1);
     assert!(t.book("kept.epub").await.is_none());
 }
+
+// ---- One Delete (owner, 2026-12-14) ----
+
+impl T {
+    /// The owner's Delete of `book`, run once its Undo window is over.
+    async fn delete(&self, book: &str) -> libreboox::library::removal::RemovalReport {
+        self.st.store.request_book_removal(book, false, self.st.store.now() * 1000).await.unwrap();
+        self.clock.fetch_add(60, Ordering::SeqCst);
+        run_removals(&self.st).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn delete_of_a_webdav_book_lists_it_under_deleted() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert_eq!(t.doc(&format!("{uid}#{}", one.book_id))["status"], 1);
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+    assert!(t.st.store.is_hidden(&one.sha256).await.unwrap(), "listed under Deleted");
+    // The next check does not bring it back (it reads the file once to learn its hash); the check
+    // after that does not even download it.
+    pass(&t.st).await;
+    assert!(t.book("one.epub").await.is_none());
+    t.clear();
+    pass(&t.st).await;
+    assert!(t.book("one.epub").await.is_none());
+    assert!(t.dav_log().iter().all(|l| !l.starts_with("GET")), "{:?}", t.dav_log());
+}
+
+#[tokio::test]
+async fn delete_of_a_book_no_folder_holds_leaves_nothing() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    // The folder is no longer listed and the book was kept (as an upload would be).
+    t.st.settings.update(&t.st.store, |i| i.library.dirs.clear()).await.unwrap();
+    t.st.store.set_uploaded(&one.book_id, true).await.unwrap();
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+    assert!(!t.st.store.is_hidden(&one.sha256).await.unwrap(), "nothing to remember");
+}
+
+#[tokio::test]
+async fn deleted_bytes_in_two_folders_stay_deleted() {
+    let files = [("a/one.epub", epub("one")), ("b/copy.epub", epub("one"))];
+    let t = setup(&files, vec![dir("da", "a", false), dir("db", "b", false)]).await;
+    pass(&t.st).await;
+    let one = t.st.store.recent_books(10).await.unwrap().remove(0);
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.books_kept, r.errors), (1, 0, 0), "{r:?}");
+    pass(&t.st).await;
+    assert!(t.st.store.recent_books(10).await.unwrap().is_empty(), "neither copy comes back");
+}
+
+#[tokio::test]
+async fn publish_again_downloads_from_webdav() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.delete(&one.book_id).await;
+    assert!(t.st.store.unhide(&one.sha256).await.unwrap());
+    t.clear();
+    pass(&t.st).await;
+    let again = t.book("one.epub").await.expect("published again");
+    assert_ne!(again.book_id, one.book_id, "a new book");
+    assert!(t.dav_log().contains(&"GET a/one.epub".to_owned()), "{:?}", t.dav_log());
+}
+
+#[tokio::test]
+async fn publish_again_when_the_file_is_gone_publishes_nothing() {
+    let t = setup(&[("a/one.epub", epub("one")), ("a/two.epub", epub("two"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.delete(&one.book_id).await;
+    t.dav.lock().unwrap().files.remove("a/one.epub");
+    assert!(t.st.store.unhide(&one.sha256).await.unwrap());
+    pass(&t.st).await;
+    assert!(t.book("one.epub").await.is_none());
+    assert!(!t.st.store.is_hidden(&one.sha256).await.unwrap());
+}
+
+#[tokio::test]
+async fn remove_book_skips_a_record_already_deleted() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    let id = format!("{uid}#{}", one.book_id);
+    let mut doc = t.gw.doc(&id).unwrap();
+    doc["status"] = json!(1);
+    t.st.gateway.put_doc(&id, &doc).await.unwrap();
+    t.clear();
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.puts().is_empty(), "no record, commit or MESSAGE written: {:?}", t.puts());
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+}
+
+// ---- A deletion on the tablet is a Delete (owner, 2026-12-14) ----
+
+impl T {
+    /// The tablet takes `book` out of its cloud library (`status` 1, its marker kept or not), and
+    /// libreboox reads the feed.
+    async fn tablet_deletes(&self, book: &str, gone: bool) {
+        let id = format!("{}#{book}", self.uid());
+        let doc = if gone {
+            json!({"_deleted": true, "dbId": format!("{}-READER_LIBRARY", self.uid())})
+        } else {
+            let mut d = self.gw.doc(&id).unwrap();
+            d.as_object_mut().unwrap().remove("_rev");
+            d["status"] = json!(1);
+            d
+        };
+        self.gw.put_raw(&id, doc);
+        libreboox::library::tablet_books::sync(&self.st).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_book_deleted_on_the_tablet_is_deleted_here() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.tablet_deletes(&one.book_id, false).await;
+    t.clear();
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.puts().is_empty(), "the record is already deleted: {:?}", t.puts());
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+    assert!(t.st.store.is_hidden(&one.sha256).await.unwrap(), "a folder holds it: listed under Deleted");
+    pass(&t.st).await;
+    assert!(t.book("one.epub").await.is_none());
+}
+
+#[tokio::test]
+async fn a_record_deleted_on_the_tablet_is_deleted_here() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    // No folder holds it any more: it goes for good.
+    t.st.settings.update(&t.st.store, |i| i.library.dirs.clear()).await.unwrap();
+    t.tablet_deletes(&one.book_id, true).await;
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+    assert!(!t.st.store.is_hidden(&one.sha256).await.unwrap());
+}
+
+#[tokio::test]
+async fn our_own_removal_write_queues_nothing() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.delete(&one.book_id).await;
+    // The feed now carries libreboox's own status 1.
+    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
+    assert_eq!(t.st.store.book_removal_count().await.unwrap(), 0);
+    assert_eq!(run_removals(&t.st).await.unwrap(), Default::default());
+}
+
+#[tokio::test]
+async fn tablet_delete_during_an_owner_undo_window() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    // The owner deletes; within the Undo window the tablet deletes it too.
+    t.st.store.request_book_removal(&one.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.tablet_deletes(&one.book_id, false).await;
+    assert_eq!(t.st.store.book_removal_count().await.unwrap(), 1);
+    // The owner's Undo cannot bring back what the tablet deleted.
+    assert!(!t.st.store.cancel_book_removal(&one.book_id).await.unwrap());
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_tablet_upload_deleted_on_the_tablet_loses_its_objects() {
+    let t = setup(&[], vec![]).await;
+    let uid = t.uid();
+    let book = "0123456789abcdef0123456789abcdef";
+    t.store_blob(&native_key(&uid, book, "epub"), &epub("tab")).await;
+    t.store_blob(&format!("{uid}/reader/{book}/shape/s1.zip"), b"shape").await;
+    let mut rec = libreboox::library::book::metadata_doc(&uid, book, "Tablet.epub", "epub", 5, "fp", 1);
+    rec.as_object_mut().unwrap().remove(libreboox::library::book::MARKER);
+    t.gw.put_raw(&format!("{uid}#{book}"), rec);
+    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
+    assert!(t.st.store.tablet_book(book).await.unwrap().is_some());
+    t.tablet_deletes(book, false).await;
+    assert!(t.st.store.tablet_book(book).await.unwrap().is_none());
+    assert!(t.blobs(book).await.is_empty(), "its objects are deleted too");
+}
+
+#[tokio::test]
+async fn books_deleted_on_the_tablet_before_the_update_are_deleted() {
+    let mut t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    // The state 2026.12.14 left: the book marked deleted on the tablet, its copy kept.
+    let db = t.dir.path().join("data/libreboox.sqlite");
+    let cfg = t.st.cfg.clone();
+    drop(t.st);
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display())).await.unwrap();
+    for q in [
+        "ALTER TABLE library_book ADD COLUMN tablet_deleted_at INTEGER",
+        "ALTER TABLE library_book_removal DROP COLUMN tablet",
+        "DELETE FROM _sqlx_migrations WHERE version = 20261215100003",
+    ] {
+        sqlx::query(q).execute(&pool).await.unwrap();
+    }
+    sqlx::query("UPDATE library_book SET tablet_deleted_at = 1 WHERE book_id = ?")
+        .bind(&one.book_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    t.st = AppState::open((*cfg).clone()).await.unwrap();
+    let clock = t.clock.clone();
+    t.st.store = t.st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.is_hidden(&one.sha256).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_marked_book_with_a_waiting_owner_delete_is_deleted_without_undo() {
+    let mut t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    // The state 2026.12.14 left: marked deleted on the tablet, and the owner's Delete waiting.
+    let db = t.dir.path().join("data/libreboox.sqlite");
+    let cfg = t.st.cfg.clone();
+    drop(t.st);
+    let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", db.display())).await.unwrap();
+    for q in [
+        "ALTER TABLE library_book ADD COLUMN tablet_deleted_at INTEGER",
+        "ALTER TABLE library_book_removal DROP COLUMN tablet",
+        "DELETE FROM _sqlx_migrations WHERE version = 20261215100003",
+    ] {
+        sqlx::query(q).execute(&pool).await.unwrap();
+    }
+    sqlx::query("UPDATE library_book SET tablet_deleted_at = 1 WHERE book_id = ?")
+        .bind(&one.book_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The owner's Delete (2026.12.14: a Hide) still waited in its Undo window.
+    sqlx::query("INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until) VALUES (?, 1, 1, ?)")
+        .bind(&one.book_id)
+        .bind(i64::MAX)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    t.st = AppState::open((*cfg).clone()).await.unwrap();
+    let clock = t.clock.clone();
+    t.st.store = t.st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+    assert!(!t.st.store.cancel_book_removal(&one.book_id).await.unwrap(), "the tablet's Delete has no Undo");
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.is_hidden(&one.sha256).await.unwrap());
+}
+
+/// A Delete whose record write went through but whose commit write failed: the feed reads
+/// libreboox's own `status` 1, and the retry still writes the commit and MESSAGE.
+#[tokio::test]
+async fn a_retry_after_the_record_write_still_writes_commit_and_message() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    let requested = t.st.store.now() * 1000;
+    t.st.store.request_book_removal(&one.book_id, false, requested).await.unwrap();
+    t.clock.fetch_add(60, Ordering::SeqCst);
+    // What the first attempt left: the record written by libreboox, no commit, no MESSAGE.
+    let id = format!("{uid}#{}", one.book_id);
+    t.gw.set_fail(true);
+    let r = run_removals(&t.st).await.unwrap();
+    t.gw.set_fail(false);
+    assert_eq!(r.books_removed, 0, "{r:?}");
+    let mut d = t.gw.doc(&id).unwrap();
+    d.as_object_mut().unwrap().remove("_rev");
+    d["status"] = json!(1);
+    d["librebooxRemoved"] = json!(requested);
+    t.gw.put_raw(&id, d);
+    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
+
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.errors), (1, 0), "{r:?}");
+    let (cid, commit) = removal_commit_doc(&uid, &one.book_id, requested);
+    assert_eq!(t.doc(&cid), commit);
+    let (mid, msg) = removal_message_doc(&uid, &one.book_id, &t.lang(), requested);
+    assert_eq!(t.doc(&mid), msg);
+}
+
+/// The tablet taking over a waiting Delete changes what the list shows (no Undo), so the books
+/// signature changes and an open list reloads.
+#[tokio::test]
+async fn a_tablet_takeover_changes_the_books_signature() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let one = t.book("one.epub").await.unwrap();
+    t.st.store.request_book_removal(&one.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    let before = t.st.store.books_signature().await.unwrap();
+    t.st.store.request_tablet_deletion(&one.book_id, t.st.store.now() * 1000).await.unwrap();
+    assert_ne!(t.st.store.books_signature().await.unwrap(), before);
+}

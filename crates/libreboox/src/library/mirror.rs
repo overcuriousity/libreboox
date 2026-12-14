@@ -771,10 +771,8 @@ pub enum Existing {
     /// A book of libreboox's journal.
     Book {
         book_id: String,
-        /// A Remove, Hide or check waits for it.
+        /// A Delete or check waits for it.
         removing: bool,
-        /// The tablet took it out of its cloud library.
-        tablet_deleted: bool,
     },
     /// A book a tablet uploaded itself.
     Tablet,
@@ -800,10 +798,9 @@ static ADD: Mutex<()> = Mutex::const_new(());
 async fn existing(st: &AppState, sha: &str) -> Result<Option<NewBook>, Error> {
     if let Some(b) = st.store.book_by_sha(sha).await? {
         let removing = st.store.book_removal_state(&b.book_id).await?.is_some();
-        let tablet_deleted = st.store.book_flags(&b.book_id).await?.is_some_and(|f| f.tablet_deleted_at.is_some());
         return Ok(Some(NewBook::Duplicate {
             existing_name: b.name,
-            existing: Existing::Book { book_id: b.book_id, removing, tablet_deleted },
+            existing: Existing::Book { book_id: b.book_id, removing },
         }));
     }
     if let Some(t) = st.store.tablet_book_by_sha(sha).await? {
@@ -900,43 +897,6 @@ pub(crate) async fn publish_one(st: &AppState, b: &BookRow) -> Result<(), Error>
             Ok(())
         }
     }
-}
-
-/// Publishes a book the tablet deleted as a new book: a new id (the tablet's deleted record stays
-/// as it is), libreboox's copy moved to the new id's key, the old id's objects deleted. `Ok(None)`
-/// when the book is not one the tablet deleted.
-pub async fn republish(st: &AppState, book_id: &str) -> Result<Option<BookRow>, Error> {
-    let _w = st.library.lock().await;
-    let Some(b) = st.store.book_by_id(book_id).await? else {
-        return Ok(None);
-    };
-    if st.store.book_flags(book_id).await?.is_none_or(|f| f.tablet_deleted_at.is_none())
-        || st.store.book_removal_state(book_id).await?.is_some()
-    {
-        return Ok(None);
-    }
-    let uid = st.store.uid().to_owned();
-    let old_key = native_key(&uid, book_id, &b.ext);
-    let Some((tmp, _)) = oss::copy_to_tmp(st, &old_key).await? else {
-        return Err(oc_kit::OcError::internal("the book's file is missing").into());
-    };
-    let new_id = new_book_id();
-    let key = native_key(&uid, &new_id, &b.ext);
-    st.store.add_pending_blob(&key, &new_id, now_ms(st)).await?;
-    oss::store_own_file(st, &key, &tmp, content_type(&b.ext)).await?;
-    st.store.renew_book_id(book_id, &new_id).await?;
-    st.store.drop_pending_blob(&key).await?;
-    oss::delete_own_prefix(st, &format!("{uid}/reader/{book_id}/")).await?;
-    let Some(fresh) = st.store.book_by_id(&new_id).await? else {
-        return Ok(None);
-    };
-    if let Err(e) = publish_one(st, &fresh).await {
-        // Stays `stored`: the next pass publishes it.
-        tracing::warn!("Library: a book published again waits for the next check: {e}");
-        st.library.check_now();
-    }
-    tracing::info!("Library: published {:?} again", fresh.name);
-    st.store.book_by_id(&new_id).await
 }
 
 /// What [`download`] got.

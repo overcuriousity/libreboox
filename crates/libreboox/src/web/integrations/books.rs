@@ -1,11 +1,10 @@
 //! Integrations → Library, Books: the summary on the page (`#lib-summary`: counts and **Browse
 //! books**), uploads, and the books dialog (`lib-books`) with the list (`#library-books`: search, 50
-//! a page, the hidden books), Download, Remove and Hide with Undo, Publish again for a book the
-//! tablet deleted, and showing a hidden book again.
+//! a page, the deleted books), Download, Delete with Undo, and Publish again for a deleted book.
 //!
 //! Every change answers the list fragment, with the current search, page and view when the
 //! request carries them (`hx-include` of the search form and `#lib-state`), the summary and its
-//! notices out of band. Remove and Hide check on the server what holds the book.
+//! notices out of band. Delete and Publish again are checked on the server.
 
 use askama::Template;
 use axum::body::Body;
@@ -26,8 +25,7 @@ use crate::app::AppState;
 use crate::boox::oss;
 use crate::library::book::native_key;
 use crate::library::catalog::{self, CatalogRow, PAGE_SIZE, Source};
-use crate::library::mirror::{Existing, NewBook, republish as republish_book};
-use crate::library::removal::listed_holders;
+use crate::library::mirror::{Existing, NewBook};
 use crate::library::upload::upload;
 
 const BOOKS: &str = "/integrations/library/books";
@@ -56,11 +54,9 @@ pub(super) fn routes() -> Router<AppState> {
         .route(BOOKS, get(list))
         .route(UPLOAD, post(upload_books).layer(DefaultBodyLimit::disable()))
         .route("/integrations/library/books/{id}/file", get(file))
-        .route("/integrations/library/books/{id}/remove", post(remove))
-        .route("/integrations/library/books/{id}/hide", post(hide))
+        .route("/integrations/library/books/{id}/delete", post(delete))
         .route("/integrations/library/books/{id}/undo", post(undo))
-        .route("/integrations/library/books/{id}/republish", post(republish))
-        .route("/integrations/library/hidden/{sha}/show", post(show))
+        .route("/integrations/library/deleted/{sha}/publish", post(publish))
 }
 
 /// The list's search, page and view, from the query or the posted search form.
@@ -70,7 +66,7 @@ pub(super) struct ListQuery {
     q: String,
     #[serde(default)]
     page: Option<u32>,
-    /// `1`: the hidden books.
+    /// `1`: the deleted books (the hashes under Deleted).
     #[serde(default)]
     hidden: Option<String>,
 }
@@ -84,13 +80,11 @@ impl ListQuery {
 struct Action {
     label: &'static str,
     post: String,
-    /// Hide asks first, in this dialog (its id), what it takes away.
-    confirm: Option<String>,
 }
 
 impl Action {
     fn new(label: &'static str, post: String) -> Self {
-        Self { label, post, confirm: None }
+        Self { label, post }
     }
 }
 
@@ -98,7 +92,7 @@ struct Row {
     title: String,
     /// File name and size.
     facts: String,
-    /// "Uploaded here", "From the tablet", "WebDAV · Books +1"; empty for a hidden book.
+    /// "Uploaded here", "From the tablet", "WebDAV · Books +1"; empty for a deleted book.
     source: String,
     /// The state where it is not "In library".
     state: Option<String>,
@@ -114,7 +108,7 @@ struct ListView {
     hidden_count: u64,
     /// The page shown, posted back by every action so its answer stays there.
     page: u32,
-    /// "12 books", "3 books match", "2 hidden books".
+    /// "12 books", "3 books match", "2 deleted books".
     count: String,
     empty: &'static str,
     prev: Option<String>,
@@ -160,7 +154,7 @@ pub(super) fn size_words(bytes: i64) -> String {
 fn row(r: CatalogRow, hidden: bool) -> Row {
     if hidden {
         return Row {
-            actions: vec![Action::new("Show", format!("/integrations/library/hidden/{}/show", r.book_id))],
+            actions: vec![Action::new("Publish again", format!("/integrations/library/deleted/{}/publish", r.book_id))],
             title: r.title,
             facts: r.name,
             source: String::new(),
@@ -174,19 +168,8 @@ fn row(r: CatalogRow, hidden: bool) -> Row {
             actions.push(Action::new("Undo", format!("{BOOKS}/{}/undo", r.book_id)));
         }
     } else {
-        if r.tablet_deleted {
-            actions.push(Action::new("Publish again", format!("{BOOKS}/{}/republish", r.book_id)));
-        }
-        match r.source {
-            Source::Webdav { .. } => actions.push(Action {
-                label: "Hide…",
-                post: format!("{BOOKS}/{}/hide", r.book_id),
-                confirm: Some(format!("lib-hide-{}", r.book_id)),
-            }),
-            Source::Upload | Source::Kept { .. } => {
-                actions.push(Action::new("Remove", format!("{BOOKS}/{}/remove", r.book_id)));
-            }
-            Source::Tablet => {}
+        if !matches!(r.source, Source::Tablet) {
+            actions.push(Action::new("Delete", format!("{BOOKS}/{}/delete", r.book_id)));
         }
     }
     Row {
@@ -210,11 +193,8 @@ pub(super) async fn summary_html(st: &AppState, oob: bool) -> Result<Html, Error
     if s.from_tablet > 0 {
         line.push_str(&format!(" · {} from the tablet", s.from_tablet));
     }
-    if s.tablet_deleted > 0 {
-        line.push_str(&format!(" · {} deleted on the tablet", s.tablet_deleted));
-    }
     if s.hidden > 0 {
-        line.push_str(&format!(" · {} hidden", s.hidden));
+        line.push_str(&format!(" · {} deleted", s.hidden));
     }
     Ok(Html::render(&SummaryView { oob, line, browse: s.books > 0 || s.hidden > 0 }))
 }
@@ -233,7 +213,7 @@ pub(super) async fn list_html(st: &AppState, q: &ListQuery) -> Result<Html, Erro
     let hidden_count = if hidden { total } else { catalog::page(st, "", 1, true).await?.1 };
     let searching = !q.q.trim().is_empty();
     let count = match (hidden, searching) {
-        (true, _) => format!("{total} hidden books"),
+        (true, _) => format!("{total} deleted books"),
         (false, true) => format!("{total} books match"),
         (false, false) => format!("{total} books"),
     };
@@ -246,7 +226,7 @@ pub(super) async fn list_html(st: &AppState, q: &ListQuery) -> Result<Html, Erro
     };
     let pages = total.div_ceil(u64::from(PAGE_SIZE)).max(1);
     let empty = match (hidden, searching) {
-        (true, _) => "No hidden books.",
+        (true, _) => "No deleted books.",
         (false, true) => "No book matches.",
         (false, false) => "No books yet. Upload EPUB or PDF files, or import them from a WebDAV server.",
     };
@@ -338,11 +318,6 @@ fn duplicate_words(name: &str, existing: &Existing) -> String {
                 "Already in the library as '{name}', which is being removed. Undo that in Browse books, or upload again in a minute."
             )
         }
-        Existing::Book { tablet_deleted: true, .. } => {
-            format!(
-                "Already in the library as '{name}', deleted on the tablet. Publish again in Browse books brings it back."
-            )
-        }
         Existing::Book { .. } => format!("Already in the library as '{name}'."),
         Existing::Tablet => format!("Already in the library as '{name}', from the tablet."),
     }
@@ -381,55 +356,22 @@ fn list_target(h: HxAttrs) -> HxAttrs {
     h.target("#library-books").swap("outerHTML").with("hx-include", "#lib-search, #lib-state")
 }
 
-/// Asks for a Remove (or Hide) of a journalled book; the minute tick runs it after the Undo
-/// window. What holds the book is checked here: Hide is for a book a listed folder holds (it would
-/// come back otherwise), Remove for one no listed folder holds; Remove of an uploaded book a
-/// listed folder holds too only drops its upload.
-async fn request(st: &AppState, id: &str, hide: bool, q: &ListQuery) -> Result<Response, Error> {
-    let Some(b) = st.store.book_by_id(id).await? else {
+/// Asks for the Delete of a journalled book; the minute tick runs it after the Undo window
+/// (`library::removal`): the book goes whatever holds it, and a book a listed folder holds is
+/// listed under Deleted. A book the tablet uploaded is not deleted here.
+async fn delete(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    Path(id): Path<String>,
+    Form(q): Form<ListQuery>,
+) -> Result<Response, Error> {
+    let Some(b) = st.store.book_by_id(&id).await? else {
         return Err(not_found());
     };
     let title = catalog::title(&b.name).to_owned();
-    let in_folders = !listed_holders(st, id).await?.is_empty();
-    if hide && !in_folders {
-        let n = Notice::warning(format!("'{title}' is in no listed folder. Remove takes it out of the library."));
-        return answer(st, q, vec![n]).await;
-    }
-    if !hide && in_folders {
-        let folders = catalog::holder_folders(st, id).await?.join(", ");
-        let uploaded = st.store.book_flags(id).await?.is_some_and(|f| f.uploaded);
-        let n = if uploaded {
-            st.store.set_uploaded(id, false).await?;
-            done(format!(
-                "Removed the upload of '{title}'. It stays in the library: WebDAV folder {folders} holds it. Hide takes it off the tablet."
-            ))
-        } else {
-            Notice::warning(format!("WebDAV folder {folders} holds '{title}'. Hide takes it off the tablet."))
-        };
-        return answer(st, q, vec![n]).await;
-    }
-    st.store.request_book_removal(id, hide, st.store.now().saturating_mul(1000)).await?;
-    let verb = if hide { "Hidden" } else { "Removed" };
+    st.store.request_book_removal(&id, false, st.store.now().saturating_mul(1000)).await?;
     let undo = list_target(HxAttrs::post(format!("{BOOKS}/{id}/undo")));
-    answer(st, q, vec![undo_notice(&format!("{verb} '{title}'"), undo)]).await
-}
-
-async fn remove(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Path(id): Path<String>,
-    Form(q): Form<ListQuery>,
-) -> Result<Response, Error> {
-    request(&st, &id, false, &q).await
-}
-
-async fn hide(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Path(id): Path<String>,
-    Form(q): Form<ListQuery>,
-) -> Result<Response, Error> {
-    request(&st, &id, true, &q).await
+    answer(&st, &q, vec![undo_notice(&format!("Deleted '{title}'"), undo)]).await
 }
 
 async fn undo(
@@ -445,25 +387,9 @@ async fn undo(
     }
 }
 
-/// Publishes a book the tablet deleted again, as a new book.
-async fn republish(
-    State(st): State<AppState>,
-    _ctx: Ctx,
-    Path(id): Path<String>,
-    Form(q): Form<ListQuery>,
-) -> Result<Response, Error> {
-    let Some(b) = st.store.book_by_id(&id).await? else {
-        return Err(not_found());
-    };
-    let title = catalog::title(&b.name).to_owned();
-    match republish_book(&st, &id).await? {
-        Some(_) => answer(&st, &q, vec![done(format!("Published '{title}' again, as a new book."))]).await,
-        None => answer(&st, &q, vec![Notice::warning(format!("'{title}' is not deleted on the tablet."))]).await,
-    }
-}
-
-/// Shows a hidden book again: a check starts and publishes it as a new book.
-async fn show(
+/// Publishes a deleted book again: its entry under Deleted goes, and a check starts, which
+/// downloads the file from WebDAV again and publishes it as a new book.
+async fn publish(
     State(st): State<AppState>,
     _ctx: Ctx,
     Path(sha): Path<String>,
@@ -473,5 +399,6 @@ async fn show(
         return Err(not_found());
     }
     st.library.check_now();
-    answer(&st, &q, vec![done("Shown again. Checking now; it comes back as a new book.".into())]).await
+    answer(&st, &q, vec![done("Checking now; it comes back as a new book if a listed folder still has it.".into())])
+        .await
 }

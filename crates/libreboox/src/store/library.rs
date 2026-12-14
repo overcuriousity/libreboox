@@ -61,14 +61,12 @@ pub struct CatalogBook {
     pub size: i64,
     pub source: String,
     pub state: String,
-    /// A Remove or Hide waits for its Undo window (or the minute tick).
+    /// A Delete waits for its Undo window (or the minute tick).
     pub removing: bool,
-    /// The waiting removal is the owner's (Remove or Hide), so it can be undone.
+    /// The waiting removal is the owner's Delete, so it can be undone.
     pub undoable: bool,
     /// An upload (or "Remove folder, keep books") holds the book.
     pub uploaded: bool,
-    /// The tablet took the book out of its cloud library.
-    pub tablet_deleted: bool,
     /// Where a WebDAV book was found first (empty otherwise).
     pub account: String,
     pub path: String,
@@ -95,7 +93,7 @@ pub struct TabletBook {
     pub hash_tag: Option<String>,
 }
 
-/// A content hash the mirror does not publish (Hide), with the name it had.
+/// A content hash the mirror does not publish (a deleted book, listed under Deleted), with the name it had.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiddenRow {
     pub sha256: String,
@@ -103,13 +101,13 @@ pub struct HiddenRow {
     pub hidden_at: i64,
 }
 
-/// A Remove or Hide of one book whose Undo window has ended.
+/// A Delete of one book (the owner's or the tablet's) whose Undo window has ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BookRemoval {
     pub book_id: String,
     pub requested_at: i64,
     pub hide: bool,
-    /// A check after a file changed or went away upstream, not the owner's Remove.
+    /// A check after a file changed or went away upstream, not a Delete.
     pub orphan: bool,
 }
 
@@ -204,7 +202,7 @@ impl Store {
         let fold = fold(&b.name);
         let uploaded = source == SOURCE_UPLOAD;
         let key = crate::library::book::native_key(self.uid(), &b.book_id, &b.ext);
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         let inserted = sqlx::query!(
             "INSERT INTO library_book (book_id, sha256, fingerprint, size, ext, name, account, path, state,
                error, published_at, created_at, updated_at, source, name_fold, uploaded)
@@ -453,11 +451,11 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets a book: the rows of every file holding its bytes, a waiting Remove or Hide, then the
+    /// Forgets a book: the rows of every file holding its bytes, a waiting Delete, then the
     /// book itself. The same bytes
     /// seen again later become a new book.
     pub async fn forget_book(&self, book_id: &str) -> Result<(), Error> {
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         sqlx::query!(
             "DELETE FROM library_file WHERE sha256 = (SELECT sha256 FROM library_book WHERE book_id = ?)",
             book_id
@@ -485,15 +483,15 @@ impl Store {
             CatalogBook,
             r#"SELECT book_id AS "book_id!", name AS "name!", size AS "size!", source AS "source!", state AS "state!",
                       removing AS "removing!: bool", undoable AS "undoable!: bool", uploaded AS "uploaded!: bool",
-                      tablet_deleted AS "tablet_deleted!: bool", account AS "account!", path AS "path!",
+                      account AS "account!", path AS "path!",
                       created_at AS "created_at!"
                FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,
-                            (r.book_id IS NOT NULL AND r.orphan = 0 AND r.claimed = 0) AS undoable,
-                            b.uploaded, b.tablet_deleted_at IS NOT NULL AS tablet_deleted,
+                            (r.book_id IS NOT NULL AND r.orphan = 0 AND r.claimed = 0 AND r.tablet = 0) AS undoable,
+                            b.uploaded,
                             b.account, b.path, b.created_at, b.name_fold
                      FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id
                      UNION ALL
-                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, 0, 0, 0, '', '', t.created_at,
+                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, 0, 0, '', '', t.created_at,
                             t.name_fold
                      FROM tablet_book t WHERE t.stored = 1 AND (t.sha256 IS NULL OR (
                        NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)
@@ -582,7 +580,7 @@ impl Store {
         Ok(())
     }
 
-    /// Asks for a book's Remove (or Hide); the minute tick runs it once `now + UNDO_MS` passed.
+    /// Asks for a book's Delete; the minute tick runs it once `now + UNDO_MS` passed.
     /// Asking again starts the window again.
     pub async fn request_book_removal(&self, book_id: &str, hide: bool, now: i64) -> Result<(), Error> {
         let until = now + i64::from(oc_kit::trash::UNDO_MS);
@@ -601,20 +599,38 @@ impl Store {
         Ok(())
     }
 
-    /// Undo: false when no Remove or Hide of the owner's waits for that book, or the minute tick
-    /// has started it (see [`Store::claim_book_removals`]). The notice's Undo pauses while
+    /// The tablet took a book of libreboox's out of its cloud library: its Delete runs at the next
+    /// minute's tick, and the owner's Undo cannot cancel it. A waiting Delete of the owner's becomes
+    /// the tablet's.
+    pub async fn request_tablet_deletion(&self, book_id: &str, now: i64) -> Result<(), Error> {
+        sqlx::query!(
+            "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until, tablet) VALUES (?1, ?2, 0, ?2, 1)
+             ON CONFLICT(book_id) DO UPDATE SET tablet = 1, orphan = 0, undo_until = MIN(undo_until, excluded.undo_until)",
+            book_id,
+            now
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Undo: false when no Delete of the owner's waits for that book (the tablet's cannot be
+    /// undone), or the minute tick has started it (see [`Store::claim_book_removals`]). The notice's Undo pauses while
     /// hovered, so the window is not cut at `undo_until`.
     pub async fn cancel_book_removal(&self, book_id: &str) -> Result<bool, Error> {
-        let n =
-            sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ? AND claimed = 0 AND orphan = 0", book_id)
-                .execute(self.pool())
-                .await
-                .map_err(OcError::from)?
-                .rows_affected();
+        let n = sqlx::query!(
+            "DELETE FROM library_book_removal WHERE book_id = ? AND claimed = 0 AND orphan = 0 AND tablet = 0",
+            book_id
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?
+        .rows_affected();
         Ok(n > 0)
     }
 
-    /// Drops a pending Remove or Hide whatever its window (the tick is done with it).
+    /// Drops a pending Delete whatever its window (the tick is done with it).
     pub async fn drop_book_removal(&self, book_id: &str) -> Result<bool, Error> {
         let n = sqlx::query!("DELETE FROM library_book_removal WHERE book_id = ?", book_id)
             .execute(self.pool())
@@ -624,7 +640,7 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Marks the Removes and Hides whose Undo window ended by `now` as started (no Undo from now
+    /// Marks the Deletes whose Undo window ended by `now` as started (no Undo from now
     /// on) and returns every started one, oldest first. Checks after an upstream change
     /// (`orphan`) are left out while `with_orphans` is false (a pass runs: a moved file may be
     /// found again in another folder).
@@ -647,7 +663,7 @@ impl Store {
     }
 
     /// Asks the minute tick to remove `book_id` once no source holds it (a file of it changed or
-    /// went away upstream). An owner's waiting Remove or Hide is left as it is.
+    /// went away upstream). A waiting Delete is left as it is.
     pub async fn request_orphan_check(&self, book_id: &str, now: i64) -> Result<(), Error> {
         sqlx::query!(
             "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until, orphan) VALUES (?, ?, 0, ?, 1)
@@ -662,7 +678,7 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a Remove, Hide or check waits for `book_id`, and whether the owner can still undo it.
+    /// Whether a Delete or check waits for `book_id`, and whether the owner can still undo it.
     pub async fn book_removal_state(&self, book_id: &str) -> Result<Option<bool>, Error> {
         let r = sqlx::query!(
             r#"SELECT (orphan = 0 AND claimed = 0) AS "undoable!: bool" FROM library_book_removal WHERE book_id = ?"#,
@@ -735,7 +751,7 @@ impl Store {
     /// Shows a hidden hash again: its row goes, and so do the rows of files holding it, so the next
     /// pass downloads them and publishes a new book. False when it was not hidden.
     pub async fn unhide(&self, sha256: &str) -> Result<bool, Error> {
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         let n = sqlx::query!("DELETE FROM library_hidden WHERE sha256 = ?", sha256)
             .execute(&mut *tx)
             .await
@@ -770,20 +786,18 @@ pub struct BookFlags {
     pub source: String,
     /// An upload (or "Remove folder, keep books") holds it.
     pub uploaded: bool,
-    /// When the tablet took it out of its cloud library.
-    pub tablet_deleted_at: Option<i64>,
 }
 
 impl Store {
     pub async fn book_flags(&self, book_id: &str) -> Result<Option<BookFlags>, Error> {
         let r = sqlx::query!(
-            r#"SELECT source, uploaded AS "uploaded!: bool", tablet_deleted_at FROM library_book WHERE book_id = ?"#,
+            r#"SELECT source, uploaded AS "uploaded!: bool" FROM library_book WHERE book_id = ?"#,
             book_id
         )
         .fetch_optional(self.pool())
         .await
         .map_err(OcError::from)?;
-        Ok(r.map(|r| BookFlags { source: r.source, uploaded: r.uploaded, tablet_deleted_at: r.tablet_deleted_at }))
+        Ok(r.map(|r| BookFlags { source: r.source, uploaded: r.uploaded }))
     }
 
     /// Adds or drops the upload source of a book.
@@ -792,37 +806,6 @@ impl Store {
             .execute(self.pool())
             .await
             .map_err(OcError::from)?;
-        Ok(())
-    }
-
-    /// Records (`Some`) or clears (`None`) that the tablet took the book out of its cloud library.
-    pub async fn set_tablet_deleted(&self, book_id: &str, at: Option<i64>) -> Result<(), Error> {
-        sqlx::query!(
-            "UPDATE library_book SET tablet_deleted_at = CASE WHEN ?1 IS NULL THEN NULL
-               ELSE COALESCE(tablet_deleted_at, ?1) END WHERE book_id = ?2",
-            at,
-            book_id
-        )
-        .execute(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(())
-    }
-
-    /// Gives a book deleted on the tablet a new id, to be published again as a new book: state
-    /// `stored`, no publish time, not deleted. The old id stays in [`Store::is_own_book`].
-    pub async fn renew_book_id(&self, old: &str, new: &str) -> Result<(), Error> {
-        let now = self.now().saturating_mul(1000);
-        sqlx::query!(
-            "UPDATE library_book SET book_id = ?, state = 'stored', error = NULL, published_at = NULL,
-               tablet_deleted_at = NULL, updated_at = ? WHERE book_id = ?",
-            new,
-            now,
-            old
-        )
-        .execute(self.pool())
-        .await
-        .map_err(OcError::from)?;
         Ok(())
     }
 
@@ -1027,24 +1010,16 @@ impl Store {
             .map_err(|e| OcError::from(e).into())
     }
 
-    /// How many books the tablet took out of its cloud library.
-    pub async fn tablet_deleted_count(&self) -> Result<i64, Error> {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book WHERE tablet_deleted_at IS NOT NULL"#)
-            .fetch_one(self.pool())
-            .await
-            .map_err(|e| OcError::from(e).into())
-    }
-
     /// A signature of everything the books list shows; it changes when the list would.
     pub async fn books_signature(&self) -> Result<String, Error> {
         let r = sqlx::query!(
             r#"SELECT (SELECT COUNT(*) FROM library_book) AS "a!: i64",
                       (SELECT COALESCE(MAX(updated_at), 0) FROM library_book) AS "b!: i64",
-                      (SELECT COALESCE(SUM(uploaded + COALESCE(tablet_deleted_at, 0)), 0) FROM library_book) AS "c!: i64",
+                      (SELECT COALESCE(SUM(uploaded), 0) FROM library_book) AS "c!: i64",
                       (SELECT COUNT(*) FROM tablet_book WHERE stored = 1) AS "d!: i64",
                       (SELECT COALESCE(MAX(updated_at), 0) FROM tablet_book) AS "e!: i64",
                       (SELECT COUNT(*) FROM tablet_book WHERE sha256 IS NOT NULL) AS "f!: i64",
-                      (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) FROM library_book_removal) AS "g!: i64",
+                      (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) + 2 * COALESCE(SUM(tablet), 0) FROM library_book_removal) AS "g!: i64",
                       (SELECT COUNT(*) FROM library_hidden) AS "h!: i64""#
         )
         .fetch_one(self.pool())

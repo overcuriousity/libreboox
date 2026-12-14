@@ -84,7 +84,7 @@ impl Store {
         let hint = self.device_hash(native_device_id);
         let (login, companion) = (token(), token());
         let (login_hash, companion_hash) = (token_hash(&login), token_hash(&companion));
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         let used = sqlx::query!(
             "UPDATE enrollment SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?",
             now,
@@ -182,7 +182,7 @@ impl Store {
     pub async fn revoke_device(&self, id: &str, by: Revoker) -> Result<bool, Error> {
         let now = (self.clock)();
         let by = by.as_str();
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         let done = sqlx::query!(
             "UPDATE device SET revoked = 1, revoked_at = ?, revoked_by = ? WHERE id = ? AND revoked = 0",
             now,

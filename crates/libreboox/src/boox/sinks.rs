@@ -121,7 +121,7 @@ pub async fn scrub(store: &Store) -> Result<usize, Error> {
     if stale.is_empty() {
         return Ok(0);
     }
-    let mut tx = store.pool().begin().await.map_err(OcError::from)?;
+    let mut tx = store.write_tx().await.map_err(OcError::from)?;
     for (method, old, fresh) in &stale {
         sqlx::query!(
             r#"INSERT INTO unknown_request (method, template, category, count, first_seen, last_seen)

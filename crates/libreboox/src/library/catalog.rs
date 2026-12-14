@@ -34,16 +34,14 @@ pub struct CatalogRow {
     pub name: String,
     pub size: i64,
     pub source: Source,
-    /// "In library", "Waiting", "Removing…", "Deleted on the tablet", "Not added: record already
-    /// used on the tablet", "Hidden".
+    /// "In library", "Waiting", "Deleting…", "Not added: record already
+    /// used on the tablet", "Deleted".
     pub state: String,
     pub created_at: i64,
-    /// A Remove, Hide or check waits for it.
+    /// A Delete or check waits for it.
     pub removing: bool,
-    /// The waiting Remove or Hide can still be undone.
+    /// The waiting Delete is the owner's and can still be undone.
     pub undoable: bool,
-    /// The tablet took it out of its cloud library: "Publish again" is offered.
-    pub tablet_deleted: bool,
 }
 
 /// What the Library page says about its books.
@@ -51,7 +49,7 @@ pub struct CatalogRow {
 pub struct Summary {
     pub books: u64,
     pub from_tablet: u64,
-    pub tablet_deleted: u64,
+    /// The deleted books listed under Deleted.
     pub hidden: u64,
 }
 
@@ -67,12 +65,9 @@ pub fn title(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
-fn state_words(state: &str, removing: bool, tablet_deleted: bool) -> &'static str {
+fn state_words(state: &str, removing: bool) -> &'static str {
     if removing {
-        return "Removing…";
-    }
-    if tablet_deleted {
-        return "Deleted on the tablet";
+        return "Deleting…";
     }
     match state {
         "published" => "In library",
@@ -112,12 +107,7 @@ pub async fn summary(st: &AppState) -> Result<Summary, Error> {
     let all = st.store.catalog_count("%").await?;
     let journalled = st.store.library_book_count().await?;
     let n = |v: i64| u64::try_from(v).unwrap_or(0);
-    Ok(Summary {
-        books: n(all),
-        from_tablet: n(all - journalled),
-        tablet_deleted: n(st.store.tablet_deleted_count().await?),
-        hidden: n(st.store.hidden_count("%").await?),
-    })
+    Ok(Summary { books: n(all), from_tablet: n(all - journalled), hidden: n(st.store.hidden_count("%").await?) })
 }
 
 /// Page `page` (from 1) of the books whose name contains `query`, and how many match in all.
@@ -139,11 +129,10 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
                 name: h.name,
                 size: 0,
                 source: Source::Kept { folder: String::new() },
-                state: "Hidden".to_owned(),
+                state: "Deleted".to_owned(),
                 created_at: h.hidden_at,
                 removing: false,
                 undoable: false,
-                tablet_deleted: false,
             })
             .collect();
         return Ok((rows, u64::try_from(total).unwrap_or(0)));
@@ -167,7 +156,7 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
         };
         rows.push(CatalogRow {
             title: title(&b.name).to_owned(),
-            state: state_words(&b.state, b.removing, b.tablet_deleted).to_owned(),
+            state: state_words(&b.state, b.removing).to_owned(),
             book_id: b.book_id,
             name: b.name,
             size: b.size,
@@ -175,7 +164,6 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
             created_at: b.created_at,
             removing: b.removing,
             undoable: b.undoable,
-            tablet_deleted: b.tablet_deleted,
         });
     }
     Ok((rows, u64::try_from(total).unwrap_or(0)))

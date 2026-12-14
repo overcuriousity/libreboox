@@ -459,3 +459,34 @@ async fn head_over_a_real_socket_keeps_content_length() {
     assert_eq!(r.headers()[header::CONTENT_LENGTH], "5000");
     assert_eq!(r.bytes().await.unwrap().len(), 5000);
 }
+
+/// Uploads while another connection writes: the upload's transaction must not fail with
+/// `SQLITE_BUSY_SNAPSHOT` (a read-then-write transaction whose snapshot another write outdated).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn uploads_succeed_while_other_writes_run() {
+    let d = tempfile::tempdir().unwrap();
+    let a = app_full(d.path(), &[("Week.pdf", b"0")]).await;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let writers: Vec<_> = (0..3)
+        .map(|w| {
+            let (st, stop) = (a.st.clone(), stop.clone());
+            tokio::spawn(async move {
+                let mut i = 0u64;
+                while !stop.load(Ordering::SeqCst) {
+                    i += 1;
+                    st.store.template_version(&format!("other-{w}"), &i.to_string()).await.unwrap();
+                }
+            })
+        })
+        .collect();
+    for i in 0..200 {
+        let body = valid("Week.pdf", format!("version {i}").as_bytes());
+        let stream = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(body))]);
+        let r = a.st.templates.put(&a.st, "Week.pdf", stream).await;
+        assert!(r.is_ok(), "upload {i} failed: {:?}", r.err());
+    }
+    stop.store(true, Ordering::SeqCst);
+    for w in writers {
+        w.await.unwrap();
+    }
+}

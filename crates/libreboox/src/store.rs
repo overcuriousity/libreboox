@@ -119,6 +119,14 @@ impl Store {
         &self.pool
     }
 
+    /// A write transaction. It takes the write lock at `BEGIN IMMEDIATE`, so it waits for other
+    /// writers (the busy timeout) instead of failing: a deferred transaction that reads before it
+    /// writes gets `SQLITE_BUSY_SNAPSHOT` at once in WAL mode when another connection wrote since
+    /// its read.
+    pub async fn write_tx(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
+        self.pool.begin_with("BEGIN IMMEDIATE").await
+    }
+
     /// The data directory the store was opened in.
     pub fn data_dir(&self) -> &Path {
         &self.data_dir

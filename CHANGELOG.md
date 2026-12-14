@@ -4,6 +4,21 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- A book deleted on the tablet is deleted on libreboox too (owner decision 2026-12-14): at the next minute's check libreboox deletes its copy and the book's handwriting, notes and reading progress. A book the tablet uploaded itself and then deleted loses its files on libreboox as well. Books deleted on the tablet under an earlier version are deleted at the first check after the update.
+- **Browse books** has one **Delete** (with Undo) for every book except those the tablet uploaded, in place of **Remove** and **Hide…**. It does what a deletion on the tablet does. A deleted book that a listed WebDAV folder holds is listed under **Deleted (n)** (which replaces **Hidden (n)**; hidden books are listed there), so no check brings it back; **Publish again** downloads it from WebDAV again and publishes it as a new book. Nothing is deleted on WebDAV.
+- **Add folders** is a folder view: a row per folder with a folder icon, a click on the row opens the folder and the box at its left ticks it, the path starts at the account with a house icon, an empty folder says "No subfolders here.", and the ticked folders show as one line of chips under the list.
+
+### Removed
+
+- **Hide…**, **Hidden (n)** and **Show**, and the "Deleted on the tablet" state with its **Publish again** from libreboox's copy.
+
+### Fixed
+
+- An upload (a template, for example) could fail with "libreboox could not store the file." when libreboox wrote something else at the same moment. Every write now waits for the others instead.
+- **Add folders**: **Open ›**, the path, a tick and **×** in the picker no longer close the dialog. Each swaps the picker's content, and htmx then reported the request a second time from the dialog, which oc-kit closed.
+
 ## [2026.12.14] - 2026-12-14
 
 ### Fixed

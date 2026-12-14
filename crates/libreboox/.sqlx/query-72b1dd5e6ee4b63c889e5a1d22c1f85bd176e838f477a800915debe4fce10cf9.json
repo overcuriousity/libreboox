@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM library_book_removal WHERE book_id = ? AND claimed = 0 AND orphan = 0 AND tablet = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "72b1dd5e6ee4b63c889e5a1d22c1f85bd176e838f477a800915debe4fce10cf9"
+}

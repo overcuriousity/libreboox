@@ -314,7 +314,7 @@ impl TemplateStore {
         let size = i64::try_from(size).unwrap_or(i64::MAX);
         let (width, height) = (width.map(i64::from), height.map(i64::from));
         let uploaded_at = st.store.now();
-        let mut tx = self.store.pool().begin().await.map_err(kit)?;
+        let mut tx = self.store.write_tx().await.map_err(kit)?;
         let old = sqlx::query!(
             r#"SELECT file, size, md5, uploaded_at, width, height, deleted_at, replaced_file
                FROM template_file WHERE name = ?"#,
@@ -420,7 +420,7 @@ impl TemplateStore {
 
     /// Deletes the files kept for an Undo: the one of `token`, or (`None`) every one.
     async fn expire_replaced(&self, token: Option<&str>) -> Result<(), Error> {
-        let mut tx = self.store.pool().begin().await.map_err(kit)?;
+        let mut tx = self.store.write_tx().await.map_err(kit)?;
         let files = sqlx::query_scalar!(
             "SELECT replaced_file FROM template_file
              WHERE replaced_file IS NOT NULL AND (?1 IS NULL OR replaced_token = ?1)",
@@ -538,7 +538,7 @@ impl TemplateStore {
     /// Puts back the file a replace replaced, with its MD5 and version; false when the token names
     /// no replace still in its Undo window.
     pub async fn undo_replace(&self, token: &str) -> Result<bool, Error> {
-        let mut tx = self.store.pool().begin().await.map_err(kit)?;
+        let mut tx = self.store.write_tx().await.map_err(kit)?;
         let r = sqlx::query!(
             r#"SELECT name, file, replaced_md5 AS "replaced_md5!", replaced_version AS "replaced_version!"
                FROM template_file
@@ -582,7 +582,7 @@ impl TemplateStore {
 impl SoftDelete for TemplateStore {
     async fn soft_delete(&self, id: i64, now: OffsetDateTime) -> Result<(), OcError> {
         let at = now.unix_timestamp();
-        let mut tx = self.store.pool().begin().await?;
+        let mut tx = self.store.write_tx().await?;
         let kept =
             sqlx::query_scalar!("SELECT replaced_file FROM template_file WHERE id = ? AND deleted_at IS NULL", id)
                 .fetch_optional(&mut *tx)
