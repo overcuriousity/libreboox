@@ -6,10 +6,15 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Changed
 
+- AI capture files are deleted when capture ends: **Turn off** deletes them (Undo puts them back and turns capture on again until it would have ended), and so does the end of the 24 hours (checked every minute and at start). Files left from an earlier capture are deleted at the first start. The Capture section says what the files hold (prompts, answers, book text) and that they are deleted.
+- The capture banner shows the end with its date (UTC), says when capture is full and nothing more is written, and changes or goes by itself when capture fills up or ends.
+
 - An AI endpoint answering HTTP 429 now gives the tablet "The AI endpoint is rate-limiting; try again later." instead of "The AI endpoint refused the request." (code `100008` as before).
 - A failed meeting-minutes or transcription job sends its reason to the tablet in the answer's `message` (their answers have no other field for it); a failed book summary also fills `message`, besides `errorMessage`. Whether the tablet shows it is on the tablet checklist.
 
 ### Fixed
+
+- **Turn off** in the capture banner on a page other than AI no longer answers an out-of-band swap for the AI page's Capture section, which that page does not have.
 
 - A failed book summary's `errorCode` no longer depends on the wording of its message: libreboox stores why a job failed (not set up, endpoint, other) with the job.
 

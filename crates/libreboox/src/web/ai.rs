@@ -12,14 +12,15 @@
 //! back.
 //!
 //! Capture (`ai::capture`) is turned on and off here; while it is on, every owner page shows
-//! [`banner`]. Its forms answer out-of-band swaps only (the section and the banner), so the same
-//! answer serves the AI page and the banner on any other page.
+//! [`banner`]. Its forms answer out-of-band swaps only: the banner, and the section when asked from
+//! the AI page ([`from_ai_page`]), so the same answer serves the banner on any other page.
 
 use std::sync::PoisonError;
 use std::time::Instant;
 
 use askama::Template;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
@@ -33,7 +34,7 @@ use super::integrations::{Accounts, Health, addr, badge, done, utc, without_user
 use super::status::size;
 use super::{Ctx, everyday};
 use crate::ai::Removed;
-use crate::ai::capture::{self, State as CaptureState};
+use crate::ai::capture::{self, Restored, State as CaptureState};
 use crate::app::AppState;
 use crate::error::Error;
 use crate::settings::{
@@ -72,6 +73,7 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/ai/capture", post(capture_turn))
         .route("/integrations/ai/capture/delete", post(capture_delete))
         .route("/integrations/ai/capture/restore/{token}", post(capture_restore))
+        .route("/integrations/ai/capture/banner", get(capture_banner))
 }
 
 /// The endpoints' state as a badge, for the Integrations page: "Failing" if any endpoint's last
@@ -394,6 +396,7 @@ fn clean_key(key: &str) -> Option<&str> {
 /// Opening the page asks every endpoint whose list is stale, all at once.
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     prune(&st);
+    capture::sweep(&st).await;
     let now = (st.store.clock)();
     let integ = st.settings.current();
     let stale = integ.ai.endpoints.iter().filter(|e| st.ai.catalog.stale(e, now));
@@ -882,7 +885,7 @@ fn capture_section(st: &AppState, oob: bool) -> Html {
         CaptureState::Full { until } => (
             Html::join([
                 badge("warning", Icon::Warning, "Full"),
-                Html::raw(" <span class=\"oc-secondary\">Nothing more is written. Delete the files to go on. Ends "),
+                Html::raw(" <span class=\"oc-secondary\">64 MiB reached: nothing more is written. Delete the files to go on. Ends "),
                 addr(&utc(until)),
                 Html::raw("</span>"),
             ]),
@@ -900,28 +903,59 @@ fn capture_section(st: &AppState, oob: bool) -> Html {
 }
 
 /// The banner every owner page shows while capture is on (an empty holder otherwise, so a swap can
-/// fill or empty it).
-pub(super) fn banner(until: Option<i64>, oob: bool) -> Html {
+/// fill or empty it). While on, it asks for itself again every minute, so it changes when capture
+/// fills up and goes when it ends, without a reload.
+pub(super) fn banner(state: CaptureState, oob: bool) -> Html {
     let swap = if oob { " hx-swap-oob=\"true\"" } else { "" };
-    let notice = until.map(|u| {
-        let t = time::OffsetDateTime::from_unix_timestamp(u).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-        let off = Button::default("Turn off")
-            .attrs(HxAttrs::post("/integrations/ai/capture").vals(r#"{"capture":"off"}"#).swap("none"));
-        Html::from(
-            Notice::warning(format!("AI capture is on until {:02}:{:02} UTC.", t.hour(), t.minute())).action(off),
+    let (until, full) = match state {
+        CaptureState::On { until } => (until, false),
+        CaptureState::Full { until } => (until, true),
+        CaptureState::Off { .. } => {
+            return Html::raw(format!("<div id=\"ai-capture-alert\"{swap}></div>"));
+        }
+    };
+    let off = Button::default("Turn off")
+        .attrs(HxAttrs::post("/integrations/ai/capture").vals(r#"{"capture":"off"}"#).swap("none"));
+    let text = if full {
+        format!(
+            "AI capture is on until {}, but full: nothing more is written. Its files are deleted when it ends.",
+            utc(until)
         )
-    });
+    } else {
+        format!("AI capture is on until {}. Its files are deleted when it ends.", utc(until))
+    };
     Html::join([
-        Html::raw(format!("<div id=\"ai-capture-alert\"{swap}>")),
-        notice.unwrap_or_default(),
+        Html::raw(format!(
+            "<div id=\"ai-capture-alert\"{swap} hx-get=\"/integrations/ai/capture/banner\" hx-trigger=\"every 60s\" hx-swap=\"outerHTML\">"
+        )),
+        Html::from(Notice::warning(text).action(off)),
         Html::raw("</div>"),
     ])
 }
 
-/// The section and the banner as out-of-band swaps, plus notices.
-fn capture_answer(st: &AppState, notices: Vec<Notice>) -> Response {
-    let until = st.ai.capture.until((st.store.clock)());
-    let mut parts = vec![capture_section(st, true), banner(until, true)];
+/// The banner again (its own poll): capture's state now. Deletes the files first if capture ended.
+async fn capture_banner(State(st): State<AppState>, _ctx: Ctx) -> Response {
+    capture::sweep(&st).await;
+    banner(st.ai.capture.state((st.store.clock)()), false).into_response()
+}
+
+/// Whether the request came from the AI page (htmx's `HX-Current-URL`), the only page with the
+/// Capture section.
+fn from_ai_page(h: &HeaderMap) -> bool {
+    h.get("hx-current-url")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|u| Url::parse(u).ok())
+        .is_some_and(|u| u.path() == PAGE)
+}
+
+/// The banner as an out-of-band swap, and the section too when asked from the AI page (no other
+/// page has it), plus notices.
+fn capture_answer(st: &AppState, h: &HeaderMap, notices: Vec<Notice>) -> Response {
+    let state = st.ai.capture.state((st.store.clock)());
+    let mut parts = vec![banner(state, true)];
+    if from_ai_page(h) {
+        parts.push(capture_section(st, true));
+    }
     parts.extend(notices.into_iter().map(Notice::oob));
     Html::join(parts).into_response()
 }
@@ -931,8 +965,15 @@ struct CaptureForm {
     capture: String,
 }
 
-/// `on`: capture until 24 hours from now; `off`: stop now.
-async fn capture_turn(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<CaptureForm>) -> Result<Response, Error> {
+/// `on`: capture until 24 hours from now; `off`: stop now and delete the files, with Undo (which
+/// puts them back and turns capture on until it would have ended).
+async fn capture_turn(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    headers: HeaderMap,
+    Form(f): Form<CaptureForm>,
+) -> Result<Response, Error> {
+    let mut notices = vec![];
     match f.capture.as_str() {
         "on" => {
             let until = (st.store.clock)() + capture::DURATION;
@@ -940,16 +981,29 @@ async fn capture_turn(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<Captu
             st.settings.update(&st.store, |i| i.ai.capture_until = Some(until)).await?;
         }
         "off" => {
+            let until = st.ai.capture.until((st.store.clock)());
             st.settings.update(&st.store, |i| i.ai.capture_until = None).await?;
             st.ai.capture.turned_off().await;
+            notices.push(match st.ai.capture.delete(until).await {
+                Ok(Some(token)) => {
+                    let undo = Button::default("Undo")
+                        .attrs(HxAttrs::post(format!("/integrations/ai/capture/restore/{token}")).swap("none"));
+                    Notice::success("Capture off, its files deleted").action(undo).autohide(oc_kit::trash::UNDO_MS)
+                }
+                Ok(None) => Notice::success("Capture off"),
+                Err(e) => {
+                    tracing::warn!(kind = %e.kind(), "Could not delete the AI capture files");
+                    Notice::danger("Capture is off, but its files could not be deleted. See the log.")
+                }
+            });
         }
         _ => return Err(Error::Kit(OcError::BadRequest("Send capture=on or capture=off.".into()))),
     }
-    Ok(capture_answer(&st, vec![]))
+    Ok(capture_answer(&st, &headers, notices))
 }
 
-async fn capture_delete(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    let notice = match st.ai.capture.delete().await {
+async fn capture_delete(State(st): State<AppState>, _ctx: Ctx, headers: HeaderMap) -> Result<Response, Error> {
+    let notice = match st.ai.capture.delete(None).await {
         Ok(Some(token)) => {
             let undo = Button::default("Undo")
                 .attrs(HxAttrs::post(format!("/integrations/ai/capture/restore/{token}")).swap("none"));
@@ -961,17 +1015,27 @@ async fn capture_delete(State(st): State<AppState>, _ctx: Ctx) -> Result<Respons
             Notice::danger("The files could not be deleted. See the log.")
         }
     };
-    Ok(capture_answer(&st, vec![notice]))
+    Ok(capture_answer(&st, &headers, vec![notice]))
 }
 
-async fn capture_restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String>) -> Result<Response, Error> {
-    let notices = match st.ai.capture.restore(&token).await {
-        Ok(true) => vec![],
-        Ok(false) => vec![Notice::danger("Undo is no longer possible. The files are deleted.")],
+async fn capture_restore(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    headers: HeaderMap,
+    Path(token): Path<String>,
+) -> Result<Response, Error> {
+    let now = (st.store.clock)();
+    let notices = match st.ai.capture.restore(&token, now).await {
+        Ok(Restored::Files) => vec![],
+        Ok(Restored::On { until }) => {
+            st.settings.update(&st.store, |i| i.ai.capture_until = Some(until)).await?;
+            vec![]
+        }
+        Ok(Restored::TooLate) => vec![Notice::danger("Undo is no longer possible. The files are deleted.")],
         Err(e) => {
             tracing::warn!(kind = %e.kind(), "Could not restore the AI capture files");
             vec![Notice::danger("The files could not be restored. See the log.")]
         }
     };
-    Ok(capture_answer(&st, notices))
+    Ok(capture_answer(&st, &headers, notices))
 }

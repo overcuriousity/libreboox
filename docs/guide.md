@@ -432,10 +432,10 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 **Kept on the server.** Jobs, uploaded books and transcripts: 7 days. Conversations and their messages: until deleted on the tablet. Logs name the route and the error kind only, never a prompt, an answer or a key.
 
 **Capture** (for checking what the tablet sends; section **Capture** on the same page):
-- On for at most 24 hours. Every owner page shows a banner with **Turn off** while it runs.
-- Writes one file a day, `<data_dir>/ai-capture/<YYYY-MM-DD>.jsonl` (owner-only, mode 0600): route, direction, status, a few headers, and bodies up to 256 KiB. Audio, books, images and uploads are noted by size only. Stops at 64 MiB.
+- On for at most 24 hours. Every owner page shows a banner with the end (date and time, UTC) and **Turn off** while it runs; it says when capture is full, and goes when capture ends, without a reload.
+- Writes one file a day, `<data_dir>/ai-capture/<YYYY-MM-DD>.jsonl` (owner-only, mode 0600): route, direction, status, a few headers, and bodies up to 256 KiB. The files hold your prompts, the AI's answers and the book text the tablet sends. Audio, books, images and uploads are noted by size only. Writing stops at 64 MiB ("Full").
 - Keys, tokens, passwords, device ids and the values of other request headers are replaced by `[removed]`. The rule is broad and may hide more than needed, for example an OSS object `key`.
-- Turn it off and **Delete files** after the test. The files hold your prompts and the AI's answers.
+- The files are deleted when capture ends: on **Turn off** (with Undo for 10 seconds, which turns capture back on) and when the 24 hours are over (within a minute, or at the next start). Read them on the server while capture is on; there is no download. **Delete files** deletes them earlier (with Undo).
 
 ## 14. Books
 
