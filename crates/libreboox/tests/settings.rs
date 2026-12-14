@@ -200,6 +200,31 @@ async fn http_check_address_refused() {
         .unwrap();
 }
 
+/// An http check address saved by an older release is not handed out: the companion refuses it,
+/// which would fail every setup and refresh. libreboox's own address is used until the owner saves
+/// another, and saving other fields works.
+#[tokio::test]
+async fn a_stored_http_check_address_falls_back_to_libreboox() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    st.settings.update(&st.store, |i| i.ntp_override = Some("ntp.example.org".into())).await.unwrap();
+    sqlx::query(
+        "INSERT INTO setting (key, value, updated_at) VALUES ('captive_portal_url', '\"http://portal.example/ok\"', 1)",
+    )
+    .execute(st.store.pool())
+    .await
+    .unwrap();
+    drop(st);
+    let st = state(d.path()).await;
+    let cur = st.settings.current();
+    assert_eq!(cur.captive_portal_url, None);
+    assert_eq!(
+        libreboox::boox::cluster::settings(&st.cfg, &cur)["captivePortal"],
+        "https://libreboox.test/generate_204"
+    );
+    st.settings.update(&st.store, |i| i.ntp_override = Some("ntp2.example.org".into())).await.unwrap();
+}
+
 #[tokio::test]
 async fn an_unreadable_row_falls_back_and_stays_until_saved() {
     let d = tempfile::tempdir().unwrap();

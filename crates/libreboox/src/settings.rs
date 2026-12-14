@@ -764,7 +764,15 @@ impl Settings {
         };
         let integ = Integrations {
             ntp_override: decode(&rows, K_NTP, &mut bad).flatten(),
-            captive_portal_url: decode(&rows, K_CAPTIVE, &mut bad).flatten(),
+            // An http address saved before 2026-12-14 is not handed out (the companion refuses it):
+            // libreboox's own address applies until the owner saves another.
+            captive_portal_url: decode::<Option<Url>>(&rows, K_CAPTIVE, &mut bad).flatten().filter(|u| {
+                let https = u.scheme() == "https";
+                if !https {
+                    tracing::warn!("Stored connectivity check address {u} is not https; using libreboox's own");
+                }
+                https
+            }),
             nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
             ai,
             library: decode(&rows, K_LIBRARY, &mut bad).unwrap_or_default(),
