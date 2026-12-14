@@ -1,4 +1,4 @@
-//! Devices: enrollment codes, the device list, revoke with Undo.
+//! Devices: the device list, revoke with Undo. Tablets are added by USB setup (`/setup`).
 
 use askama::Template;
 use axum::Router;
@@ -16,7 +16,6 @@ use crate::error::Error;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/devices", get(page))
-        .route("/devices/code", post(code))
         .route("/devices/{id}/revoke", post(revoke))
         .route("/devices/{id}/restore", post(restore))
 }
@@ -63,18 +62,6 @@ impl DeviceList {
     }
 }
 
-#[derive(Template)]
-#[template(path = "enroll-code.html")]
-struct EnrollCode {
-    code: String,
-}
-
-impl EnrollCode {
-    fn copy(&self) -> CopyButton {
-        CopyButton::new(&self.code, "code")
-    }
-}
-
 async fn list(st: &AppState) -> Result<DeviceList, Error> {
     Ok(DeviceList { devices: st.store.list_devices().await?, setups: st.store.setup_infos().await? })
 }
@@ -82,12 +69,6 @@ async fn list(st: &AppState) -> Result<DeviceList, Error> {
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     let body = Html::render(&DevicesPage { list: Html::render(&list(&st).await?) });
     Ok(everyday(&ctx, "/devices", "Devices", body).into_response())
-}
-
-/// The code appears in this answer only: it is stored hashed and never put in a URL or a log.
-async fn code(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Error> {
-    let code = st.store.issue_enrollment_code().await?;
-    Ok(Html::render(&EnrollCode { code }).into_response())
 }
 
 async fn found(st: &AppState, id: &str) -> Result<DeviceSummary, Error> {
@@ -114,7 +95,9 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) 
     let restored = device.revoked && st.store.undo_revoke(&id).await?;
     let mut parts = vec![Html::render(&list(&st).await?)];
     if device.revoked && !restored {
-        parts.push(Notice::danger("Undo is no longer possible. Enroll the device again.").oob());
+        parts.push(
+            Notice::danger("Undo is no longer possible. Set the tablet up again over USB (Set up tablet).").oob(),
+        );
     }
     Ok(Html::join(parts).into_response())
 }

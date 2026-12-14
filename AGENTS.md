@@ -15,7 +15,7 @@ https://github.com/overcuriousity/overcuriousity-dev-manifest/tree/v2026.11.3/ma
 
 ## Layout
 
-- `crates/libreboox/src/main.rs`: CLI (`serve`, `check-config`, `enroll-code`, `gateway-configure`; hidden `extract`, the book-text child process, handled before any logger or runtime starts).
+- `crates/libreboox/src/main.rs`: CLI (`serve`, `check-config`, `owner-password`, `gateway-configure`, `inspect-apk`; hidden `extract`, the book-text child process, handled before any logger or runtime starts).
 - `crates/libreboox/src/gateway.rs`: Sync Gateway admin client, its legacy config file (`render_config`), the `libreboox-native-v1` check.
 - `crates/libreboox/src/boox/blip.rs`: the `/replicate/_blipsync` byte tunnel to Sync Gateway's public port, with a per-tunnel grant watchdog.
 - `crates/libreboox/src/boox/oss.rs`: the OSS-compatible blob store (signed PUT/GET/HEAD/DELETE, bucket listing) and `config/stss`; objects are files under `<data_dir>/blobs/`, uploads stream through `blobs/tmp/`.

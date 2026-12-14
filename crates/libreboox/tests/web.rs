@@ -174,12 +174,6 @@ async fn text(res: Response) -> String {
     String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
 }
 
-/// The enrollment code inside a fragment: the value of its copy button.
-fn shown_code(html: &str) -> String {
-    let start = html.find("data-oc-copy=\"").expect("a copy button") + "data-oc-copy=\"".len();
-    html[start..start + html[start..].find('"').unwrap()].to_owned()
-}
-
 #[tokio::test]
 async fn first_start_creates_the_owner_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -199,7 +193,7 @@ async fn pages_require_sign_in() {
         let to = res.headers()[header::LOCATION].to_str().unwrap();
         assert!(to.starts_with("/auth/sign-in"), "{uri}: {to}");
     }
-    for uri in ["/devices/code", "/devices/abc/revoke", "/devices/abc/restore"] {
+    for uri in ["/devices/abc/revoke", "/devices/abc/restore"] {
         let res = h.post(uri, "").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
@@ -234,7 +228,7 @@ async fn every_page_renders_under_the_everyday_profile_with_a_labelled_tab_bar()
 }
 
 #[tokio::test]
-async fn devices_page_leads_with_set_up_tablet_and_keeps_the_enrollment_code_quiet() {
+async fn devices_page_offers_set_up_tablet_and_no_manual_enrollment() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/devices").await;
@@ -243,8 +237,11 @@ async fn devices_page_leads_with_set_up_tablet_and_keeps_the_enrollment_code_qui
         page.contains("<form method=\"get\" action=\"/setup\"><button type=\"submit\" class=\"oc-btn oc-btn--primary\">Set up tablet</button></form>"),
         "{page}"
     );
-    assert!(page.contains("<button type=\"button\" class=\"oc-btn\" hx-post=\"/devices/code\""), "{page}");
-    assert!(page.find("Set up tablet</button>").unwrap() < page.find("New enrollment code").unwrap(), "{page}");
+    assert!(!page.contains("/devices/code") && !page.contains("enrollment code"), "{page}");
+    let res = h.post("/devices/code", "").await;
+    assert!(matches!(res.status(), StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), "{}", res.status());
+    let codes = sqlx::query_scalar!("SELECT COUNT(*) FROM enrollment").fetch_one(h.store.pool()).await.unwrap();
+    assert_eq!(codes, 0);
 }
 
 #[tokio::test]
@@ -460,29 +457,6 @@ async fn account_changes_the_password_and_signs_out_other_browsers() {
     assert!(h.sign_in("owner", &h.password.clone()).await.is_none(), "the old password is gone");
     h.password = new.to_owned();
     assert!(h.sign_in("owner", new).await.is_some());
-}
-
-#[tokio::test]
-async fn enroll_code_shown_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let h = harness(dir.path(), &closed_port(), true).await;
-    let page = h.page("/devices").await;
-    assert!(page.contains("hx-post=\"/devices/code\""), "{page}");
-    let res = h.post("/devices/code", "").await;
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(res.headers()[header::CACHE_CONTROL], "no-store");
-    let fragment = text(res).await;
-    assert!(fragment.contains("Shown once") && fragment.contains("10 minutes"), "{fragment}");
-    let code = shown_code(&fragment);
-    assert_eq!(code.len(), 8, "{code}");
-    // Stored only as its hash; never on a page again.
-    let stored: Vec<String> =
-        sqlx::query_scalar!(r#"SELECT code_hash AS "h!" FROM enrollment"#).fetch_all(h.store.pool()).await.unwrap();
-    assert_eq!(stored, vec![libreboox::store::token_hash(&code)]);
-    assert!(!h.page("/devices").await.contains(&code));
-    // And it enrolls.
-    let body = json!({"code": code, "installationId": INSTALL, "nativeDeviceId": "s", "model": "Go 10.3"});
-    assert_eq!(h.json(Method::POST, "/api/v1/companion/enroll", None, Some(body)).await.0, StatusCode::OK);
 }
 
 #[tokio::test]

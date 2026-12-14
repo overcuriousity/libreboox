@@ -336,7 +336,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 `uaccess` (systemd-logind) grants the user at the keyboard access without a group. On a system without it, use a group instead: `SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", GROUP="plugdev", MODE="0660"`, add yourself to `plugdev` (create the group if it does not exist) and log in again. Then unplug and plug the tablet in.
 
-The manual way, typing libreboox's address and an enrollment code into the companion, still works as a fallback: **New enrollment code** on the Devices page shows a single-use code valid for 10 minutes; `libreboox enroll-code` prints one too (run it like `owner-password` above). Re-enrolling after a wipe adds a new device row; revoke the old one on the Devices page.
+USB setup is the only way to connect a tablet: the companion has no form for an address or a code. A tablet that was wiped is set up again the same way; it may show up as a new device row, so revoke the old one on the Devices page.
 
 ## 10. Blocking BOOX hosts
 
@@ -369,7 +369,13 @@ If the blocker runs on the tablet in Android's VPN slot, choose "always-on VPN" 
 
 ## 11. Firmware updates
 
-libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately: in the companion, **Unenroll** (the stock BOOX settings come back), update the firmware, then set the tablet up again from section 9 (or reconnect with a new enrollment code). The companion's guide has the steps.
+libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately:
+
+1. If you block BOOX hosts (section 10), switch the blocking off.
+2. Open libreboox Companion on the tablet and press **Unenroll**. The stock BOOX settings (the cluster entry) come back and libreboox revokes the device.
+3. Update the firmware in the tablet's settings, the BOOX way.
+4. Set the tablet up again over USB (section 9: Devices, **Set up tablet**). If it shows up as a new device row, revoke the old one.
+5. Switch the blocking on again.
 
 ## 12. Backup and restore
 

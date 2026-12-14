@@ -22,11 +22,6 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Print one single-use enrollment code, valid for 10 minutes.
-    EnrollCode {
-        #[arg(long)]
-        config: PathBuf,
-    },
     /// Write Sync Gateway's config file (legacy format, mode 0600) defining libreboox's database.
     GatewayConfigure {
         #[arg(long)]
@@ -104,12 +99,6 @@ async fn run(cli: Cli) -> Result<(), Error> {
                 "package={}\nversion_name={}\nversion_code={}\nsha256={}\ncert_sha256={}",
                 i.package, i.version_name, i.version_code, i.sha256, i.cert_sha256
             );
-            Ok(())
-        }
-        Command::EnrollCode { config } => {
-            let cfg = config::load(&config)?;
-            let store = libreboox::store::Store::open(&cfg.data_dir).await?;
-            println!("{}", store.issue_enrollment_code().await?);
             Ok(())
         }
         Command::OwnerPassword { config } => {

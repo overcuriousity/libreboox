@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Removed
+
+- Manual enrollment: **New enrollment code** on the Devices page and `libreboox enroll-code`. USB setup (Devices, **Set up tablet**) is the way to connect a tablet; companion 0.3.0 has no form for a code anyway. The guide's section 11 now lists the steps for a firmware update.
+
 ## [2026.12.11] - 2026-12-14
 
 ### Changed
