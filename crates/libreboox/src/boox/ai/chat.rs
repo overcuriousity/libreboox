@@ -2,7 +2,7 @@
 //!
 //! The tablet's `AssistantRequestInfo` (PascalCase) becomes one streamed chat completion:
 //! - system: the owner's prompt named `PromptType`, else the built-in one for `ClusterType`
-//!   (`ai::prompt`), rendered with author, book, text, language and word count; then `CustomPrompt`
+//!   (`ai::prompt::resolve`; the owner may have changed its text), rendered with author, book, text, language and word count; then `CustomPrompt`
 //!   and the language hint (`WordCount` only fills `{words}`, see `prompt::lang_hint`), each as its own paragraph;
 //! - then `HistoryMessages` (roles `user` and `assistant` only, the last [`HISTORY_MAX`]);
 //! - then the user's text from `TextList`: `reading` the 3rd item (page text), `asking` the 4th,
@@ -44,6 +44,7 @@ use super::{MSG_INTERNAL, MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, OTHER, s
 use crate::ai::client::{AiError, ChatRequest, Content, Message, Role, Upstream};
 use crate::ai::jobs::new_id;
 use crate::ai::prompt::{self, Vars};
+use crate::ai::seen::{self, Kind};
 use crate::app::AppState;
 use crate::settings::{AiSettings, Feature, ModelRef};
 
@@ -131,11 +132,7 @@ fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String) -> Plan {
         _ => 0,
     };
     let words = u32::try_from(words).unwrap_or(u32::MAX);
-    let template = ai
-        .prompts
-        .iter()
-        .find(|p| !r.prompt_type.is_empty() && p.name == r.prompt_type)
-        .map_or_else(|| prompt::builtin(&r.cluster_type), |p| p.template.as_str());
+    let template = prompt::resolve(ai, &r.prompt_type, &r.cluster_type).template();
     let vars = Vars { author: &author, book: &book, text: &question, lang: &lang, words };
     let mut system = vec![prompt::render(template, &vars)];
     if !custom_is_question && !custom.is_empty() {
@@ -184,6 +181,8 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
         Ok(v) => v,
         Err(res) => return res,
     };
+    seen::record(&st.store, Kind::PromptType, &body.prompt_type).await;
+    seen::record(&st.store, Kind::ChatType, &body.cluster_type).await;
     let (up, chat_model) = match crate::ai::upstream(st, Feature::Chat).await {
         Ok(Some(u)) => u,
         Ok(None) => return last_line(st, NOT_SET_UP, MSG_NOT_SET_UP),

@@ -1,6 +1,8 @@
 //! Prompt templates: the owner's (Integrations → AI → Prompts) and the built-in ones per cluster
 //! type, with the placeholders `{author}`, `{book}`, `{text}`, `{lang}` and `{words}`.
 
+use crate::settings::{AiSettings, Prompt};
+
 /// The values a template's placeholders take.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Vars<'a> {
@@ -51,14 +53,82 @@ const WRITING: &str =
 const ASKING: &str = "You are a helpful assistant. Answer the user's question clearly and accurately.";
 const DOC_PROCESSING: &str = "You are a document assistant. Work on the document text the user shares: summarise, explain or rewrite it as asked.";
 
-/// The built-in system template for a cluster type (`ClusterType`, R§1): `reading` (uses `{book}`
-/// and `{author}`), `writing`, `asking`, `docProcessing`; anything else is `asking`.
+/// A built-in prompt the owner may replace (`AiSettings::builtin`, by `id`).
+#[derive(Debug)]
+pub struct Builtin {
+    /// The tablet's `ClusterType` it answers.
+    pub id: &'static str,
+    pub label: &'static str,
+    /// Where the tablet uses it, for the AI page.
+    pub used_for: &'static str,
+    pub text: &'static str,
+}
+
+/// The built-in prompts, in the order the AI page lists them.
+pub const EDITABLE: [Builtin; 4] = [
+    Builtin {
+        id: "reading",
+        label: "Reading",
+        used_for: "The reading assistant, and chat questions asked from a book.",
+        text: READING,
+    },
+    Builtin { id: "writing", label: "Writing", used_for: "Chat in the notes app (writing).", text: WRITING },
+    Builtin {
+        id: "asking",
+        label: "Asking",
+        used_for: "Chat from the AI assistant app, the dictionary, and any other chat type.",
+        text: ASKING,
+    },
+    Builtin { id: "docProcessing", label: "Document", used_for: "Chat about a document's text.", text: DOC_PROCESSING },
+];
+
+/// The built-in entry for a cluster type (`ClusterType`, R§1); anything unknown is `asking`.
+fn entry(cluster: &str) -> &'static Builtin {
+    EDITABLE.iter().find(|b| b.id == cluster).unwrap_or(&EDITABLE[2])
+}
+
+/// libreboox's own template for a cluster type: `reading` (uses `{book}` and `{author}`),
+/// `writing`, `asking`, `docProcessing`; anything else is `asking`.
 pub fn builtin(cluster: &str) -> &'static str {
-    match cluster {
-        "reading" => READING,
-        "writing" => WRITING,
-        "docProcessing" => DOC_PROCESSING,
-        _ => ASKING,
+    entry(cluster).text
+}
+
+/// Which prompt answers a request, and its template.
+#[derive(Debug, Clone, Copy)]
+pub enum Source<'a> {
+    /// The owner's prompt of that name.
+    Own(&'a Prompt),
+    /// A built-in prompt with the owner's text.
+    Changed(&'static Builtin, &'a str),
+    /// A built-in prompt as libreboox ships it.
+    Builtin(&'static Builtin),
+}
+
+impl<'a> Source<'a> {
+    pub fn template(&self) -> &'a str {
+        match self {
+            Source::Own(p) => p.template.as_str(),
+            Source::Changed(_, t) => t,
+            Source::Builtin(b) => b.text,
+        }
+    }
+}
+
+/// The built-in prompt for a cluster type, with the owner's text when there is one.
+pub fn base<'a>(ai: &'a AiSettings, cluster: &str) -> Source<'a> {
+    let b = entry(cluster);
+    match ai.builtin.get(b.id) {
+        Some(t) => Source::Changed(b, t.as_str()),
+        None => Source::Builtin(b),
+    }
+}
+
+/// The prompt that answers: the owner's prompt named `name` (a tablet's `PromptType`, `Scene` or
+/// `HighlightType`), else the built-in prompt for `cluster`.
+pub fn resolve<'a>(ai: &'a AiSettings, name: &str, cluster: &str) -> Source<'a> {
+    match ai.prompts.iter().find(|p| !name.is_empty() && p.name == name) {
+        Some(p) => Source::Own(p),
+        None => base(ai, cluster),
     }
 }
 

@@ -140,6 +140,9 @@ pub struct AiSettings {
     pub models: FeatureModels,
     pub tablet_models: Vec<TabletModel>,
     pub prompts: Vec<Prompt>,
+    /// The owner's text for a built-in prompt, by its id (`crate::ai::prompt::EDITABLE`); a missing
+    /// id uses libreboox's own text.
+    pub builtin: std::collections::BTreeMap<String, String>,
     /// Body capture is on until this time (Unix seconds).
     pub capture_until: Option<i64>,
 }
@@ -599,6 +602,14 @@ impl AiSettings {
                 return Err(invalid(Field::AiPrompt, format!("A prompt named {:?} exists already.", p.name)));
             }
         }
+        for (id, t) in &self.builtin {
+            if !crate::ai::prompt::EDITABLE.iter().any(|b| b.id == id) {
+                return Err(invalid(Field::AiPrompt, format!("There is no built-in prompt {id:?}.")));
+            }
+            if t.trim().is_empty() || t.len() > MAX_TEMPLATE || t.contains('\0') {
+                return Err(invalid(Field::AiPrompt, "Enter a template of at most 64 KiB.".into()));
+            }
+        }
         Ok(())
     }
 }
@@ -681,6 +692,7 @@ impl AiSettingsV1 {
                 })
                 .collect(),
             prompts: self.prompts,
+            builtin: Default::default(),
             capture_until: self.capture_until,
         }
     }

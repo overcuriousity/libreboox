@@ -4,6 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- **Integrations, AI, Prompts** shows what every request is answered with: the built-in prompts (Reading, Writing, Asking, Document) with their text and a preview of what is sent, each changeable and resettable (with Undo); the fixed prompts for translation, book summary and minutes; and **Seen from the tablet**, the prompt names and chat types the tablet sent and the prompt each gets. Own prompts show their template and preview and have **Edit**; **Add a prompt** no longer replaces a prompt of the same name. Previews update as you type.
+- The reading assistant uses the current reading prompt for every question. It no longer uses the tablet's stored copy of it (`SystemInfo`), so a changed prompt applies to books opened before.
+
 ### Fixed
 
 - AI answers no longer mention "about 100000 words". The tablet echoed a placeholder word count back with every chat and reading request, and libreboox turned it into a length instruction for the model; it no longer adds one. Prompts can still use `{words}`.

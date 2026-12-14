@@ -368,7 +368,7 @@ async fn prompt_name_and_template_required() {
     add(p("sum", "Sum up {text}")).await.unwrap();
     assert_eq!(refused(add(p("sum", "again")).await), Field::AiPrompt, "names are unique");
 
-    // The form: refusals are shown, a second save of a name replaces it.
+    // The form: refusals are shown; a name that exists is refused, Edit changes it.
     let html = h
         .fragment("/integrations/ai/prompts", &form(&[("name", ""), ("title", "x"), ("scene", ""), ("template", "y")]))
         .await;
@@ -379,7 +379,19 @@ async fn prompt_name_and_template_required() {
             &form(&[("name", "sum"), ("title", "Summary"), ("scene", ""), ("template", "Short: {text}")]),
         )
         .await;
-    assert!(html.contains("Summary"), "{html}");
+    assert!(html.contains("exists already"), "{html}");
+    assert_eq!(h.ai().prompts[0].template, "Sum up {text}", "adding never replaces");
+    let html = h
+        .fragment("/integrations/ai/prompts/sum", &form(&[("title", "Summary"), ("scene", ""), ("template", "")]))
+        .await;
+    assert!(html.contains("Enter a template"), "{html}");
+    let html = h
+        .fragment(
+            "/integrations/ai/prompts/sum",
+            &form(&[("name", "other"), ("title", "Summary"), ("scene", ""), ("template", "Short: {text}")]),
+        )
+        .await;
+    assert!(html.contains("Saved sum."), "{html}");
     let prompts = h.ai().prompts;
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0].template, "Short: {text}");
@@ -399,6 +411,7 @@ async fn prompt_name_and_template_required() {
         &form(&[("name", "sum"), ("title", "New"), ("scene", ""), ("template", "New {text}")]),
     )
     .await;
+    assert_eq!(h.post("/integrations/ai/prompts/nope", "template=x").await.status(), StatusCode::NOT_FOUND);
     let html = h.fragment(&restore, "").await;
     assert!(html.contains("Already there."), "{html}");
     assert_eq!(h.ai().prompts.len(), 1);
@@ -870,9 +883,7 @@ async fn ai_page_passes_oc_check() {
     let html = h.page().await;
     assert!(html.contains("oc-app--everyday"), "{html}");
     assert!(html.contains("href=\"/integrations\" aria-current=\"page\""), "under the Integrations tab");
-    for s in ["{author}", "{book}", "{text}", "{lang}", "{words}"] {
-        assert_eq!(html.matches(s).count(), 1, "{s} listed once: {html}");
-    }
+    assert_eq!(html.matches("{author} {book} {text} {lang} {words}").count(), 1, "placeholders listed once: {html}");
     // Owner-entered addresses are data, not links.
     assert!(html.contains("127.0.0.1") && !html.contains("http://127.0.0.1"), "{html}");
     let integ = text(h.send(h.req(Method::GET, "/integrations").body(Body::empty()).unwrap()).await).await;
@@ -896,6 +907,10 @@ async fn ai_page_passes_oc_check() {
         "/integrations/ai/models/x/default",
         "/integrations/ai/prompts",
         "/integrations/ai/prompts/x/remove",
+        "/integrations/ai/prompts/x",
+        "/integrations/ai/prompts/preview",
+        "/integrations/ai/builtin/reading",
+        "/integrations/ai/builtin/reading/reset",
         "/integrations/ai/restore/x",
     ] {
         let res = h.post(uri, "url=https%3A%2F%2Fevil.example%2Fv1&key=k&name=n&upstream=u&template=t").await;
@@ -1156,4 +1171,37 @@ async fn duplicate_endpoints_are_refused() {
     assert_eq!(h.ai().endpoints.len(), 1);
     h.add(&two.url, "", "Work").await;
     assert_eq!(h.ai().endpoints.len(), 2);
+}
+
+#[tokio::test]
+async fn builtin_prompts_shown_changed_reset_and_previewed() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let html = h.page().await;
+    // Every built-in prompt is on the page with its text, and the fixed ones too.
+    for b in libreboox::ai::prompt::EDITABLE {
+        assert!(html.contains(b.label) && html.contains(&b.used_for.replace('\'', "&#39;")), "{}: {html}", b.id);
+    }
+    assert!(html.contains("Translate the user&#39;s text"), "fixed prompts shown: {html}");
+    assert!(html.contains("Answer in de."), "previews show the language sentence: {html}");
+
+    let html = h.fragment("/integrations/ai/builtin/asking", &form(&[("template", "Be brief. {lang}")])).await;
+    assert!(html.contains("Saved Asking.") && html.contains("Changed"), "{html}");
+    assert_eq!(h.ai().builtin.get("asking").map(String::as_str), Some("Be brief. {lang}"));
+    // The built-in text saved back is no change.
+    let builtin = libreboox::ai::prompt::builtin("writing");
+    h.fragment("/integrations/ai/builtin/writing", &form(&[("template", builtin)])).await;
+    assert!(!h.ai().builtin.contains_key("writing"));
+    let html = h.fragment("/integrations/ai/builtin/writing", &form(&[("template", " ")])).await;
+    assert!(html.contains("Enter a template"), "{html}");
+    assert_eq!(h.post("/integrations/ai/builtin/nope", "template=x").await.status(), StatusCode::NOT_FOUND);
+
+    let html = h.fragment("/integrations/ai/builtin/asking/reset", "").await;
+    assert!(html.contains("Undo"), "{html}");
+    assert!(h.ai().builtin.is_empty());
+    h.fragment(&restore_uri(&html), "").await;
+    assert_eq!(h.ai().builtin.get("asking").map(String::as_str), Some("Be brief. {lang}"), "Undo puts it back");
+
+    let html = h.fragment("/integrations/ai/prompts/preview", &form(&[("template", "On {book} by {author}.")])).await;
+    assert!(html.contains("On Pride and Prejudice by Jane Austen.\n\nAnswer in de."), "{html}");
 }
