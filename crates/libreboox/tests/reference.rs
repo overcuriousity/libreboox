@@ -93,9 +93,9 @@ async fn measurement_is_judged_against_the_reference() {
     entry.remove("clusterHost.onyxMaterialHostBaseUrl");
     entry.remove("clusterHost.onyxLogHostBaseUrl");
     let mut settings = BTreeMap::new();
-    settings.insert("ntp_server".into(), "ptbtime2.ptb.de".into());
+    settings.insert("ntp_server".into(), "ntp://ptbtime1.ptb.de|ntp://ptbtime2.ptb.de|ntp://ptbtime3.ptb.de".into());
     settings.insert("private_dns_specifier".into(), "dns.example".into());
-    settings.insert("captive_portal_fallback_url".into(), reference::UNREADABLE.into());
+    settings.insert("captive_portal_http_url_config".into(), reference::UNREADABLE.into());
     let r = Report {
         version: 1,
         measured_at: 1,
@@ -140,15 +140,17 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!(line(&rows, "ntp", "ntp1.boox.com").state, State::Ok);
     assert_eq!(line(&rows, "ntp", "ntp2.boox.com").state, State::Warn);
     assert_eq!(line(&rows, "ntp", "ntp_server").state, State::Ok, "one of libreboox's hosts");
-    assert_eq!(line(&rows, "captive", "captive_portal_https_url").state, State::Warn, "not written");
     assert_eq!(line(&rows, "engines", "microsofttranslator").state, State::Info);
     assert_eq!(line(&rows, "dev", "test.boox.com").state, State::Info, "a failed lookup proves nothing");
     assert_eq!(line(&rows, "dev", "cloud.o-in.me").result, "not measured");
     assert_eq!(line(&rows, "private-dns", "private_dns_specifier").result, "dns.example");
     assert_eq!(line(&rows, "private-dns", "private_dns_mode").result, "unset");
-    let unreadable = line(&rows, "captive", "captive_portal_fallback_url");
+    let unreadable = line(&rows, "captive", "captive_portal_http_url_config");
     assert_eq!((unreadable.state, unreadable.result.as_str()), (State::Info, "unreadable"));
-    assert_eq!(line(&rows, "ntp", "ntp_server").expected, "ptbtime1.ptb.de, ptbtime2.ptb.de, ptbtime3.ptb.de");
+    assert_eq!(
+        line(&rows, "ntp", "ntp_server").expected,
+        "ntp://ptbtime1.ptb.de|ntp://ptbtime2.ptb.de|ntp://ptbtime3.ptb.de"
+    );
 
     // Without a measurement: the expectations, nothing measured.
     let plain = reference::judge(&cfg, &integ, &uid, &bucket, None);
@@ -255,7 +257,10 @@ async fn companion_gets_reference_and_posts_probe() {
 fn request_names_setting_hosts() {
     let r = reference::request();
     let hosts: Vec<&str> = r["settingHosts"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
-    assert_eq!(hosts, ["ntp1.boox.com", "ntp2.boox.com", "en-ntp.boox.com", "eu-ntp.boox.com"]);
+    assert_eq!(
+        hosts,
+        ["ntp1.boox.com", "ntp2.boox.com", "en-ntp.boox.com", "eu-ntp.boox.com", "en-rom.boox.com", "boox.com"]
+    );
 }
 
 /// A group (a) host reachable on the tablet is no finding: the cluster entry sends the apps to
@@ -293,8 +298,10 @@ async fn cluster_host_reachable_is_info() {
     }
 }
 
-/// The companion writes libreboox's check address to every captive-portal key it sets, and an
-/// empty list of other fallbacks.
+/// What the companion writes (companion `TabletSettings.desired`, tablet finding 2026-12-14): BOOX's
+/// own connectivity-check setting, a JSON object with libreboox's address in the http, https and
+/// fallback lists; and the time servers as a `|`-separated list of `ntp://` addresses. Text equal to
+/// the companion's: the check compares it as written.
 #[tokio::test]
 async fn captive_expected_for_every_key() {
     let dir = tempfile::tempdir().unwrap();
@@ -303,37 +310,72 @@ async fn captive_expected_for_every_key() {
     let integ = st.settings.current();
     let (uid, bucket) = (st.store.uid().to_owned(), st.store.bucket());
     let want = cluster::settings(&cfg, &integ)["captivePortal"].as_str().unwrap().to_owned();
-    let row = reference::ROWS.iter().find(|r| r.id == "captive").unwrap();
-    assert_eq!(
-        row.settings,
-        [
-            "captive_portal_http_url",
-            "captive_portal_https_url",
-            "captive_portal_fallback_url",
-            "captive_portal_other_fallback_urls"
-        ]
+    let json = format!(
+        "{{\"captivePortalHttpUrls\":[\"{want}\"],\"captivePortalHttpsUrls\":[\"{want}\"],\"defaultCaptivePortalFallbackUrls\":[\"{want}\"]}}"
     );
+    let ntp = "ntp://ptbtime1.ptb.de|ntp://ptbtime2.ptb.de|ntp://ptbtime3.ptb.de";
+    let row = reference::ROWS.iter().find(|r| r.id == "captive").unwrap();
+    assert_eq!(row.settings, ["captive_portal_http_url_config"]);
     for id in ["ntp", "captive"] {
         let r = reference::ROWS.iter().find(|r| r.id == id).unwrap();
         assert_eq!(r.block, Block::Listed, "{id}");
         assert!(r.how.contains("set by the companion"), "{id}: {}", r.how);
     }
     let mut settings = BTreeMap::new();
-    for k in &row.settings[..3] {
-        settings.insert((*k).to_owned(), want.clone());
-    }
-    settings.insert("captive_portal_other_fallback_urls".to_owned(), String::new());
+    settings.insert("captive_portal_http_url_config".to_owned(), json.clone());
+    settings.insert("ntp_server".to_owned(), ntp.to_owned());
     let r = Report { version: 1, measured_at: 1, settings, ..Report::default() };
     assert!(r.check());
     let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&r));
-    for k in row.settings {
-        assert_eq!(line(&rows, "captive", k).state, State::Ok, "{k}");
+    assert_eq!(line(&rows, "captive", "captive_portal_http_url_config").state, State::Ok);
+    assert_eq!(line(&rows, "ntp", "ntp_server").state, State::Ok);
+    // BOOX's stock value, and a single stock time server, are findings.
+    let mut stock = r.clone();
+    stock.settings.insert(
+        "captive_portal_http_url_config".into(),
+        r#"{"captivePortalHttpUrls":["http://en-ntp.boox.com/generate_204"]}"#.into(),
+    );
+    stock.settings.insert("ntp_server".into(), "ntp1.boox.com".into());
+    let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&stock));
+    assert_eq!(line(&rows, "captive", "captive_portal_http_url_config").state, State::Warn);
+    assert_eq!(line(&rows, "ntp", "ntp_server").state, State::Warn);
+    // An owner's time server with a port is written as an ntp:// address.
+    let mut port = (*integ).clone();
+    port.ntp_override = Some("ntp.example.org:1234".into());
+    let mut own = r.clone();
+    own.settings.insert("ntp_server".into(), "ntp://ntp.example.org:1234".into());
+    let rows = reference::judge(&cfg, &port, &uid, &bucket, Some(&own));
+    assert_eq!(line(&rows, "ntp", "ntp_server").state, State::Ok);
+}
+
+/// The connectivity check's stock defaults (used when BOOX's setting is missing) and the BOOX
+/// launcher's own hard-coded check go on the block list; Google's are left alone (owner, 2026-12-14).
+#[test]
+fn hard_coded_checks_and_speech_sdk_hosts_are_listed() {
+    let listed = |h: &str| reference::ROWS.iter().any(|r| r.block == Block::Listed && r.hosts.contains(&h));
+    for h in [
+        "en-rom.boox.com",
+        "boox.com",
+        "ntp.send2boox.com",
+        "connectivitycheck.platform.hicloud.com",
+        "connect.rom.miui.com",
+        "vop.baidu.com",
+        "vse.baidu.com",
+        "yuyin.baidu.com",
+        "audiotest.baidu.com",
+        "httpsdns.baidu.com",
+        "httpdns.baidubce.com",
+        "snssdk.com",
+        "ic.snssdk.com",
+        "effect.snssdk.com",
+        "api.huoshan.com",
+        "api.hypstar.com",
+        "httpdns.volcengineapi.com",
+        "openspeech.byteoversea.com",
+    ] {
+        assert!(listed(h), "{h}");
     }
-    assert_eq!(line(&rows, "captive", "captive_portal_other_fallback_urls").expected, "empty");
-    assert_eq!(line(&rows, "captive", "captive_portal_other_fallback_urls").result, "empty");
-    // Anything else in the other fallbacks is a finding.
-    let mut odd = r.clone();
-    odd.settings.insert("captive_portal_other_fallback_urls".into(), "http://example.org/gen".into());
-    let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&odd));
-    assert_eq!(line(&rows, "captive", "captive_portal_other_fallback_urls").state, State::Warn);
+    for h in ["clients1.google.com", "clients3.google.com", "connectivitycheck.gstatic.com", "www.google.com"] {
+        assert!(!listed(h), "{h}");
+    }
 }

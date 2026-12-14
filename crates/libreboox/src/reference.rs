@@ -192,17 +192,27 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "captive",
         label: "Connectivity check",
-        hosts: &[],
+        // BOOX's NetworkStack defaults, used only when its setting is missing (boox.com: Chinese locale).
+        hosts: &["en-rom.boox.com", "boox.com"],
         fields: &[],
-        settings: &[
-            "captive_portal_http_url",
-            "captive_portal_https_url",
-            "captive_portal_fallback_url",
-            "captive_portal_other_fallback_urls",
-        ],
+        // BOOX's NetworkStack reads only this JSON setting, not Android's captive_portal_*_url
+        // (tablet finding 2026-12-14, firmware 4.2 and 4.3.1).
+        settings: &["captive_portal_http_url_config"],
         block: Block::Listed,
         set_by: "Integrations → Tablet → Connectivity check · companion",
-        how: "Android captive-portal settings (stock: en-ntp.boox.com/generate_204), set by the companion to libreboox's Integrations → Tablet, Connectivity check (empty: `public_url` + /generate_204, served by libreboox), with no other fallbacks, and restored on Unenroll. The BOOX host is on the block list with the time servers.",
+        how: "BOOX's connectivity-check setting (stock: en-ntp.boox.com and Google), set by the companion to libreboox's Integrations → Tablet, Connectivity check (empty: `public_url` + /generate_204, served by libreboox) for the http, https and fallback probes, and restored on Unenroll. The BOOX hosts are on the block list with the time servers.",
+    },
+    Row {
+        id: "launcher-check",
+        label: "BOOX launcher's own connectivity check",
+        // Also en-ntp.boox.com and eu-ntp.boox.com (time server row) and Google's clients1/clients3
+        // (not listed: Google is out of scope, owner 2026-12-14).
+        hosts: &["ntp.send2boox.com", "connectivitycheck.platform.hicloud.com", "connect.rom.miui.com"],
+        fields: &[],
+        settings: &[],
+        block: Block::Listed,
+        set_by: "block list",
+        how: "Built into the BOOX launcher (CheckCaptivePortalRequest), not configurable: BOOX's, Huawei's and Xiaomi's check addresses. Your blocker.",
     },
     Row {
         id: "dev",
@@ -217,12 +227,39 @@ pub const ROWS: &[Row] = &[
     Row {
         id: "bytedance",
         label: "ByteDance speech SDK (live dictation, text to speech)",
-        hosts: &["openspeech.bytedance.com"],
+        // snssdk.com: the SDK builds <name>.snssdk.com hosts; a blocker that takes a domain stops all.
+        hosts: &[
+            "openspeech.bytedance.com",
+            "openspeech.byteoversea.com",
+            "snssdk.com",
+            "ic.snssdk.com",
+            "effect.snssdk.com",
+            "api.huoshan.com",
+            "api.hypstar.com",
+            "httpdns.volcengineapi.com",
+        ],
         fields: &[],
         settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. Your blocker.",
+    },
+    Row {
+        id: "baidu-asr",
+        label: "Baidu speech recognition SDK and its statistics",
+        hosts: &[
+            "vop.baidu.com",
+            "vse.baidu.com",
+            "yuyin.baidu.com",
+            "audiotest.baidu.com",
+            "httpsdns.baidu.com",
+            "httpdns.baidubce.com",
+        ],
+        fields: &[],
+        settings: &[],
+        block: Block::Listed,
+        set_by: "block list",
+        how: "Built into the sync app's speech recognition (com.baidu.speech), with its usage statistics (yuyin.baidu.com) and HTTP-DNS. Never reaches libreboox. Your blocker.",
     },
     Row {
         id: "baidu-tts",
@@ -295,7 +332,7 @@ pub fn request() -> Value {
 pub const UNREADABLE: &str = "?unreadable";
 
 /// Longest text the report keeps per value.
-const MAX_TEXT: usize = 512;
+const MAX_TEXT: usize = 2048;
 
 /// One host as measured. `dns`: `ok` (with `addresses`), `none` (no such name or no address),
 /// `error` (the lookup failed), `skipped` (an IP address). `tcp`: `open`, `refused`, `timeout`,
@@ -511,15 +548,23 @@ fn field_line(cfg: &Config, field: &str, want: Option<&str>, got: Option<&str>) 
 }
 
 /// libreboox's value for an Android setting, when it has one.
+/// The text the companion writes (companion `TabletSettings.desired`; keep the two equal).
 fn expected_setting(cfg: &Config, integ: &Integrations, key: &str) -> Option<Vec<String>> {
     let s = crate::boox::cluster::settings(cfg, integ);
     match key {
-        "ntp_server" => Some(s["ntp"].as_array()?.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()),
-        "captive_portal_http_url" | "captive_portal_https_url" | "captive_portal_fallback_url" => {
-            Some(vec![s["captivePortal"].as_str()?.to_owned()])
+        // Android 15 takes a |-separated list of ntp:// addresses (a bare host:port is invalid).
+        "ntp_server" => {
+            let hosts: Vec<String> =
+                s["ntp"].as_array()?.iter().filter_map(|v| v.as_str().map(|h| format!("ntp://{h}"))).collect();
+            Some(vec![hosts.join("|")])
         }
-        // The companion empties Android's own list of fallbacks (Google's hosts on stock Android).
-        "captive_portal_other_fallback_urls" => Some(vec![String::new()]),
+        // BOOX's JSON, libreboox's address in every probe list; written without escaping `/`.
+        "captive_portal_http_url_config" => {
+            let list = format!("[{}]", serde_json::to_string(s["captivePortal"].as_str()?).ok()?);
+            Some(vec![format!(
+                "{{\"captivePortalHttpUrls\":{list},\"captivePortalHttpsUrls\":{list},\"defaultCaptivePortalFallbackUrls\":{list}}}"
+            )])
+        }
         _ => None,
     }
 }

@@ -176,6 +176,13 @@ fn the_list_holds_what_libreboox_replaces_or_blocks_and_nothing_it_needs() {
         "openspeech.bytedance.com",
         "upl.baidu.com",
         "api.fanyi.baidu.com",
+        "en-rom.boox.com",
+        "ntp.send2boox.com",
+        "connectivitycheck.platform.hicloud.com",
+        "connect.rom.miui.com",
+        "vop.baidu.com",
+        "snssdk.com",
+        "httpdns.volcengineapi.com",
     ] {
         assert!(listed.contains(&h), "{h} missing");
     }
@@ -184,7 +191,6 @@ fn the_list_holds_what_libreboox_replaces_or_blocks_and_nothing_it_needs() {
     for h in [
         "aliyuncs.com",
         "oss-cn-shenzhen.aliyuncs.com",
-        "boox.com",
         "data.boox.com",
         "en-data.boox.com",
         "send2boox.com",
@@ -194,10 +200,13 @@ fn the_list_holds_what_libreboox_replaces_or_blocks_and_nothing_it_needs() {
         "api.ai.qq.com",
         "api.cognitive.microsofttranslator.com",
         "ptbtime1.ptb.de",
+        "clients3.google.com",
+        "connectivitycheck.gstatic.com",
     ] {
         assert!(!listed.contains(&h), "{h} must not be listed");
     }
-    assert_eq!(l.count, 26, "16 group (b) hosts, 4 clock hosts, 6 engines");
+    // 16 group (b) hosts, 4 clock and 2 check-default hosts, 3 of the launcher's check, 19 engines.
+    assert_eq!(l.count, 44);
     assert!(listed.iter().all(|h| is_host(h)), "{listed:?}");
     let mut sorted = listed.clone();
     sorted.dedup();

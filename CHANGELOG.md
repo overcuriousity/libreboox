@@ -7,7 +7,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Changed
 
 - Bundles libreboox Companion 0.3.0. The companion sets the tablet's time server and connectivity check to libreboox's values (**Integrations, Tablet**) and restores them on **Unenroll**, so neither needs a BOOX host. It is down to three things: its status, **Check connections** (now with the block list, to copy or save) and **Unenroll**. Update the tablet with Set up tablet, **Update the companion**.
-- The block list is minimal and for a blocker on the tablet: 26 hosts. The hosts the cluster entry sends to libreboox are no longer listed (Check connections shows them for information); BOOX's time servers and connectivity-check host are, as the companion now sets those settings. The header names no IP addresses and no network-wide blocking.
+- The block list is minimal and for a blocker on the tablet: 44 hosts. The hosts the cluster entry sends to libreboox are no longer listed (Check connections shows them for information); BOOX's time servers and connectivity-check hosts are, as the companion now sets those settings. New after an audit of the Go 10.3's apps (firmware 4.3.1): the BOOX launcher's own connectivity check (BOOX, Huawei and Xiaomi addresses), more hosts of the ByteDance speech SDK, and Baidu's speech recognition with its statistics. Google's addresses stay off the list. The header names no IP addresses and no network-wide blocking.
 - **Integrations, Tablet**: the connectivity check address must be https (the companion writes it into Android's https probe too). The field is called **Connectivity check**.
 
 ### Removed
