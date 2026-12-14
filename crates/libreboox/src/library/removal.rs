@@ -9,7 +9,8 @@
 //!   whether or not it was uploaded too; a book a listed folder holds stays, and only the removed
 //!   folder's rows go.
 //! - "Remove folder, keep books" ([`keep_folder`]) forgets the folder's rows; a book no listed folder
-//!   holds then is kept as if uploaded, so it stays until it is removed on its own.
+//!   holds then is kept as if uploaded, so it stays until it is removed on its own. Its Undo
+//!   ([`undo_keep_folder`]) puts the folder, its rows and those books' sources back.
 //! - Remove drops the upload source; the book goes when no listed folder holds it.
 //! - A file that changed or is gone upstream asks for a check (`orphan`): the book goes when no
 //!   source holds it any more. Checks wait while a pass runs (a moved file may turn up in another
@@ -242,14 +243,31 @@ async fn remove_folder(st: &AppState, row: &RemovalRow, r: &mut RemovalReport) -
     Ok(())
 }
 
+/// What "Remove folder, keep books" changed, so that its Undo can put it back.
+#[derive(Debug, Clone)]
+pub struct KeptFolder {
+    pub dir: LibraryDir,
+    /// The folder's rows that went.
+    rows: Vec<FileRow>,
+    /// The books it kept as if uploaded.
+    adopted: Vec<String>,
+}
+
+impl KeptFolder {
+    /// How many books no listed folder holds any more, kept as if uploaded.
+    pub fn kept(&self) -> usize {
+        self.adopted.len()
+    }
+}
+
 /// "Remove folder, keep books": the folder `dir` (already out of the settings) leaves no rows
 /// behind that a later removal could sweep. A book of it that no listed folder holds is kept as if
 /// uploaded: it stays until it is removed on its own. Rows a listed folder still reads stay.
-pub async fn keep_folder(st: &AppState, dir: &LibraryDir) -> Result<usize, Error> {
+pub async fn keep_folder(st: &AppState, dir: &LibraryDir) -> Result<KeptFolder, Error> {
     let settings = st.settings.current();
     let listed = |account: &str, path: &str| dir_of(&settings.library, account, path).is_some();
     let _w = st.library.lock().await;
-    let mut kept = 0;
+    let mut out = KeptFolder { dir: dir.clone(), rows: vec![], adopted: vec![] };
     for f in rows_inside(st, dir).await? {
         if listed(&f.account, &f.path) {
             continue;
@@ -262,10 +280,37 @@ pub async fn keep_folder(st: &AppState, dir: &LibraryDir) -> Result<usize, Error
             && !st.store.book_flags(&book.book_id).await?.is_some_and(|fl| fl.uploaded)
         {
             st.store.set_uploaded(&book.book_id, true).await?;
-            kept += 1;
+            out.adopted.push(book.book_id);
+        }
+        out.rows.push(f);
+    }
+    Ok(out)
+}
+
+/// Undo of [`keep_folder`]: the folder is listed again at `index`, its rows are back and the books
+/// it kept are no longer counted as uploaded. Settings that refuse the folder (its account was
+/// removed meanwhile) answer their error and change nothing.
+pub async fn undo_keep_folder(st: &AppState, k: &KeptFolder, index: usize) -> Result<(), Error> {
+    let _w = st.library.lock().await;
+    let back = k.dir.clone();
+    st.settings
+        .update(&st.store, move |i| {
+            let dirs = &mut i.library.dirs;
+            if !dirs.iter().any(|d| d.id == back.id || (d.account == back.account && d.path == back.path)) {
+                let at = index.min(dirs.len());
+                dirs.insert(at, back);
+            }
+        })
+        .await?;
+    for f in &k.rows {
+        if st.store.library_file(&f.account, &f.path).await?.is_none() {
+            st.store.upsert_library_file(f).await?;
         }
     }
-    Ok(kept)
+    for book in &k.adopted {
+        st.store.set_uploaded(book, false).await?;
+    }
+    Ok(())
 }
 
 /// Once per installation: books from WebDAV that no listed folder holds (their folder was removed

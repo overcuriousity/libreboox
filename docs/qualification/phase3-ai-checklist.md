@@ -49,7 +49,7 @@ Marks: **inferred** follows from the code's shapes but was never seen; **guess**
 | `GET bookparse/query` | — | The second request for the same book skips the upload. | `/bookparse/query` | |
 | `POST bookparse/async`, `GET bookparse/record/{id}` | `status` 1 done / 0 processing (inferred); `analysis` holds an inner JSON string (inferred). | The tablet polls, then shows summary, key points, chapters and follow-up questions. | `/bookparse/async`, `/bookparse/record/{id}` | |
 | `GET bookparse/usageInfo`, `POST bookparse/activate`, `GET bookparse/log` | Quota times and the log's `createdAt` format (guess). | No quota warning; the log view lists the book. | `/bookparse/usageInfo`, `/bookparse/activate`, `/bookparse/log` | |
-| Revoke | — | After revoking a device, its old key gets 401; a set-up tablet gets the new key. | `/compatible-mode/v1/files` | |
+| Remove a device | — | After **Remove** on the Devices page, its old key gets 401; a set-up tablet gets the new key. | `/compatible-mode/v1/files` | |
 
 ## Meeting minutes
 

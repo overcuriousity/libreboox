@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use oc_kit::OcError;
-use oc_kit::ui::{Html, HxAttrs, Notice, TypedConfirm};
+use oc_kit::ui::{Button, Html, HxAttrs, Notice, TypedConfirm};
 use serde::Deserialize;
 
 use super::{AddDraft, AddForm, Ctx, Draft, Error, addr, answer, client, create_account, done, new_id, not_found, utc};
@@ -33,6 +33,7 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/integrations/library/dirs/batch", post(batch))
         .route("/integrations/library/dirs/{id}/subfolders", post(subfolders))
         .route("/integrations/library/dirs/{id}/remove", post(remove))
+        .route("/integrations/library/dirs/{id}/restore", post(restore))
         .route("/integrations/library/interval", post(interval))
         .route("/integrations/library/check", post(check))
         .route("/integrations/library/status", get(status))
@@ -772,8 +773,9 @@ async fn remove(
         let notice = Notice::danger(format!("Type {name} to confirm."));
         return Ok((StatusCode::UNPROCESSABLE_ENTITY, Html::from(notice)).into_response());
     }
+    let index = integ.library.dirs.iter().position(|d| d.id == id).unwrap_or(0);
     st.settings.update(&st.store, |i| i.library.dirs.retain(|d| d.id != id)).await?;
-    let text = if with_books {
+    let notice = if with_books {
         let row = RemovalRow {
             id: dir.id.clone(),
             account: dir.account.clone(),
@@ -782,14 +784,44 @@ async fn remove(
             requested_at: st.store.now().saturating_mul(1000),
         };
         st.store.insert_removal(&row).await?;
-        format!("Removed '{label} · /{}'. Its books leave the tablet's Library within a minute or two.", dir.path)
+        done(format!("Removed '{label} · /{}'. Its books leave the tablet's Library within a minute or two.", dir.path))
     } else {
-        crate::library::removal::keep_folder(&st, &dir).await?;
-        format!("Removed '{label} · /{}'. Its books stay in the library until removed one by one.", dir.path)
+        let kept = crate::library::removal::keep_folder(&st, &dir).await?;
+        let now = st.store.now();
+        st.library.stash_kept(kept, index, now, now + KEEP_UNDO_SECS);
+        let undo = Button::default("Undo").attrs(
+            HxAttrs::post(format!("/integrations/library/dirs/{id}/restore")).target("#integrations").swap("outerHTML"),
+        );
+        Notice::success(format!(
+            "Removed '{label} · /{}'. Its books stay in the library until removed one by one.",
+            dir.path
+        ))
+        .action(undo)
+        .autohide(oc_kit::trash::UNDO_MS)
     };
     // The dialog with the typed name posts to its error line; the folder is gone, so the section
     // is answered.
-    Ok(whole_section(answer(&st, Draft::default(), vec![done(text)]).await?))
+    Ok(whole_section(answer(&st, Draft::default(), vec![notice]).await?))
+}
+
+/// How long "Remove folder, keep books" can be undone, in seconds (the notice shows for less).
+const KEEP_UNDO_SECS: i64 = 10;
+
+/// Undo of "Remove folder, keep books": the folder is listed again where it was.
+async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+    const TOO_LATE: &str = "Undo is no longer possible. Add the folder again.";
+    let Some((kept, index)) = st.library.take_kept(&id, st.store.now()) else {
+        if st.settings.current().library.dirs.iter().any(|d| d.id == id) {
+            return answer(&st, Draft::default(), vec![]).await;
+        }
+        return answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]).await;
+    };
+    match crate::library::removal::undo_keep_folder(&st, &kept, index).await {
+        Ok(()) => answer(&st, Draft::default(), vec![]).await,
+        // Its account was removed meanwhile.
+        Err(Error::Invalid { .. }) => answer(&st, Draft::default(), vec![Notice::danger(TOO_LATE)]).await,
+        Err(e) => Err(e),
+    }
 }
 
 #[derive(Deserialize)]

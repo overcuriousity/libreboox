@@ -352,7 +352,7 @@ async fn turn_off_deletes_the_files_and_undo_turns_capture_back_on() {
     h.turn(true).await;
     capture::record(&h.st, entry(r#"{"q":"one"}"#)).await;
     let r = h.turn(false).await;
-    assert!(r.contains("Capture off, its files deleted") && r.contains("Undo"), "{r}");
+    assert!(r.contains("Capture off, its files removed") && r.contains("Undo"), "{r}");
     assert!(!h.dir().exists());
     assert!(h.st.settings.current().ai.capture_until.is_none());
     let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
@@ -362,8 +362,8 @@ async fn turn_off_deletes_the_files_and_undo_turns_capture_back_on() {
     assert_eq!(h.st.settings.current().ai.capture_until, Some(NOW + 86_400), "until it would have ended");
     assert_eq!(h.lines().len(), 1);
 
-    // Undo of a Delete files after capture ended would keep files past their capture: refused.
-    let r = h.fragment("/integrations/ai/capture/delete", "").await;
+    // Undo of a Remove files after capture ended would keep files past their capture: refused.
+    let r = h.fragment("/integrations/ai/capture/remove", "").await;
     let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
     h.now.store(NOW + 86_401, Ordering::SeqCst);
     let r = h.fragment(&format!("/integrations/ai/capture/restore/{token}"), "").await;
@@ -438,7 +438,7 @@ async fn banner_on_every_owner_page_while_on() {
     // Signed out, nothing changes.
     let mut h = h;
     h.cookie.clear();
-    for uri in ["/integrations/ai/capture", "/integrations/ai/capture/delete", "/integrations/ai/capture/restore/x"] {
+    for uri in ["/integrations/ai/capture", "/integrations/ai/capture/remove", "/integrations/ai/capture/restore/x"] {
         let r = h
             .req(Method::POST, uri)
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -455,8 +455,8 @@ async fn delete_removes_files() {
     let h = harness(dir.path()).await;
     h.turn(true).await;
     capture::record(&h.st, entry(r#"{"q":"one"}"#)).await;
-    assert!(h.page("/integrations/ai").await.contains("Delete files"));
-    let r = h.fragment("/integrations/ai/capture/delete", "").await;
+    assert!(h.page("/integrations/ai").await.contains("Remove files"));
+    let r = h.fragment("/integrations/ai/capture/remove", "").await;
     assert!(r.contains("Undo"), "{r}");
     assert!(!h.dir().exists());
     let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
@@ -471,15 +471,15 @@ async fn delete_removes_files() {
     assert!(again.contains("no longer possible"), "{again}");
 
     // The size limit counts again from nothing after a delete.
-    h.fragment("/integrations/ai/capture/delete", "").await;
+    h.fragment("/integrations/ai/capture/remove", "").await;
     assert!(!h.dir().exists());
     capture::record(&h.st, entry(r#"{"q":"three"}"#)).await;
     assert_eq!(h.lines().len(), 1);
     let html = h.page("/integrations/ai").await;
-    assert!(html.contains("Delete files"), "{html}");
+    assert!(html.contains("Remove files"), "{html}");
 
     // A deletion still waiting for its Undo window when libreboox stops is finished at the next start.
-    h.fragment("/integrations/ai/capture/delete", "").await;
+    h.fragment("/integrations/ai/capture/remove", "").await;
     let pending: Vec<_> = std::fs::read_dir(&h.data)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -667,7 +667,7 @@ async fn restore_counts_the_restored_files() {
     h.turn(true).await;
     capture::record(&h.st, entry(r#"{"q":"one"}"#)).await;
     capture::record(&h.st, entry(r#"{"q":"two"}"#)).await;
-    let r = h.fragment("/integrations/ai/capture/delete", "").await;
+    let r = h.fragment("/integrations/ai/capture/remove", "").await;
     let token = r.split("/integrations/ai/capture/restore/").nth(1).unwrap().split('"').next().unwrap().to_owned();
     capture::record(&h.st, entry(r#"{"q":"three"}"#)).await;
     capture::record(&h.st, entry(r#"{"q":"four"}"#)).await;

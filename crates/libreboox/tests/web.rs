@@ -193,7 +193,7 @@ async fn pages_require_sign_in() {
         let to = res.headers()[header::LOCATION].to_str().unwrap();
         assert!(to.starts_with("/auth/sign-in"), "{uri}: {to}");
     }
-    for uri in ["/devices/abc/revoke", "/devices/abc/restore"] {
+    for uri in ["/devices/abc/remove", "/devices/abc/restore"] {
         let res = h.post(uri, "").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
@@ -460,14 +460,15 @@ async fn account_changes_the_password_and_signs_out_other_browsers() {
 }
 
 #[tokio::test]
-async fn devices_page_lists_model_account_and_last_sign_in() {
+async fn devices_page_lists_model_and_last_sign_in_without_the_internal_account() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     assert!(h.page("/devices").await.contains("No devices yet."));
     let (_, p) = h.enroll().await;
     let account = p["account"]["account"].as_str().unwrap().to_owned();
     let page = h.page("/devices").await;
-    assert!(page.contains("Go 10.3") && page.contains(&account), "{page}");
+    // The per-device account is libreboox's own, meaningless to the owner: not shown.
+    assert!(page.contains("Go 10.3") && !page.contains(&account), "{page}");
     assert!(page.contains("Never"), "no sign-in yet: {page}");
     let form = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("account", &account)
@@ -487,17 +488,22 @@ async fn devices_page_lists_model_account_and_last_sign_in() {
 }
 
 #[tokio::test]
-async fn revoke_then_undo_restores_device() {
+async fn remove_then_undo_restores_device() {
     let fake = FakeGateway::start("neocloud").await;
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &fake.url, true).await;
     let (id, p) = h.enroll().await;
     let companion = p["companionToken"].as_str().unwrap().to_owned();
 
-    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    let res = h.post(&format!("/devices/{id}/remove"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = text(res).await;
-    assert!(html.contains("Revoked") && html.contains("Undo"), "{html}");
+    assert!(
+        html.contains("Removed &#39;Go 10.3&#39;")
+            && html.contains("can no longer reach this server")
+            && html.contains("Undo"),
+        "{html}"
+    );
     assert!(html.contains(&format!("hx-post=\"/devices/{id}/restore\"")), "{html}");
     assert!(html.contains("data-oc-autohide"), "{html}");
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
@@ -515,7 +521,7 @@ async fn revoke_then_undo_restores_device() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(fake.calls().contains(&ended), "{:?}", fake.calls());
-    assert!(h.page("/devices").await.contains("Revoked"));
+    assert!(h.page("/devices").await.contains(">Removed<"));
 
     h.now.fetch_add(9, Ordering::SeqCst);
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
@@ -525,7 +531,7 @@ async fn revoke_then_undo_restores_device() {
     assert_eq!(s, StatusCode::OK);
 
     // Undo is offered for 10 s only.
-    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    assert_eq!(h.post(&format!("/devices/{id}/remove"), "").await.status(), StatusCode::OK);
     h.now.fetch_add(11, Ordering::SeqCst);
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -533,14 +539,14 @@ async fn revoke_then_undo_restores_device() {
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
 
     // Revoking a revoked device changes nothing and offers no Undo.
-    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    let res = h.post(&format!("/devices/{id}/remove"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
     let html = text(res).await;
-    assert!(html.contains("Already revoked.") && !html.contains("/restore"), "{html}");
+    assert!(html.contains("Already removed.") && !html.contains("/restore"), "{html}");
     assert_eq!(h.post(&format!("/devices/{id}/restore"), "").await.status(), StatusCode::OK);
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
 
-    assert_eq!(h.post("/devices/nope/revoke", "").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(h.post("/devices/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
 }
 
 /// The companion's own revoke (the owner's phone app, "Return").
@@ -556,7 +562,7 @@ async fn undo_never_reverses_a_companion_revoke_after_an_owner_revoke() {
     let (id, p) = h.enroll().await;
     companion_revoke(&h, p["companionToken"].as_str().unwrap()).await;
     h.now.fetch_add(11, Ordering::SeqCst);
-    let res = h.post(&format!("/devices/{id}/revoke"), "").await;
+    let res = h.post(&format!("/devices/{id}/remove"), "").await;
     assert!(!text(res).await.contains("/restore"));
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
@@ -950,7 +956,7 @@ async fn integrations_requires_sign_in() {
         "/integrations/webdav/x/remove",
         "/integrations/webdav/x/restore",
         "/integrations/templates/upload",
-        "/integrations/templates/x.pdf/delete",
+        "/integrations/templates/x.pdf/remove",
     ] {
         let res = h.post(uri, "label=a&url=http%3A%2F%2Fx%2F&user=u&password=p&ntp=x").await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
@@ -1146,7 +1152,7 @@ async fn owner_undo_keeps_the_grants_and_a_final_revoke_deletes_them() {
         .await
         .unwrap();
 
-    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    assert_eq!(h.post(&format!("/devices/{id}/remove"), "").await.status(), StatusCode::OK);
     assert_eq!(grant_count(&h).await, 1);
     h.now.fetch_add(5, Ordering::SeqCst);
     assert_eq!(h.store.purge_revoked_grants().await.unwrap(), 0, "purged inside the Undo window");
@@ -1154,7 +1160,7 @@ async fn owner_undo_keeps_the_grants_and_a_final_revoke_deletes_them() {
     assert!(!h.store.list_devices().await.unwrap()[0].revoked);
     assert_eq!(grant_count(&h).await, 1);
 
-    assert_eq!(h.post(&format!("/devices/{id}/revoke"), "").await.status(), StatusCode::OK);
+    assert_eq!(h.post(&format!("/devices/{id}/remove"), "").await.status(), StatusCode::OK);
     h.now.fetch_add(11, Ordering::SeqCst);
     assert_eq!(h.store.purge_revoked_grants().await.unwrap(), 1);
     assert_eq!(grant_count(&h).await, 0);
@@ -1322,6 +1328,34 @@ async fn remove_keep_books_default() {
     assert!(h.store.removals().await.unwrap().is_empty());
     assert_eq!(h.store.recent_books(20).await.unwrap().len(), 1);
     assert!(!html.contains("Removing books"), "{html}");
+}
+
+/// "Remove folder, keep books" has Undo: the folder comes back where it was, for 10 s.
+#[tokio::test]
+async fn remove_folder_keep_books_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let acc = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
+    h.add_dir(&acc, "books", true).await;
+    h.add_dir(&acc, "more", false).await;
+    let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[0]), "").await;
+    let undo = format!("hx-post=\"/integrations/library/dirs/{}/restore\"", ids[0]);
+    assert!(html.contains(&undo) && html.contains(">Undo<"), "{html}");
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
+    h.now.fetch_add(9, Ordering::SeqCst);
+    h.fragment(&format!("/integrations/library/dirs/{}/restore", ids[0]), "").await;
+    let dirs = h.settings.current().library.dirs.clone();
+    assert_eq!(dirs.iter().map(|d| d.id.clone()).collect::<Vec<_>>(), ids, "back in its place");
+    assert!(dirs[0].subfolders && dirs[0].path == "books");
+    // Once only, and not after 10 s.
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/restore", ids[0]), "").await;
+    assert!(!html.contains("no longer possible"), "still listed: {html}");
+    h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[1]), "").await;
+    h.now.fetch_add(11, Ordering::SeqCst);
+    let html = h.fragment(&format!("/integrations/library/dirs/{}/restore", ids[1]), "").await;
+    assert!(html.contains("Undo is no longer possible. Add the folder again."), "{html}");
+    assert_eq!(h.settings.current().library.dirs.len(), 1);
 }
 
 #[tokio::test]

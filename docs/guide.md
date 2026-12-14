@@ -80,7 +80,7 @@ Settings live in `/etc/libreboox/config.toml`; see `config.example.toml`. The fi
 
 Templates are not in this file: upload them in Integrations (web app). The old keys `templates_dir`, `ntp_hosts` and `captive_portal_url` are refused by `check-config`. The tablet keeps BOOX's time server and connectivity check (section 10).
 
-**Templates.** **Integrations, Templates** takes uploads: PDF or PNG, at most 64 MiB each. Each template has **Preview**, **Download** and **Delete** (with **Restore** under **Deleted (n)** for 30 days); uploading a file with the same name replaces it (with **Undo**). They appear in the tablet's Template Hub. The Template Hub page and its files need no sign-in: anyone who knows the host name can fetch them, so upload only templates.
+**Templates.** **Integrations, Templates** takes uploads: PDF or PNG, at most 64 MiB each. Each template has **Preview**, **Download** and **Remove** (with **Undo**, and **Restore** under **Removed (n)** for 30 days); uploading a file with the same name replaces it (with **Undo**). They appear in the tablet's Template Hub. The Template Hub page and its files need no sign-in: anyone who knows the host name can fetch them, so upload only templates.
 
 **WebDAV accounts** live under **Integrations, Library, Import from WebDAV** (section 14). The same address and user cannot be added twice ("This WebDAV account is added already."). A WebDAV account over plain `http` is accepted only for an address on your own network (loopback, private or link-local addresses, `localhost`, single-label names and names under `.lan`, `.local`, `.home.arpa` or `.internal`), because the password goes along with every request. Use `https` for anything else.
 
@@ -314,7 +314,7 @@ Passing the code in the environment keeps it out of the process list. The form `
 
 **Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update the companion**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
-**Going back.** There is one way back, in the companion: **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and revokes the device. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
+**Going back.** There is one way back, in the companion: **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and removes the device from libreboox. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
 
 **If the tablet does not connect:**
 
@@ -339,7 +339,7 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 `uaccess` (systemd-logind) grants the user at the keyboard access without a group. On a system without it, use a group instead: `SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", GROUP="plugdev", MODE="0660"`, add yourself to `plugdev` (create the group if it does not exist) and log in again. Then unplug and plug the tablet in.
 
-USB setup is the only way to connect a tablet: the companion has no form for an address or a code. A tablet that was wiped is set up again the same way; it may show up as a new device row, so revoke the old one on the Devices page.
+USB setup is the only way to connect a tablet: the companion has no form for an address or a code. A tablet that was wiped is set up again the same way; it may show up as a new device row, so **Remove** the old one on the Devices page.
 
 ## 10. Blocking BOOX hosts
 
@@ -375,9 +375,9 @@ If the blocker runs on the tablet in Android's VPN slot, choose "always-on VPN" 
 libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately:
 
 1. If you block BOOX hosts (section 10), switch the blocking off.
-2. Open libreboox Companion on the tablet and press **Unenroll**. The stock BOOX settings (the cluster entry) come back and libreboox revokes the device.
+2. Open libreboox Companion on the tablet and press **Unenroll**. The stock BOOX settings (the cluster entry) come back and libreboox removes the device.
 3. Update the firmware in the tablet's settings, the BOOX way.
-4. Set the tablet up again over USB (section 9: Devices, **Set up tablet**). If it shows up as a new device row, revoke the old one.
+4. Set the tablet up again over USB (section 9: Devices, **Set up tablet**). If it shows up as a new device row, **Remove** the old one.
 5. Switch the blocking on again.
 
 ## 12. Backup and restore
@@ -446,7 +446,7 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 - On for at most 24 hours. Every owner page shows a banner with the end (date and time, UTC) and **Turn off** while it runs; it says when capture is full, and goes when capture ends, without a reload.
 - Writes one file a day, `<data_dir>/ai-capture/<YYYY-MM-DD>.jsonl` (owner-only, mode 0600): route, direction, status, a few headers, and bodies up to 256 KiB. The files hold your prompts, the AI's answers and the book text the tablet sends. Audio, books, images and uploads are noted by size only. Writing stops at 64 MiB ("Full").
 - Keys, tokens, passwords, device ids and the values of other request headers are replaced by `[removed]`. The rule is broad and may hide more than needed, for example an OSS object `key`.
-- The files are deleted when capture ends: on **Turn off** (with Undo for 10 seconds, which turns capture back on) and when the 24 hours are over (within a minute, or at the next start). Read them on the server while capture is on; there is no download. **Delete files** deletes them earlier (with Undo).
+- The files are deleted when capture ends: on **Turn off** (with Undo for 10 seconds, which turns capture back on) and when the 24 hours are over (within a minute, or at the next start). Read them on the server while capture is on; there is no download. **Remove files** removes them earlier (with Undo).
 
 ## 14. Books
 
@@ -486,7 +486,7 @@ Without a WebDAV account this is one line, **Import books from a WebDAV server**
 **Changes**
 - A file whose content changes replaces its book: the new content is published, and the old book leaves the tablet within a minute, with its reading progress and annotations, unless another listed file or an upload still holds the old content (owner decision 2026-12-14).
 - A file deleted, moved or renamed on WebDAV is forgotten after the next complete listing of its folder; a listing with an unreadable subfolder or a limit forgets nothing. Its book then goes the same way when nothing else holds it. A file moved within the account with the same size and ETag is recognised and not downloaded again; otherwise it is downloaded again and deduplicated by content. Checks of such books wait while a check runs, so a file moved into another listed folder keeps its book.
-- **Remove…** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library, kept on their own ("Kept from WebDAV"): they stay until removed one by one, and a later removal of a parent folder does not take them. **Remove folder and its books…** asks for the folder's name (the last part of its path, or the account's label for the account's root) and cannot be undone. It takes the books out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations; a book that a folder still listed also holds stays, an uploaded one does not. Nothing is deleted on the WebDAV server. Adding the folder again brings the books back as new books, without the tablet's old handwriting.
+- **Remove…** on a folder offers two choices. **Remove folder, keep books** leaves its books in the library, kept on their own ("Kept from WebDAV"): they stay until removed one by one, and a later removal of a parent folder does not take them. Its notice offers **Undo** (10 seconds), which lists the folder again as it was. **Remove folder and its books…** asks for the folder's name (the last part of its path, or the account's label for the account's root) and cannot be undone. It takes the books out of the tablet's Library within a minute or two ("Removing books…" until done) and deletes libreboox's copy and their annotations; a book that a folder still listed also holds stays, an uploaded one does not. Nothing is deleted on the WebDAV server. Adding the folder again brings the books back as new books, without the tablet's old handwriting.
 - Otherwise libreboox keeps its own copy of every book, even after the book is deleted on the tablet. The server needs disk space for the whole library.
 - A file still being uploaded is skipped and tried again at the next check.
 - libreboox never overwrites a record it did not create. If one is in the way, the book shows "Not added: record already used on the tablet". Taking a book off the tablet writes its record only over the version libreboox read; a change the tablet made in between is read again first.

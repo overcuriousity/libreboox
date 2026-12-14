@@ -11,9 +11,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - A book the tablet deleted from its cloud library is marked "Deleted on the tablet" in the list, with **Publish again** (it comes back as a new book, under a new id); libreboox never publishes it again on its own, and uploading the same bytes says so.
 - Books a tablet uploaded are recognised by content (SHA-256 of libreboox's copy) and by the BOOX fingerprint: uploading or importing the same bytes reports a duplicate, and the same book uploaded by two tablets is listed once.
 - libreboox remembers the ids of the Library records it wrote, so a record the tablet rewrote without the `librebooxBook` field is still its own: not listed twice, and Remove and Hide still work.
+- **Remove folder, keep books** has **Undo** (10 seconds): the folder is listed again where it was, with its files and books as before.
 
 ### Changed
 
+- One verb for taking things away, always with **Undo**: Templates **Delete** is **Remove** (removed templates still stay under **Removed (n)** for 30 days, with **Restore**); Devices **Revoke** is **Remove**, the page says that the tablet loses access at once, and the status reads "Removed"; AI capture **Delete files** is **Remove files**.
 - The companion's measurement (**Check connections**) is no longer refused as a whole for one odd value: hosts and settings libreboox did not ask for and addresses that are not IP addresses are dropped, an IPv6 zone (`%wlan0`) is cut off, control characters become spaces, and a long cluster entry keeps the fields libreboox judges.
 - **Integrations, AI**: each form answers only its own part (an endpoint's row, the feature models, the tablet models, a prompt's row), so unsaved edits elsewhere on the page stay. Parts that depend on a change follow it (the model dropdowns when an endpoint's model list changed).
 - **Change key** with an empty field changes nothing; it used to delete the key. **Remove key** does that now.
@@ -54,6 +56,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Removed
 
+- Devices: the Account column. It showed libreboox's internal per-device account id, which means nothing to the owner.
 - Manual enrollment: **New enrollment code** on the Devices page and `libreboox enroll-code`. USB setup (Devices, **Set up tablet**) is the way to connect a tablet; companion 0.3.0 has no form for a code anyway. The guide's section 11 now lists the steps for a firmware update.
 
 ## [2026.12.11] - 2026-12-14

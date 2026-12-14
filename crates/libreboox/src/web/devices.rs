@@ -1,4 +1,4 @@
-//! Devices: the device list, revoke with Undo. Tablets are added by USB setup (`/setup`).
+//! Devices: the device list, Remove (the tablet loses access) with Undo. Tablets are added by USB setup (`/setup`).
 
 use askama::Template;
 use axum::Router;
@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use oc_kit::OcError;
-use oc_kit::ui::{Button, CopyButton, Html, HxAttrs, Icon, IconSize, Notice};
+use oc_kit::ui::{Button, Html, HxAttrs, Icon, IconSize, Notice};
 
 use super::{Ctx, everyday, when};
 use crate::app::AppState;
@@ -16,7 +16,7 @@ use crate::error::Error;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/devices", get(page))
-        .route("/devices/{id}/revoke", post(revoke))
+        .route("/devices/{id}/remove", post(remove))
         .route("/devices/{id}/restore", post(restore))
 }
 
@@ -44,10 +44,6 @@ impl DeviceList {
 
     fn when(secs: &Option<i64>) -> String {
         when(*secs)
-    }
-
-    fn copy(d: &DeviceSummary) -> CopyButton {
-        CopyButton::new(&d.account, "account")
     }
 
     /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3)" for a finished setup; a run that
@@ -86,21 +82,21 @@ async fn found(st: &AppState, id: &str) -> Result<DeviceSummary, Error> {
     st.store.device(id).await?.ok_or(Error::Kit(OcError::NotFound))
 }
 
-async fn revoke(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
+async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
     let device = found(&st, &id).await?;
     let notice = if crate::devices::revoke(&st, &id, Revoker::Owner).await? {
         let undo = Button::default("Undo")
             .attrs(HxAttrs::post(format!("/devices/{id}/restore")).target("#device-list").swap("outerHTML"));
-        Notice::success(format!("Revoked '{}'", DeviceList::name(&device)))
+        Notice::success(format!("Removed '{}'. It can no longer reach this server", DeviceList::name(&device)))
             .action(undo)
             .autohide(oc_kit::trash::UNDO_MS)
     } else {
-        Notice::info("Already revoked.").autohide(oc_kit::trash::UNDO_MS)
+        Notice::info("Already removed.").autohide(oc_kit::trash::UNDO_MS)
     };
     Ok(Html::join([Html::render(&list(&st).await?), notice.oob()]).into_response())
 }
 
-/// Undo of an owner's revoke. An active device just gets the list back.
+/// Undo of an owner's Remove. An active device just gets the list back.
 async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(id): Path<String>) -> Result<Response, Error> {
     let device = found(&st, &id).await?;
     let restored = device.revoked && st.store.undo_revoke(&id).await?;

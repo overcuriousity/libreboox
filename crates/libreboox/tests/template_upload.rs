@@ -188,22 +188,22 @@ async fn replace_bumps_version_and_undo_restores() {
 }
 
 #[tokio::test]
-async fn delete_goes_to_trash_and_restores() {
+async fn remove_offers_undo_keeps_the_template_30_days_and_restores() {
     let d = tempfile::tempdir().unwrap();
     let o = Owner::new(d.path(), true).await;
     let lined = pdf("lined");
     let page = upload(&o, &[("Lined.pdf", &lined)]).await;
-    let delete = route(&page, "/integrations/templates/Lined.pdf/delete");
+    let delete = route(&page, "/integrations/templates/Lined.pdf/remove");
     let html = unescape(&o.fragment(&delete, "").await);
-    assert!(html.contains("Deleted 'Lined'"), "{html}");
-    assert!(html.contains("Deleted (1)"), "{html}");
+    assert!(html.contains("Removed 'Lined'") && html.contains(">Undo<"), "{html}");
+    assert!(html.contains("Removed (1)") && !html.contains("Delete"), "{html}");
     assert!(hub(&o).await.is_empty());
     assert_eq!(o.fetch("/templates/files/Lined.pdf").await.0, StatusCode::NOT_FOUND);
     let restore = route(&html, "/integrations/templates/restore/");
     o.fragment(&restore, "").await;
     let lib = named(&hub(&o).await, "Lined.pdf").cloned().unwrap();
     assert_eq!(lib["attachments"][0]["md5"], md5_hex(&lined));
-    // Deleted again, then purged once it is older than 30 days: row and file go.
+    // Removed again, then purged once it is older than 30 days: row and file go.
     o.fragment(&delete, "").await;
     let trashed = o.st.templates.trashed().await.unwrap();
     assert_eq!(trashed.len(), 1);

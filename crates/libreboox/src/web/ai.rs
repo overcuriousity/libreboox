@@ -82,7 +82,7 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/ai/restore/{token}", post(restore))
         .route("/integrations/ai/jobs", get(jobs_part))
         .route("/integrations/ai/capture", post(capture_turn))
-        .route("/integrations/ai/capture/delete", post(capture_delete))
+        .route("/integrations/ai/capture/remove", post(capture_remove))
         .route("/integrations/ai/capture/restore/{token}", post(capture_restore))
         .route("/integrations/ai/capture/banner", get(capture_banner))
 }
@@ -1091,7 +1091,7 @@ fn capture_section(st: &AppState, oob: bool) -> Html {
             Html::join([
                 badge("warning", Icon::Warning, "Full"),
                 Html::raw(
-                    " <span class=\"oc-secondary\">64 MiB reached: nothing more is written. Delete the files to go on. Ends ",
+                    " <span class=\"oc-secondary\">64 MiB reached: nothing more is written. Remove the files to go on. Ends ",
                 ),
                 addr(&utc(until)),
                 Html::raw("</span>"),
@@ -1195,12 +1195,12 @@ async fn capture_turn(
                 Ok(Some(token)) => {
                     let undo = Button::default("Undo")
                         .attrs(HxAttrs::post(format!("/integrations/ai/capture/restore/{token}")).swap("none"));
-                    Notice::success("Capture off, its files deleted").action(undo).autohide(oc_kit::trash::UNDO_MS)
+                    Notice::success("Capture off, its files removed").action(undo).autohide(oc_kit::trash::UNDO_MS)
                 }
                 Ok(None) => Notice::success("Capture off"),
                 Err(e) => {
                     tracing::warn!(kind = %e.kind(), "Could not delete the AI capture files");
-                    Notice::danger("Capture is off, but its files could not be deleted. See the log.")
+                    Notice::danger("Capture is off, but its files could not be removed. See the log.")
                 }
             });
         }
@@ -1209,17 +1209,17 @@ async fn capture_turn(
     Ok(capture_answer(&st, &headers, notices))
 }
 
-async fn capture_delete(State(st): State<AppState>, _ctx: Ctx, headers: HeaderMap) -> Result<Response, Error> {
+async fn capture_remove(State(st): State<AppState>, _ctx: Ctx, headers: HeaderMap) -> Result<Response, Error> {
     let notice = match st.ai.capture.delete(None).await {
         Ok(Some(token)) => {
             let undo = Button::default("Undo")
                 .attrs(HxAttrs::post(format!("/integrations/ai/capture/restore/{token}")).swap("none"));
-            Notice::success("Deleted the capture files").action(undo).autohide(oc_kit::trash::UNDO_MS)
+            Notice::success("Removed the capture files").action(undo).autohide(oc_kit::trash::UNDO_MS)
         }
         Ok(None) => Notice::info("No files."),
         Err(e) => {
             tracing::warn!(kind = %e.kind(), "Could not delete the AI capture files");
-            Notice::danger("The files could not be deleted. See the log.")
+            Notice::danger("The files could not be removed. See the log.")
         }
     };
     Ok(capture_answer(&st, &headers, vec![notice]))

@@ -130,6 +130,9 @@ struct Inner {
     requested: AtomicBool,
     /// The last minute tick could not read the tablet's changes from Sync Gateway.
     gateway_down: AtomicBool,
+    /// "Remove folder, keep books" inside its Undo window, by folder id: what it changed, the
+    /// folder's place in the list and the end of the window (Unix seconds).
+    kept: std::sync::Mutex<std::collections::HashMap<String, (super::removal::KeptFolder, usize, i64)>>,
 }
 
 /// Marks a pass as running, for as long as it lives.
@@ -199,6 +202,20 @@ impl Mirror {
         if let Ok(mut w) = self.0.removal_wait.lock() {
             *w = why;
         }
+    }
+
+    /// Keeps a "Remove folder, keep books" for its Undo until `until`; ended windows are dropped.
+    pub fn stash_kept(&self, k: super::removal::KeptFolder, index: usize, now: i64, until: i64) {
+        let mut kept = self.0.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        kept.retain(|_, (_, _, u)| *u >= now);
+        kept.insert(k.dir.id.clone(), (k, index, until));
+    }
+
+    /// The folder `id`'s "Remove folder, keep books" and its place, once, while its window lasts.
+    pub fn take_kept(&self, id: &str, now: i64) -> Option<(super::removal::KeptFolder, usize)> {
+        let mut kept = self.0.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (k, index, until) = kept.remove(id)?;
+        (until >= now).then_some((k, index))
     }
 
     /// The work lock: held by one step that changes books (a file of a pass, a publish, a

@@ -24,7 +24,7 @@
       <span class="oc-row lb-actions">
         {%- if t.png %}<button type="button" class="oc-btn" data-oc-dialog-open="tpl-preview-{{ t.n }}">Preview</button>{% else %}<a class="oc-btn" href="{{ t.inline }}" target="_blank" rel="noopener">Preview</a>{% endif %}
         <a class="oc-btn" href="{{ t.download }}" download>Download</a>
-        <button type="button" class="oc-btn oc-btn--danger" hx-post="{{ t.delete }}" hx-target="#templates" hx-swap="outerHTML">Delete</button>
+        <button type="button" class="oc-btn oc-btn--danger" hx-post="{{ t.remove }}" hx-target="#templates" hx-swap="outerHTML">Remove</button>
       </span>
       {%- if t.png %}
       <dialog id="tpl-preview-{{ t.n }}" class="oc-dialog" aria-labelledby="tpl-preview-{{ t.n }}-title">
@@ -39,9 +39,9 @@
   {%- endif %}
   {%- if !trashed.is_empty() %}
   <details>
-    <summary>Deleted ({{ trashed.len() }})</summary>
-    <p class="oc-secondary">Deleted templates are kept for 30 days.</p>
-    <ul class="oc-list lb-list" role="list" aria-label="Deleted templates">
+    <summary>Removed ({{ trashed.len() }})</summary>
+    <p class="oc-secondary">Removed templates are kept for 30 days.</p>
+    <ul class="oc-list lb-list" role="list" aria-label="Removed templates">
     {%- for t in trashed %}
       <li class="oc-list__item">
         <div class="oc-list__main"><span class="oc-list__title lb-break">{{ t.title }}</span><span class="oc-secondary lb-break">{{ t.name }}</span></div>

@@ -1,6 +1,7 @@
 //! Integrations → Templates: the owner's uploaded templates (PDF or PNG, at most 64 MiB each),
 //! which the Template Hub offers the tablet. Each can be previewed (a PNG in a dialog, a PDF in a
-//! new tab), downloaded, replaced by uploading its name again (Undo) and deleted (Trash, 30 days).
+//! new tab), downloaded, replaced by uploading its name again (Undo) and removed (Undo, then the
+//! Removed list for 30 days).
 //! See [`crate::boox::template_store`].
 
 use askama::Template;
@@ -34,7 +35,7 @@ pub fn routes() -> Router<AppState> {
         .route(PAGE, get(page))
         .route("/integrations/templates/upload", post(upload).layer(DefaultBodyLimit::disable()))
         .route("/integrations/templates/{name}/file", get(file))
-        .route("/integrations/templates/{name}/delete", post(delete))
+        .route("/integrations/templates/{name}/remove", post(remove))
         .route("/integrations/templates/restore/{token}", post(restore))
         .route("/integrations/templates/undo-replace/{token}", post(undo_replace))
 }
@@ -57,7 +58,7 @@ struct Item {
     png: bool,
     inline: String,
     download: String,
-    delete: String,
+    remove: String,
 }
 
 struct Trashed {
@@ -97,7 +98,7 @@ fn item(t: &StoredTemplate) -> Item {
         png,
         inline: format!("{}?disposition=inline", route(&t.name, "file")),
         download: route(&t.name, "file"),
-        delete: route(&t.name, "delete"),
+        remove: route(&t.name, "remove"),
     }
 }
 
@@ -193,12 +194,12 @@ async fn file(
     Ok(serve(&t, &Method::GET, d).await)
 }
 
-async fn delete(State(st): State<AppState>, _ctx: Ctx, Path(name): Path<String>) -> Result<Response, Error> {
+async fn remove(State(st): State<AppState>, _ctx: Ctx, Path(name): Path<String>) -> Result<Response, Error> {
     let Some(token) = st.templates.delete(&name).await? else {
         return Err(oc_kit::OcError::NotFound.into());
     };
     let restore = target(HxAttrs::post(format!("{PAGE}/restore/{token}")));
-    answer(&st, vec![undo_notice(&format!("Deleted '{}'", title(&name)), restore)]).await
+    answer(&st, vec![undo_notice(&format!("Removed '{}'", title(&name)), restore)]).await
 }
 
 async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String>) -> Result<Response, Error> {

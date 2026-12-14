@@ -4,21 +4,21 @@
 {%- else %}
 <div class="oc-table-wrap">
 <table class="oc-table">
-<thead><tr><th scope="col">Model</th><th scope="col">Account</th><th scope="col">Created (UTC)</th><th scope="col">Last sign-in (UTC)</th><th scope="col">USB setup</th><th scope="col">Status</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
+<thead><tr><th scope="col">Model</th><th scope="col">Created (UTC)</th><th scope="col">Last sign-in (UTC)</th><th scope="col">USB setup</th><th scope="col">Status</th><th scope="col" class="oc-col-actions"><span class="oc-sr-only">Actions</span></th></tr></thead>
 <tbody>
 {%- for d in devices %}
 <tr>
 <td>{{ Self::name(d) }}</td>
-<td class="oc-cell-copy"><span><span class="oc-truncate oc-mono">{{ d.account }}</span>{{ Self::copy(d) }}</span></td>
 <td class="oc-mono">{{ Self::when(d.created_at) }}</td>
 <td class="oc-mono">{{ Self::when(d.last_signin_at) }}</td>
 <td>{% if let Some(s) = self.setup(d) %}<span>{{ s }}</span>{% else %}<span class="oc-secondary">None</span>{% endif %}</td>
-<td>{% if d.revoked %}<span class="oc-status oc-status--danger">{{ Self::icon(d) }}<span>Revoked</span></span>{% else %}<span class="oc-status oc-status--success">{{ Self::icon(d) }}<span>Active</span></span>{% endif %}</td>
-<td class="oc-col-actions">{% if !d.revoked %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/devices/{{ d.id }}/revoke" hx-target="#device-list" hx-swap="outerHTML">Revoke</button>{% endif %}</td>
+<td>{% if d.revoked %}<span class="oc-status oc-status--danger">{{ Self::icon(d) }}<span>Removed</span></span>{% else %}<span class="oc-status oc-status--success">{{ Self::icon(d) }}<span>Active</span></span>{% endif %}</td>
+<td class="oc-col-actions">{% if !d.revoked %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/devices/{{ d.id }}/remove" hx-target="#device-list" hx-swap="outerHTML" aria-describedby="device-remove-hint">Remove</button>{% endif %}</td>
 </tr>
 {%- endfor %}
 </tbody>
 </table>
 </div>
+<p class="oc-secondary" id="device-remove-hint">Remove: the tablet loses access to this server at once (sync, books, AI). Undo, or set it up again over USB, gives it back.</p>
 {%- endif %}
 </div>
