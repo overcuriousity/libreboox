@@ -3,7 +3,7 @@
 //! The tablet's `AssistantRequestInfo` (PascalCase) becomes one streamed chat completion:
 //! - system: the owner's prompt named `PromptType`, else the built-in one for `ClusterType`
 //!   (`ai::prompt`), rendered with author, book, text, language and word count; then `CustomPrompt`
-//!   and the language/length hint, each as its own paragraph;
+//!   and the language hint (`WordCount` only fills `{words}`, see `prompt::lang_hint`), each as its own paragraph;
 //! - then `HistoryMessages` (roles `user` and `assistant` only, the last [`HISTORY_MAX`]);
 //! - then the user's text from `TextList`: `reading` the 3rd item (page text), `asking` the 4th,
 //!   `docProcessing` the 3rd; otherwise the last non-empty item, and with none `CustomPrompt` (then
@@ -141,7 +141,7 @@ fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String) -> Plan {
     if !custom_is_question && !custom.is_empty() {
         system.push(custom.to_owned());
     }
-    let hint = prompt::lang_hint(&lang, words);
+    let hint = prompt::lang_hint(&lang);
     if !hint.is_empty() {
         system.push(hint);
     }

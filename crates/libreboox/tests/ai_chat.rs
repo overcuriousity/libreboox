@@ -94,7 +94,7 @@ async fn chat_maps_request_to_openai() {
     assert_eq!(body["model"], "c");
     assert_eq!(body["stream"], true);
     let vars = Vars { author: "Ann", book: "Book", text: "the page text", lang: "de", words: 100 };
-    let system = format!("{}\n\nAnswer in de. About 100 words.", prompt::render(prompt::builtin("reading"), &vars));
+    let system = format!("{}\n\nAnswer in de.", prompt::render(prompt::builtin("reading"), &vars));
     assert_eq!(
         messages(body),
         vec![

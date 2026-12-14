@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+
+- AI answers no longer mention "about 100000 words". The tablet echoed a placeholder word count back with every chat and reading request, and libreboox turned it into a length instruction for the model; it no longer adds one. Prompts can still use `{words}`.
+
 ## [2026.12.9] - 2026-12-13
 
 ### Added

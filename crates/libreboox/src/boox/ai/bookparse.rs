@@ -596,7 +596,7 @@ async fn summarise(st: &AppState, text: &str, lang: &str, name: &str) -> Result<
         let joined = summaries.iter().enumerate().map(|(i, s)| format!("Part {}:\n{s}", i + 1)).collect::<Vec<_>>();
         format!("Book: {name}\nSummaries of its parts, in order:\n\n{}", joined.join("\n\n"))
     };
-    let system = match prompt::lang_hint(lang, 0) {
+    let system = match prompt::lang_hint(lang) {
         h if h.is_empty() => BOOK_PROMPT.to_owned(),
         h => format!("{BOOK_PROMPT} {h}"),
     };

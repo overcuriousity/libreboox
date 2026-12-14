@@ -155,8 +155,7 @@ fn system_text(st: &AppState, body: &Value, params: &Value, q: &Question) -> Str
         own
     };
     let options = body.get("Options").cloned().unwrap_or(Value::Null);
-    let words = options.get("WordCount").and_then(Value::as_u64).map_or(0, |n| u32::try_from(n).unwrap_or(u32::MAX));
-    let hint = prompt::lang_hint(&text(&options, "Lang"), words);
+    let hint = prompt::lang_hint(&text(&options, "Lang"));
     if !hint.is_empty() {
         s.push_str("\n\n");
         s.push_str(&hint);

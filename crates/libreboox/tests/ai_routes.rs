@@ -505,10 +505,9 @@ fn prompt_render_and_hints() {
     assert_eq!(prompt::render("{book} by {author}", &v), "B by A");
     // Values are inserted once, never expanded again; unknown braces stay.
     assert_eq!(prompt::render("{text}|{lang}|{words}|{other}|{", &v), "T {author}|de|100|{other}|{");
-    assert_eq!(prompt::lang_hint("de", 100), "Answer in de. About 100 words.");
-    assert_eq!(prompt::lang_hint("de", 0), "Answer in de.");
-    assert_eq!(prompt::lang_hint("", 50), "About 50 words.");
-    assert_eq!(prompt::lang_hint("", 0), "");
+    assert_eq!(prompt::lang_hint("de"), "Answer in de.");
+    assert_eq!(prompt::lang_hint(" "), "");
+    assert_eq!(prompt::lang_hint(""), "");
     assert_eq!(prompt::builtin("x"), prompt::builtin("asking"));
     for c in ["reading", "writing", "asking", "docProcessing"] {
         assert!(!prompt::builtin(c).is_empty());

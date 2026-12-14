@@ -62,16 +62,11 @@ pub fn builtin(cluster: &str) -> &'static str {
     }
 }
 
-/// "Answer in {lang}." and "About {words} words.", joined by a space; an empty language or zero
-/// words leaves its sentence out (both: the empty string).
-pub fn lang_hint(lang: &str, words: u32) -> String {
+/// "Answer in {lang}."; an empty language gives the empty string. The tablet's `WordCount` is not
+/// turned into a length sentence: its meaning is unconfirmed and the tablet echoes the
+/// `prompt/list` guess (100000) back, which models repeated as "about 100000 words". Owner
+/// templates can still use `{words}`.
+pub fn lang_hint(lang: &str) -> String {
     let lang = lang.trim();
-    let mut parts = Vec::new();
-    if !lang.is_empty() {
-        parts.push(format!("Answer in {lang}."));
-    }
-    if words > 0 {
-        parts.push(format!("About {words} words."));
-    }
-    parts.join(" ")
+    if lang.is_empty() { String::new() } else { format!("Answer in {lang}.") }
 }
