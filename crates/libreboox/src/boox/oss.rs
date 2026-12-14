@@ -104,7 +104,7 @@ impl Store {
     async fn insert_oss_grant(&self, id: &str, device: &str, secret: &str, security: &str) -> Result<bool, Error> {
         let now = (self.clock)();
         let expires = now + GRANT_TTL;
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         sqlx::query!("DELETE FROM grants WHERE device_id = ? AND kind = 'oss' AND expires_at <= ?", device, now)
             .execute(&mut *tx)
             .await

@@ -202,7 +202,7 @@ impl Store {
         let fold = fold(&b.name);
         let uploaded = source == SOURCE_UPLOAD;
         let key = crate::library::book::native_key(self.uid(), &b.book_id, &b.ext);
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         let inserted = sqlx::query!(
             "INSERT INTO library_book (book_id, sha256, fingerprint, size, ext, name, account, path, state,
                error, published_at, created_at, updated_at, source, name_fold, uploaded)
@@ -455,7 +455,7 @@ impl Store {
     /// book itself. The same bytes
     /// seen again later become a new book.
     pub async fn forget_book(&self, book_id: &str) -> Result<(), Error> {
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         sqlx::query!(
             "DELETE FROM library_file WHERE sha256 = (SELECT sha256 FROM library_book WHERE book_id = ?)",
             book_id
@@ -751,7 +751,7 @@ impl Store {
     /// Shows a hidden hash again: its row goes, and so do the rows of files holding it, so the next
     /// pass downloads them and publishes a new book. False when it was not hidden.
     pub async fn unhide(&self, sha256: &str) -> Result<bool, Error> {
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         let n = sqlx::query!("DELETE FROM library_hidden WHERE sha256 = ?", sha256)
             .execute(&mut *tx)
             .await

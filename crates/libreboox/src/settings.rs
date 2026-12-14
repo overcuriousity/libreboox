@@ -750,7 +750,7 @@ impl Settings {
         let (this, store, now) = (self.clone(), store.clone(), (store.clock)());
         tokio::spawn(async move {
             let _guard = guard;
-            let mut tx = store.pool().begin().await.map_err(OcError::from)?;
+            let mut tx = store.write_tx().await.map_err(OcError::from)?;
             for (key, value) in changed {
                 sqlx::query!(
                     "INSERT INTO setting (key, value, updated_at) VALUES (?, ?, ?) \

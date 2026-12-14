@@ -276,7 +276,7 @@ impl Store {
         let id = new_id();
         let fields = if fields.is_object() { fields.to_string() } else { "{}".to_owned() };
         let now = self.now();
-        let mut tx = self.pool().begin().await.map_err(OcError::from)?;
+        let mut tx = self.write_tx().await.map_err(OcError::from)?;
         sqlx::query!(
             "INSERT INTO ai_record (id, conversation, seq, account, content, status, fields, created_at, updated_at)
              SELECT ?1, ?2, COALESCE(MAX(seq), 0) + 1, ?3, ?4, 0, ?5, ?6, ?6 FROM ai_record WHERE conversation = ?2",
