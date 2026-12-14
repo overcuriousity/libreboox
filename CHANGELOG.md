@@ -4,12 +4,15 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.10] - 2026-12-14
+
 ### Added
 
 - **Integrations, Tablet**, **Measured on the tablet**: what the companion measured on each tablet (**Troubleshooting**, **Check connections**, in a companion that has it) against what libreboox expects, row by row: the cluster entry fields, the NTP, captive-portal and Private DNS settings, and for every BOOX and third-party host whether it is blocked, points at libreboox or is reachable (DNS lookup and a connection to port 443, nothing sent). One table, a line per item with Via (cluster entry, block list, Android setting), Expected, Measured and State; each area names where it is set (config key, environment variable, web setting, block list). **Features through libreboox** lists what the tablet reaches through the cluster entry and how libreboox answers it now (AI features with their model or "Off", OCR and live dictation not served yet).
 
 ### Changed
 
+- Bundles libreboox Companion 0.2.0, which adds **Troubleshooting**, **Check connections** on the tablet (the measurement **Measured on the tablet** shows). Update the tablet with Set up tablet, **Update the companion**.
 - **Integrations, AI, Prompts** shows what every request is answered with: the built-in prompts (Reading, Writing, Asking, Document) with their text and a preview of what is sent, each changeable and resettable (with Undo); the fixed prompts for translation, book summary and minutes; and **Seen from the tablet**, the prompt names and chat types the tablet sent and the prompt each gets. Own prompts show their template and preview and have **Edit**; **Add a prompt** no longer replaces a prompt of the same name. Previews update as you type.
 - The reading assistant uses the current reading prompt for every question. It no longer uses the tablet's stored copy of it (`SystemInfo`), so a changed prompt applies to books opened before.
 
