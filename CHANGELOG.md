@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.11] - 2026-12-14
+
 ### Changed
 
 - Bundles libreboox Companion 0.3.0. It is down to three things: its status, **Check connections** (now with the block list, to copy or save) and **Unenroll**. Update the tablet with Set up tablet, **Update the companion**.
