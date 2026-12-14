@@ -6,6 +6,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
+- **Integrations**: a **Notes** row shows how many notebooks libreboox holds in Sync Gateway (and the size of the notes' files) and how many each tablet's companion counted, with the time of that count: "6 notebooks on libreboox (12.4 MiB) · tablet "Go 10.3": 6 notebooks (as of 14:02 UTC)". It warns "not all notes have synced yet" when a tablet has counted more notebooks than libreboox holds for over an hour, and says so when Sync Gateway cannot be read. Notebooks in the notes app's trash do not count. A cue, not a notes browser: only numbers are kept.
+- `POST /api/v1/companion/notes`: the companion's count of notebooks and folders (numbers only), stored per device.
 - **Integrations, AI**, **Jobs**: meeting minutes, book summaries and transcriptions, which run one at a time. Each waiting or running job and the last 20 show their state, when they were asked, started and finished, what a waiting job waits behind, and why a failed one failed. The list updates by itself.
 - **Integrations, AI**: **Remove key** on an endpoint, with Undo.
 - A book the tablet deleted from its cloud library is marked "Deleted on the tablet" in the list, with **Publish again** (it comes back as a new book, under a new id); libreboox never publishes it again on its own, and uploading the same bytes says so.
