@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR REPLACE INTO library_pending_blob (key, book_id, created_at) VALUES (?, ?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "8b7b486d38d5ecd92aa9f1c40548d0144bd136b68d49d839c1cd012cfa6a5f32"
+}

@@ -18,6 +18,7 @@ use fake::FakeGateway;
 use libreboox::app::AppState;
 use libreboox::library::book::{commit_doc, fingerprint, message_doc, metadata_doc, native_key};
 use libreboox::library::mirror::LIMIT_NOTE;
+use libreboox::library::removal::run_removals;
 use libreboox::library::{PassReport, pass};
 use libreboox::settings::{LibraryDir, NextcloudAccount};
 use libreboox::store::library::BookRow;
@@ -234,6 +235,11 @@ impl T {
         panic!("only {:?} arrived", self.gets());
     }
 
+    async fn blobs(&self, book: &str) -> Vec<String> {
+        let prefix = format!("{}/reader/{book}/", self.uid());
+        libreboox::boox::oss::list_prefix(&self.st, &prefix, 1000).await.unwrap().into_iter().map(|o| o.key).collect()
+    }
+
     /// The document without its `_rev`.
     fn doc(&self, id: &str) -> Value {
         let mut d = self.gw.doc(id).unwrap_or_else(|| panic!("no document {id}"));
@@ -314,18 +320,154 @@ async fn second_pass_is_quiet() {
 }
 
 #[tokio::test]
-async fn replaced_bytes_new_book() {
+async fn a_changed_file_replaces_its_book() {
     let t = setup(&tree(), vec![dir("da", "a", false)]).await;
     pass(&t.st).await;
+    let old = t.books().await.remove(0);
     t.set_file("a/one.epub", epub("one, second edition"), "e9", None);
     let r = pass(&t.st).await;
     assert_eq!(r.new_books, 1);
+    // The old book waits for the minute tick, which removes it: no source holds its bytes now.
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.books_removed, 1, "{r:?}");
     let books = t.books().await;
-    assert_eq!(books.len(), 2);
-    assert!(books.iter().all(|b| b.state == "published" && b.path == "a/one.epub"));
-    for b in &books {
-        assert!(t.gw.doc(&format!("{}#{}", t.uid(), b.book_id)).is_some());
+    assert_eq!(books.len(), 1);
+    assert_ne!(books[0].book_id, old.book_id);
+    assert_eq!(t.gw.doc(&format!("{}#{}", t.uid(), old.book_id)).unwrap()["status"], 1);
+    assert!(t.blobs(&old.book_id).await.is_empty(), "its objects are gone");
+}
+
+#[tokio::test]
+async fn a_changed_file_keeps_a_book_another_file_holds() {
+    let t = setup(&tree(), vec![dir("da", "a", false), dir("db", "b", false)]).await;
+    pass(&t.st).await;
+    let old = t.books().await.remove(0);
+    t.set_file("a/one.epub", epub("one, second edition"), "e9", None);
+    pass(&t.st).await;
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!((r.books_removed, r.books_kept), (0, 1), "b/copy.epub still holds it: {r:?}");
+    assert!(t.st.store.book_by_id(&old.book_id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_file_gone_upstream_removes_its_book_after_a_complete_listing() {
+    let t = setup(&tree(), vec![dir("da", "a", true)]).await;
+    pass(&t.st).await;
+    assert_eq!(t.books().await.len(), 2);
+    t.dav.lock().unwrap().files.remove("a/sub/two.epub");
+    // A listing with an unreadable subfolder forgets nothing.
+    t.set_file("a/locked/x.epub", epub("x"), "ex", None);
+    t.dav.lock().unwrap().deny.push("a/locked".into());
+    pass(&t.st).await;
+    assert!(t.st.store.library_file("nc1", "a/sub/two.epub").await.unwrap().is_some());
+    t.dav.lock().unwrap().deny.clear();
+    pass(&t.st).await;
+    assert!(t.st.store.library_file("nc1", "a/sub/two.epub").await.unwrap().is_none());
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.books_removed, 1, "{r:?}");
+    let mut names: Vec<_> = t.books().await.into_iter().map(|b| b.name).collect();
+    names.sort();
+    assert_eq!(names, ["one.epub", "x.epub"]);
+}
+
+#[tokio::test]
+async fn a_moved_file_is_not_downloaded_again_and_keeps_its_book() {
+    let t = setup(&tree(), vec![dir("da", "a", true)]).await;
+    pass(&t.st).await;
+    let two = t.books().await.into_iter().find(|b| b.name == "two.epub").unwrap();
+    let moved = t.dav.lock().unwrap().files.remove("a/sub/two.epub").unwrap();
+    t.dav.lock().unwrap().files.insert("a/other/two.epub".into(), moved);
+    t.clear();
+    pass(&t.st).await;
+    assert!(t.gets().is_empty(), "same size and ETag: {:?}", t.gets());
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.books_removed, 0, "{r:?}");
+    assert!(t.st.store.book_by_id(&two.book_id).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn orphan_checks_wait_while_a_pass_runs() {
+    let t = setup(&tree(), vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let b = t.books().await.remove(0);
+    t.st.store.request_orphan_check(&b.book_id, 0).await.unwrap();
+    let gate = t.gate(0);
+    t.set_file("a/new.epub", epub("new"), "en", None);
+    let st = t.st.clone();
+    let running = tokio::spawn(async move { pass(&st).await });
+    t.wait_gets(1).await;
+    // A removal tick runs beside the pass (the work lock is per step), but leaves the check.
+    let r = tokio::time::timeout(std::time::Duration::from_secs(5), run_removals(&t.st)).await.unwrap().unwrap();
+    assert_eq!(r, Default::default());
+    gate.add_permits(100);
+    running.await.unwrap();
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.books_kept, 1, "a/one.epub still holds it: {r:?}");
+}
+
+#[tokio::test]
+async fn a_record_without_the_marker_is_still_libreboox_s() {
+    let t = setup(&tree(), vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let b = t.books().await.remove(0);
+    let id = format!("{}#{}", t.uid(), b.book_id);
+    // The tablet rewrote the record without the field it does not know.
+    let mut doc = t.gw.doc(&id).unwrap();
+    doc.as_object_mut().unwrap().remove("librebooxBook");
+    t.gw.put_raw(&id, doc);
+    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
+    let (rows, total) = libreboox::library::catalog::page(&t.st, "", 1, false).await.unwrap();
+    assert_eq!((rows.len(), total), (1, 1), "not listed twice: {rows:?}");
+    t.st.store.request_book_removal(&b.book_id, true, 0).await.unwrap();
+    let r = run_removals(&t.st).await.unwrap();
+    assert_eq!(r.books_removed, 1, "Hide still works: {r:?}");
+    assert_eq!(t.gw.doc(&id).unwrap()["status"], 1);
+}
+
+#[tokio::test]
+async fn a_book_deleted_on_the_tablet_is_shown_and_published_again_on_request() {
+    let t = setup(&tree(), vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let b = t.books().await.remove(0);
+    let id = format!("{}#{}", t.uid(), b.book_id);
+    let mut doc = t.gw.doc(&id).unwrap();
+    doc["status"] = json!(2);
+    t.gw.put_raw(&id, doc);
+    libreboox::library::tablet_books::sync(&t.st).await.unwrap();
+    let rows = libreboox::library::catalog::page(&t.st, "", 1, false).await.unwrap().0;
+    assert_eq!(rows[0].state, "Deleted on the tablet");
+    assert!(rows[0].tablet_deleted);
+    // The mirror does not bring it back on its own.
+    t.clear();
+    pass(&t.st).await;
+    assert!(t.puts().is_empty(), "{:?}", t.puts());
+    // Publish again: a new id, the bytes moved along, the old id's objects gone.
+    let again = libreboox::library::mirror::republish(&t.st, &b.book_id).await.unwrap().unwrap();
+    assert_ne!(again.book_id, b.book_id);
+    assert_eq!(again.state, "published");
+    assert_eq!(t.gw.doc(&format!("{}#{}", t.uid(), again.book_id)).unwrap()["status"], 0);
+    assert!(t.blobs(&b.book_id).await.is_empty());
+    assert_eq!(t.blobs(&again.book_id).await.len(), 1);
+    assert!(!libreboox::library::catalog::page(&t.st, "", 1, false).await.unwrap().0[0].tablet_deleted);
+}
+
+#[tokio::test]
+async fn an_object_of_an_interrupted_add_is_swept_and_nothing_else() {
+    let t = setup(&tree(), vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let uid = t.uid();
+    let orphan = libreboox::library::book::native_key(&uid, "deadbeef", "epub");
+    let tablet = libreboox::library::book::native_key(&uid, "tabletbook", "epub");
+    for key in [&orphan, &tablet] {
+        let tmp = libreboox::boox::oss::tmp_path(&t.st);
+        std::fs::write(&tmp, b"x").unwrap();
+        libreboox::boox::oss::store_own_file(&t.st, key, &tmp, "application/epub+zip").await.unwrap();
     }
+    t.st.store.add_pending_blob(&orphan, "deadbeef", 0).await.unwrap();
+    libreboox::library::mirror::sweep_pending(&t.st).await;
+    assert!(t.blobs("deadbeef").await.is_empty());
+    assert_eq!(t.blobs("tabletbook").await.len(), 1, "a key libreboox did not note stays");
+    assert_eq!(t.blobs(&t.books().await[0].book_id).await.len(), 1);
 }
 
 #[tokio::test]
@@ -411,7 +553,8 @@ async fn subfolders_off_and_on() {
     let gets = t.gets();
     assert!(!gets.iter().any(|g| g.contains("hidden") || g.contains("eleven") || g.contains(".dot")), "{gets:?}");
     let st = t.st.store.dir_statuses().await.unwrap();
-    assert_eq!(st[0].error.as_deref(), Some(LIMIT_NOTE));
+    assert_eq!(st[0].error.as_deref(), Some("Stopped at 10 levels of subfolders."));
+    assert!(libreboox::library::mirror::is_note(LIMIT_NOTE), "a note written before still reads as one");
 }
 
 #[tokio::test]

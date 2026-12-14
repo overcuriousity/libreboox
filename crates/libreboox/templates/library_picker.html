@@ -46,7 +46,7 @@
       <label class="oc-row"><input type="checkbox" name="subfolders" value="on"{% if subfolders %} checked{% endif %} aria-describedby="pick-sub-hint"> Include subfolders</label>
       <span class="oc-secondary" id="pick-sub-hint">Without Include subfolders, only the files directly in a folder are read.</span>
     </div>
-    <div class="oc-dialog__actions"><button type="button" class="oc-btn" data-oc-dialog-close>Cancel</button><button type="submit" class="oc-btn oc-btn--primary"{% if chips.is_empty() %} disabled{% endif %}>Add {{ chips.len() }} folders</button></div>
+    <div class="oc-dialog__actions"><button type="button" class="oc-btn" data-oc-dialog-close>Cancel</button><button type="submit" class="oc-btn oc-btn--primary"{% if chips.is_empty() %} disabled{% endif %}>{% if chips.len() == 1 %}Add 1 folder{% else %}Add {{ chips.len() }} folders{% endif %}</button></div>
   </form>
 {%- else %}
   {%- if !accounts.is_empty() %}

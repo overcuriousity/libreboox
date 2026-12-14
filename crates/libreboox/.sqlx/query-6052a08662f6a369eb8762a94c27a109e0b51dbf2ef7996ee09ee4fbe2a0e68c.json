@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_book SET uploaded = ? WHERE book_id = ?",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "6052a08662f6a369eb8762a94c27a109e0b51dbf2ef7996ee09ee4fbe2a0e68c"
+}

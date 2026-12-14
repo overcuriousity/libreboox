@@ -2,11 +2,19 @@
 //! Integrations → Library.
 //!
 //! The minute tick reads the READER_LIBRARY changes feed (checkpoint `TABLET_BOOKS`) and keeps the
-//! records `<uid>#<id>` without libreboox's `librebooxBook` marker and with `status` 0; one is
-//! listed once the book's file is stored in libreboox at its native key (checked again every
-//! tick). A deleted record, or one whose `status` is no longer 0, leaves the list. Nothing is written to Sync Gateway or the blob store.
+//! records `<uid>#<id>` that are not libreboox's (no `librebooxBook` marker and an id libreboox
+//! never published) and have `status` 0; one is listed once the book's file is stored in libreboox
+//! at its native key (checked again every tick), with its `hashTag` and the SHA-256 of the stored
+//! file, so the same bytes are not added again. A deleted record, or one whose `status` is no
+//! longer 0, leaves the list.
+//!
+//! A record of libreboox's whose `status` is no longer 0, or that was deleted, marks its book as
+//! deleted on the tablet (owner decision 2026-12-14: only shown, never published again unasked);
+//! `status` 0 again clears the mark. Nothing is written to Sync Gateway or the blob store.
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tokio::io::AsyncReadExt;
 
 use super::book::{MARKER, native_key};
 use crate::app::AppState;
@@ -19,9 +27,18 @@ pub const FEED: &str = "TABLET_BOOKS";
 /// Records read per request.
 const PAGE: u32 = 500;
 
-/// Reads the READER_LIBRARY changes since the last call into `tablet_book`. An `Err` (Sync Gateway
-/// cannot be read) leaves the list and the checkpoint as they were.
+/// Reads the READER_LIBRARY changes since the last call into `tablet_book` and the books' tablet
+/// state, under the mirror's work lock; then hashes newly stored tablet books. An `Err` (Sync
+/// Gateway cannot be read) leaves the list and the checkpoint as they were.
 pub async fn sync(st: &AppState) -> Result<(), Error> {
+    {
+        let _w = st.library.lock().await;
+        read_changes(st).await?;
+    }
+    hash_stored(st).await
+}
+
+async fn read_changes(st: &AppState) -> Result<(), Error> {
     let uid = st.store.uid().to_owned();
     let channel = format!("{uid}-READER_LIBRARY");
     let mut since = st.store.checkpoint(FEED).await?.unwrap_or_default();
@@ -57,7 +74,20 @@ async fn apply(st: &AppState, uid: &str, doc: &Value) -> Result<(), Error> {
         return Ok(());
     };
     let gone = doc["_deleted"].as_bool() == Some(true) || doc["_removed"].as_bool() == Some(true);
-    if gone || doc["status"].as_i64() != Some(0) || doc.get(MARKER).is_some() {
+    let live = !gone && doc["status"].as_i64() == Some(0);
+    let ours = doc.get(MARKER).is_some()
+        || st.store.is_own_book(book_id).await?
+        || st.store.book_by_id(book_id).await?.is_some();
+    if ours {
+        st.store.forget_tablet_book(id).await?;
+        // A removal of libreboox's own writes `status` 1 before the book's rows go.
+        if st.store.book_by_id(book_id).await?.is_some() && st.store.book_removal_state(book_id).await?.is_none() {
+            let at = st.store.now().saturating_mul(1000);
+            st.store.set_tablet_deleted(book_id, (!live).then_some(at)).await?;
+        }
+        return Ok(());
+    }
+    if !live {
         return st.store.forget_tablet_book(id).await;
     }
     let (Some(name), Some(ext)) = (doc["name"].as_str(), doc["type"].as_str()) else {
@@ -80,6 +110,29 @@ async fn apply(st: &AppState, uid: &str, doc: &Value) -> Result<(), Error> {
             created_at: at("createdAt"),
             updated_at: at("updatedAt"),
             stored: stored.is_some(),
+            hash_tag: doc["hashTag"].as_str().filter(|t| !t.is_empty()).map(str::to_owned),
         })
         .await
+}
+
+/// The SHA-256 of every stored tablet book that has none yet, read from libreboox's copy. Then
+/// WebDAV files skipped because a tablet book had their bytes are read again where that book is
+/// gone.
+async fn hash_stored(st: &AppState) -> Result<(), Error> {
+    for (doc_id, key) in st.store.tablet_books_without_hash().await? {
+        let Some((mut file, _, _)) = crate::boox::oss::open_own(st, &key).await? else {
+            continue;
+        };
+        let mut sha = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = file.read(&mut buf).await.map_err(oc_kit::OcError::internal)?;
+            if n == 0 {
+                break;
+            }
+            sha.update(&buf[..n]);
+        }
+        st.store.set_tablet_book_hash(&doc_id, &hex::encode(sha.finalize())).await?;
+    }
+    st.store.forget_files_of_gone_tablet_books().await
 }

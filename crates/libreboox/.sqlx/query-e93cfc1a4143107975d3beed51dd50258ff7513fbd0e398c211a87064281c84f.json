@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT book_id AS \"book_id!\", requested_at, hide AS \"hide: bool\" FROM library_book_removal\n               WHERE undo_until <= ? ORDER BY requested_at, book_id",
+  "query": "SELECT book_id AS \"book_id!\", requested_at, hide AS \"hide: bool\", orphan AS \"orphan: bool\"\n               FROM library_book_removal\n               WHERE claimed = 1 OR (orphan = 1 AND ? AND undo_until <= ?) ORDER BY requested_at, book_id",
   "describe": {
     "columns": [
       {
@@ -35,16 +35,28 @@
             "name": "hide"
           }
         }
+      },
+      {
+        "name": "orphan: bool",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "library_book_removal",
+            "name": "orphan"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 1
+      "Right": 2
     },
     "nullable": [
       true,
       false,
+      false,
       false
     ]
   },
-  "hash": "364228debb9996ae8d71a050417c2fa704c8c55342691ea0325ab16045f9602f"
+  "hash": "e93cfc1a4143107975d3beed51dd50258ff7513fbd0e398c211a87064281c84f"
 }

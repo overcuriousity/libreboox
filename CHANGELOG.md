@@ -8,6 +8,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - **Integrations, AI**, **Jobs**: meeting minutes, book summaries and transcriptions, which run one at a time. Each waiting or running job and the last 20 show their state, when they were asked, started and finished, what a waiting job waits behind, and why a failed one failed. The list updates by itself.
 - **Integrations, AI**: **Remove key** on an endpoint, with Undo.
+- A book the tablet deleted from its cloud library is marked "Deleted on the tablet" in the list, with **Publish again** (it comes back as a new book, under a new id); libreboox never publishes it again on its own, and uploading the same bytes says so.
+- Books a tablet uploaded are recognised by content (SHA-256 of libreboox's copy) and by the BOOX fingerprint: uploading or importing the same bytes reports a duplicate, and the same book uploaded by two tablets is listed once.
+- libreboox remembers the ids of the Library records it wrote, so a record the tablet rewrote without the `librebooxBook` field is still its own: not listed twice, and Remove and Hide still work.
 
 ### Changed
 
@@ -22,6 +25,18 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - The capture banner shows the end with its date (UTC), says when capture is full and nothing more is written, and changes or goes by itself when capture fills up or ends.
 - An AI endpoint answering HTTP 429 now gives the tablet "The AI endpoint is rate-limiting; try again later." instead of "The AI endpoint refused the request." (code `100008` as before).
 - A failed meeting-minutes or transcription job sends its reason to the tablet in the answer's `message` (their answers have no other field for it); a failed book summary also fills `message`, besides `errorMessage`. Whether the tablet shows it is on the tablet checklist.
+- **Integrations, Library**: the page shows a short Books line ("12 books · 2 from the tablet · 1 hidden"), the upload and **Browse books**; the list itself (search, Hidden, pages, Download, Remove, Hide, Undo, Publish again, Show) is in the **Books** dialog, which keeps its search, page and view through every action and upload. The WebDAV import follows right below.
+- A WebDAV file whose content changes replaces its book: the new content is published and the old book leaves the tablet (with its reading progress and annotations) within a minute, unless another listed file or an upload still holds the old content. A file deleted, moved or renamed upstream is forgotten after a complete listing of its folder (never after a partial one), and its book goes the same way when nothing else holds it. A moved or renamed file with the same size and ETag is not downloaded again.
+- A book can have several sources ("folder wins"): removing a folder with its books takes every book no listed folder still holds, uploaded or not. **Remove** on an uploaded book a listed folder also holds only drops the upload and says so; the list offers **Hide** for books in listed folders and **Remove** for the rest, and both routes check this on the server. Uploading the bytes of a WebDAV book gives it an upload source.
+- **Remove folder, keep books** forgets the folder's files: its books stay in the library until removed one by one, and a later removal of a parent folder no longer takes them.
+- **Hide…** asks first and says what it does: the book leaves the tablet's Library, its handwriting, notes and reading progress are deleted on this server, and **Show** brings it back as a new book.
+- Undo of a Remove or Hide works as long as the minute tick has not started it (the notice pauses while hovered). A waiting Remove or Hide shows **Undo** in the list too.
+- Each folder card shows its books and what was skipped there, with names ("Skipped: 2 larger than 512 MiB (a.pdf, b.pdf)"), and which limit stopped a listing ("Stopped at 10 000 files.", "Stopped at 10 000 folders.", "Stopped at 10 levels of subfolders."). The global "Skipped WebDAV files" line is gone.
+- Removals, the tablet's books and uploads no longer wait for a running check: the check takes its lock per file. An upload is published at once.
+- Adding folders, and turning **Include subfolders** on, starts a check at once. **Include subfolders** and an account's **Test** say what they did; a refused account **Remove** is shown in the account's dialog; a refused **Add n folders** keeps the picker's ticks. "Add 1 folder" is singular; a folder that cannot be listed cannot be ticked. The interval button reads **Change interval**. The Add account dialog opens empty each time.
+- The status polls every 3 s while checking or removing (30 s while removals wait for Sync Gateway), answers "nothing changed" without redrawing, and reloads the books list only when books changed. "Sync Gateway is not answering" reads "The sync service (Sync Gateway) is not answering; removals wait until it is back."
+- **Show** says "Checking now; it comes back as a new book."
+- A file over 512 MiB is refused in the browser before anything is sent, with its name.
 
 ### Fixed
 
@@ -33,6 +48,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Set up tablet: the wait after the restart no longer runs out although the tablet is back. The companion signs in while it connects, before the restart, and the BOOX apps then keep using that sign-in; any request the tablet makes with it after setup now counts (libreboox notes when a device was last seen, at most every 30 seconds).
 - **Turn off** in the capture banner on a page other than AI no longer answers an out-of-band swap for the AI page's Capture section, which that page does not have.
 - A failed book summary's `errorCode` no longer depends on the wording of its message: libreboox stores why a job failed (not set up, endpoint, other) with the job.
+- Removing a book no longer overwrites a change the tablet made to its record at the same moment (the write is conditional on the revision read, and retried).
+- Two adds of the same bytes at the same time give one book and a "same content" report instead of an error.
+- A file stored for a new book whose journal row never came (a crash in between) is deleted at start and hourly; only keys libreboox noted itself, never the tablet's.
 
 ### Removed
 

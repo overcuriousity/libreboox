@@ -777,6 +777,25 @@ pub async fn delete_own_prefix(st: &AppState, prefix: &str) -> Result<usize, Err
     }
 }
 
+/// Deletes the one stored object `key` of this installation's own store (row and file), under the
+/// commit lock. True when there was one.
+pub async fn delete_own_key(st: &AppState, key: &str) -> Result<bool, Error> {
+    if !native_key(key, st.store.uid()) {
+        return Err(OcError::internal("an object to delete has an invalid key").into());
+    }
+    let blobs = root(&st.cfg.data_dir);
+    let _commit = COMMIT.lock().await;
+    let Some(file) = st.store.delete_blob(key).await? else {
+        return Ok(false);
+    };
+    if let Err(e) = tokio::fs::remove_file(blobs.join(file)).await
+        && e.kind() != ErrorKind::NotFound
+    {
+        tracing::warn!("cannot remove a deleted object's file: {e}");
+    }
+    Ok(true)
+}
+
 /// The stored object `key` opened for reading, with its size and content type.
 pub async fn open_own(st: &AppState, key: &str) -> Result<Option<(tokio::fs::File, u64, String)>, Error> {
     let blobs = root(&st.cfg.data_dir);

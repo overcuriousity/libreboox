@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT OR IGNORE INTO library_own_book (book_id, at) VALUES (?, ?)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "2c018d7f604560ae4fe8ed1cd019b6d3f557c0150fdb21820109a7c189f21de7"
+}

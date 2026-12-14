@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT f.account AS \"account!\", f.path AS \"path!\" FROM library_file f\n               WHERE f.sha256 IS NOT NULL AND f.note IS NULL AND EXISTS (SELECT 1 FROM library_file g\n                 WHERE g.sha256 = f.sha256 AND g.note IS NULL\n                   AND (g.account < f.account OR (g.account = f.account AND g.path < f.path)))",
+  "describe": {
+    "columns": [
+      {
+        "name": "account!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "name": "path!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "library_file",
+            "name": "path"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "e986ddc9e6d708a6234d6bc7d892d13724511382f28cef0a20cac0ed1827cb09"
+}

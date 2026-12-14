@@ -1,0 +1,21 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT COUNT(*) FROM library_book WHERE name_fold LIKE ?1 ESCAPE '\\')\n                    + (SELECT COUNT(*) FROM tablet_book t WHERE t.stored = 1 AND t.name_fold LIKE ?1 ESCAPE '\\'\n                       AND (t.sha256 IS NULL OR (\n                         NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)\n                         AND NOT EXISTS (SELECT 1 FROM tablet_book o WHERE o.stored = 1 AND o.sha256 = t.sha256\n                           AND (o.created_at < t.created_at OR (o.created_at = t.created_at AND o.doc_id < t.doc_id))))))\n                    AS \"n!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "n!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9ca78cccb67226819e70c0dbb72bc56832cc86d03847597ce39e4873e963b22c"
+}
