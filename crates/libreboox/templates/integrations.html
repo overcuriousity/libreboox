@@ -4,7 +4,11 @@
   {%- for a in areas %}
     <li class="oc-list__item">
       <div class="oc-list__main oc-stack lb-tight">
+        {%- if a.href.is_empty() %}
+        <span class="oc-list__title">{{ a.title }}</span>
+        {%- else %}
         <a class="oc-list__title" href="{{ a.href }}">{{ a.title }}</a>
+        {%- endif %}
         {%- if let Some(b) = a.badge %}
         <span>{{ b }}</span>
         {%- else if a.warning %}
