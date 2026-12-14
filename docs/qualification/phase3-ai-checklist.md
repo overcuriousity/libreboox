@@ -59,6 +59,16 @@ Marks: **inferred** follows from the code's shapes but was never seen; **guess**
 | `POST service/ai/meetings/minutes` | `images`: libreboox reads only strings (URLs); objects are dropped. Which does the tablet send? | Generates from handwritten pages. Does a WeChat prompt appear? (Note it; the guide says to dismiss it.) | `/service/ai/meetings/minutes` | |
 | `GET service/ai/meetings/queryMinutes` | Status 0 waiting / 3 generating (inferred); the result is Markdown (inferred). | The text shows when done. | `/service/ai/meetings/queryMinutes` | |
 
+## Error messages
+
+libreboox puts a sentence in the answer's `message` (and, for a book summary, in `errorMessage`). The guide says only that it is sent; these rows record what the tablet shows.
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| Any AI route, code `100004` | The tablet shows the envelope's `message` (guess). | With the chat model Off, ask in the AI chat; with the summary model Off, summarise a book. Note the text shown: "AI is not set up in libreboox." or the tablet's own. | `/service/sendMessageWithStream`, `/bookparse/async` | |
+| Any AI route, code `100008` | As above (guess). | Point an endpoint at an address that answers 429 (or turn the endpoint off) and ask in the chat. Note the text shown ("The AI endpoint is rate-limiting; try again later." / "The AI endpoint did not answer."). | `/service/sendMessageWithStream` | |
+| Failed jobs: `queryMinutes` status 2, `getTask` `FAILED`, `bookparse/record` status 2 | The minutes and transcription polls carry the sentence in the envelope's `message` with code `0` (guess: the tablet reads it at all); the book summary's in `errorMessage` (inferred). | Let a minutes, transcription and book-summary job fail (endpoint off). Note what each shows; compare with the job list on the AI page. | `/service/ai/meetings/queryMinutes`, `/service/asr/getTask`, `/bookparse/record/{id}` | |
+
 ## Transcription of recordings
 
 | Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |

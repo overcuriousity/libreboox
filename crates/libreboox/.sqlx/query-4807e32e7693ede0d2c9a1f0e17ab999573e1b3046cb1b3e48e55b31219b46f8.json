@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT id AS \"id!\", kind AS \"kind!\", status AS \"status!\", input AS \"input!\", result, error,\n                      created_at AS \"created_at!\", updated_at AS \"updated_at!\"\n               FROM ai_job WHERE kind = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2 OFFSET ?3",
+  "query": "SELECT id AS \"id!\", kind AS \"kind!\", status AS \"status!\", input AS \"input!\", result, error,\n                      error_kind, created_at AS \"created_at!\", updated_at AS \"updated_at!\", started_at,\n                      finished_at\n               FROM ai_job\n               WHERE status IN ('waiting', 'running')\n                  OR rowid IN (SELECT rowid FROM ai_job ORDER BY created_at DESC, rowid DESC LIMIT ?1)\n               ORDER BY created_at DESC, rowid DESC",
   "describe": {
     "columns": [
       {
@@ -70,8 +70,19 @@
         }
       },
       {
-        "name": "created_at!",
+        "name": "error_kind",
         "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "ai_job",
+            "name": "error_kind"
+          }
+        }
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 7,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -82,7 +93,7 @@
       },
       {
         "name": "updated_at!",
-        "ordinal": 7,
+        "ordinal": 8,
         "type_info": "Integer",
         "origin": {
           "Table": {
@@ -90,10 +101,32 @@
             "name": "updated_at"
           }
         }
+      },
+      {
+        "name": "started_at",
+        "ordinal": 9,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ai_job",
+            "name": "started_at"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "ai_job",
+            "name": "finished_at"
+          }
+        }
       }
     ],
     "parameters": {
-      "Right": 3
+      "Right": 1
     },
     "nullable": [
       false,
@@ -102,9 +135,12 @@
       false,
       true,
       true,
+      true,
       false,
-      false
+      false,
+      true,
+      true
     ]
   },
-  "hash": "7d28ea39c80ebdecd497d05e49e8d76d1b7c0ff27bcbb88dfff187cabbc27636"
+  "hash": "4807e32e7693ede0d2c9a1f0e17ab999573e1b3046cb1b3e48e55b31219b46f8"
 }

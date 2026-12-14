@@ -598,9 +598,10 @@ async fn failed_jobs_keep_their_code() {
             (v["data"]["status"].clone(), v["data"]["errorCode"].clone(), v["data"]["errorMessage"].clone())
         }
     };
-    // A job whose endpoint was removed while it waited: not set up.
+    // A job whose endpoint was removed while it waited: not set up. The code follows the stored
+    // kind, whatever the words.
     let off = h.st.store.ai_job_create(JobKind::BookParse, &json!({"name": "a"})).await.unwrap();
-    sqlx::query("UPDATE ai_job SET status = 'failed', error = ?1 WHERE id = ?2")
+    sqlx::query("UPDATE ai_job SET status = 'failed', error = ?1, error_kind = 'not_set_up' WHERE id = ?2")
         .bind("AI is not set up in libreboox.")
         .bind(&off)
         .execute(h.st.store.pool())

@@ -416,7 +416,9 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 | Meeting minutes | minutes (a vision model: it reads the handwritten pages) | Three options: Summary, To-dos, Decisions. |
 | Transcription of recordings | transcription | At most 100 MiB per recording; at most 3 waiting. |
 
-**Not set up.** Without an endpoint, or with a feature's model empty, chat, reading, translation, minutes, book summary and transcription answer "AI is not set up in libreboox." Lists, polls and uploads answer as before (refused; [endpoints.md](endpoints.md), AI). Conversations are stored either way.
+**Not set up.** Without an endpoint, or with a feature's model empty, chat, reading, translation, minutes, book summary and transcription answer with code `100004` and the message "AI is not set up in libreboox." Lists, polls and uploads answer as before (refused; [endpoints.md](endpoints.md), AI). Conversations are stored either way.
+
+**Errors on the tablet.** libreboox sends a sentence with every failure: "AI is not set up in libreboox." (code `100004`); "The AI endpoint did not answer.", "The AI endpoint refused the request." or, when it answered HTTP 429, "The AI endpoint is rate-limiting; try again later." (code `100008`). A failed job's sentence goes with its poll too: in the book summary's `errorMessage`, and in the answer's `message` for minutes and transcription, whose answers have no field for it. Whether and where the tablet shows these sentences is not confirmed yet (it may show its own text instead); the job list on the AI page always shows them.
 
 **Stays off:** live dictation, text-to-speech and cloud OCR (phase 5: they call third parties directly); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
 

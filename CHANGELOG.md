@@ -4,6 +4,15 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- An AI endpoint answering HTTP 429 now gives the tablet "The AI endpoint is rate-limiting; try again later." instead of "The AI endpoint refused the request." (code `100008` as before).
+- A failed meeting-minutes or transcription job sends its reason to the tablet in the answer's `message` (their answers have no other field for it); a failed book summary also fills `message`, besides `errorMessage`. Whether the tablet shows it is on the tablet checklist.
+
+### Fixed
+
+- A failed book summary's `errorCode` no longer depends on the wording of its message: libreboox stores why a job failed (not set up, endpoint, other) with the job.
+
 ## [2026.12.11] - 2026-12-14
 
 ### Changed

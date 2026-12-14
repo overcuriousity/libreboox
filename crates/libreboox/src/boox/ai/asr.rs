@@ -6,8 +6,8 @@
 //! at once and nothing is fetched). A background job (`ai::jobs`) reads it (`oss::read_own`) only
 //! once it holds an upstream permit, and transcribes it through the owner's `audio/transcriptions`;
 //! at most [`QUEUE_MAX`] transcription jobs wait or run, so queued tasks hold no audio in memory.
-//! Without `FileUrl` the tablet asks for live dictation, which is not available. `getTask` reports the job as `ONGOING`, `COMPLETED` or `FAILED`; when completed, its
-//! `result.transcription` is the result URL.
+//! Without `FileUrl` the tablet asks for live dictation, which is not available. `getTask` reports the job as `ONGOING`, `COMPLETED` or `FAILED` (the job's sentence in the
+//! envelope's `message`); when completed, its `result.transcription` is the result URL.
 //!
 //! The result URL takes no device bearer (the tablet fetches it as a plain URL): it answers only a
 //! finished transcription job, by its 128-bit random id, and `404` for anything else (unknown,
@@ -27,7 +27,7 @@ use super::{
     MSG_NO_LIVE, OTHER, error_kind, fail, internal, limit, not_set_up, ok, read_form, read_json, segment, today,
 };
 use crate::ai::client::Transcript;
-use crate::ai::jobs::{self, JobKind, JobStatus};
+use crate::ai::jobs::{self, FailKind, JobError, JobKind, JobStatus};
 use crate::app::AppState;
 use crate::boox::oss;
 use crate::settings::Feature;
@@ -228,13 +228,19 @@ async fn create(st: &AppState, req: Request) -> Response {
     let (st2, job_id) = (st.clone(), id.clone());
     jobs::spawn(st, id.clone(), async move {
         let st = st2;
-        let _permit = st.ai.upstream.clone().acquire_owned().await.map_err(|_| super::MSG_NO_ANSWER.to_owned())?;
+        let _permit = st
+            .ai
+            .upstream
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| JobError::new(FailKind::Upstream, super::MSG_NO_ANSWER))?;
         let bytes = match oss::read_own(&st, &url, limit("audio") as u64).await {
             Ok(Some(b)) => b.bytes,
-            Ok(None) => return Err(MSG_UNREADABLE.to_owned()),
+            Ok(None) => return Err(JobError::other(MSG_UNREADABLE)),
             Err(e) => {
                 tracing::warn!(kind = error_kind(&e), "AI transcription: an own recording could not be read");
-                return Err(MSG_UNREADABLE.to_owned());
+                return Err(JobError::other(MSG_UNREADABLE));
             }
         };
         let size = bytes.len();
@@ -248,7 +254,7 @@ async fn create(st: &AppState, req: Request) -> Response {
         let info = AudioInfo { language: source, sample_rate: rate, size, pcm_duration };
         match st.ai.client.transcribe(&up, &model, audio, &name, language).await {
             Ok(t) => Ok(result_doc(&job_id, &info, &t)),
-            Err(e) => Err(super::upstream_failure(&e).1.to_owned()),
+            Err(e) => Err(super::upstream_job_error(&e)),
         }
     });
     ok(bean_json(&id, &task_key, "ONGOING", json!({})))
@@ -348,7 +354,11 @@ async fn get(st: &AppState, req: Request) -> Response {
         JobStatus::Done => {
             bean_json(&job.id, &task_key, "COMPLETED", json!({"transcription": result_url(st, &job.id)}))
         }
-        JobStatus::Failed => bean_json(&job.id, &task_key, "FAILED", json!({})),
+        // `AliTaskInfo` has no message field: the job's sentence goes in the envelope's.
+        JobStatus::Failed => {
+            let bean = bean_json(&job.id, &task_key, "FAILED", json!({}));
+            return super::ok_with_message(bean, job.error.as_deref().unwrap_or(""));
+        }
     };
     ok(bean)
 }

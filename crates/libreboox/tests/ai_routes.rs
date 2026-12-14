@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
-use libreboox::ai::jobs::{self, JobKind, JobStatus};
+use libreboox::ai::jobs::{self, FailKind, JobError, JobKind, JobStatus};
 use libreboox::ai::prompt::{self, Vars};
 use libreboox::app::AppState;
 use libreboox::boox::ai::{self as ai, store::ConversationIn};
@@ -335,7 +335,7 @@ async fn spawned_job_runs_one_at_a_time_and_records_the_outcome() {
         rx.await.ok();
         Ok(json!({"text": "done"}))
     });
-    jobs::spawn(st, b.clone(), async { Err("The AI endpoint did not answer.".to_owned()) });
+    jobs::spawn(st, b.clone(), async { Err(JobError::new(FailKind::Upstream, "The AI endpoint did not answer.")) });
     let wait = |id: String, want: JobStatus| async move {
         for _ in 0..250 {
             if st.store.ai_job(&id).await.unwrap().unwrap().status == want {
@@ -352,7 +352,11 @@ async fn spawned_job_runs_one_at_a_time_and_records_the_outcome() {
     wait(a.clone(), JobStatus::Done).await;
     wait(b.clone(), JobStatus::Failed).await;
     assert_eq!(st.store.ai_job(&a).await.unwrap().unwrap().result, Some(json!({"text": "done"})));
-    assert_eq!(st.store.ai_job(&b).await.unwrap().unwrap().error.as_deref(), Some("The AI endpoint did not answer."));
+    let failed = st.store.ai_job(&b).await.unwrap().unwrap();
+    assert_eq!(failed.error.as_deref(), Some("The AI endpoint did not answer."));
+    assert_eq!(failed.error_kind, Some(FailKind::Upstream));
+    let started = st.store.ai_job(&a).await.unwrap().unwrap();
+    assert!(started.started_at.is_some() && started.finished_at.is_some(), "{started:?}");
     let (n, list) = st.store.ai_jobs(JobKind::Minutes, 1, 1).await.unwrap();
     assert_eq!((n, list.len()), (2, 1));
     let (n, list) = st.store.ai_jobs(JobKind::Asr, 1, 10).await.unwrap();

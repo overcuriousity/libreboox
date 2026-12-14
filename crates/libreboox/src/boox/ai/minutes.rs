@@ -5,7 +5,7 @@
 //! message is built from the selected keys' fragments and "Write in {lang}.", the user message is
 //! the content plus the page images (own OSS store only, at most ten). `queryMinutes` maps the
 //! job to the tablet's status: 0 waiting, 3 running, 1 done (result is markdown), 2 failed (result
-//! empty), -1 unknown ticket. Not set up: `minutes` answers `100004`; the other two keep today's
+//! empty, the job's sentence in the envelope's `message`), -1 unknown ticket. Not set up: `minutes` answers `100004`; the other two keep today's
 //! answer.
 
 use axum::extract::Request;
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::{MSG_NO_ANSWER, MSG_NOT_SET_UP, images, limit, ok, read_json, route, today};
 use crate::ai::client::{ChatRequest, Content, Message, Part, Role};
-use crate::ai::jobs::{self, JobKind, JobStatus};
+use crate::ai::jobs::{self, FailKind, JobError, JobKind, JobStatus};
 use crate::ai::upstream;
 use crate::app::AppState;
 use crate::settings::Feature;
@@ -115,7 +115,10 @@ async fn query(st: &AppState, ticket: String) -> Response {
         JobStatus::Waiting => status(ticket, 0, ""),
         JobStatus::Running => status(ticket, 3, ""),
         JobStatus::Done => status(ticket, 1, job.result.as_ref().and_then(Value::as_str).unwrap_or("")),
-        JobStatus::Failed => status(ticket, 2, ""),
+        // The bean has no message field: the job's sentence goes in the envelope's.
+        JobStatus::Failed => {
+            super::ok_with_message(json!({"ticket": ticket, "status": 2, "result": ""}), job.error.as_deref().unwrap_or(""))
+        }
     }
 }
 
@@ -140,8 +143,8 @@ async fn create(st: &AppState, pattern: &'static str, req: Request) -> Response 
     status(&id, 0, "")
 }
 
-/// The job: one vision call; its text, or a sentence for the tablet.
-async fn run(st: AppState, input: Value) -> Result<Value, String> {
+/// The job: one vision call; its text, or its error.
+async fn run(st: AppState, input: Value) -> Result<Value, JobError> {
     let text = |k: &str| input[k].as_str().unwrap_or("").to_owned();
     let content = text("content");
     let urls: Vec<String> =
@@ -150,14 +153,14 @@ async fn run(st: AppState, input: Value) -> Result<Value, String> {
         input["prompts"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     let pages = images(&st, &urls).await;
     if pages.is_empty() && content.trim().is_empty() {
-        return Err(NO_INPUT.to_owned());
+        return Err(JobError::other(NO_INPUT));
     }
     let (up, model) = match upstream(&st, Feature::Minutes).await {
         Ok(Some(u)) => u,
-        Ok(None) => return Err(MSG_NOT_SET_UP.to_owned()),
+        Ok(None) => return Err(JobError::new(FailKind::NotSetUp, MSG_NOT_SET_UP)),
         Err(e) => {
             super::log_internal("/service/ai/meetings/minutes", super::error_kind(&e));
-            return Err(super::MSG_INTERNAL.to_owned());
+            return Err(JobError::other(super::MSG_INTERNAL));
         }
     };
     let mut parts = Vec::new();
@@ -174,10 +177,10 @@ async fn run(st: AppState, input: Value) -> Result<Value, String> {
         max_tokens: None,
     };
     let Ok(_permit) = st.ai.upstream.acquire().await else {
-        return Err(MSG_NO_ANSWER.to_owned());
+        return Err(JobError::new(FailKind::Upstream, MSG_NO_ANSWER));
     };
     match st.ai.client.chat(&up, &req).await {
         Ok(reply) => Ok(Value::String(reply.text)),
-        Err(e) => Err(super::upstream_failure(&e).1.to_owned()),
+        Err(e) => Err(super::upstream_job_error(&e)),
     }
 }
