@@ -6,50 +6,49 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
-- **Integrations, AI**, **Jobs**: meeting minutes, book summaries and transcriptions, which run one at a time. Each waiting or running job and the last 20 show their state, when they were asked, started and finished, what a waiting job waits behind, and why a failed one failed. The list updates by itself.
-- **Integrations, AI**: **Remove key** on an endpoint, with Undo.
+- Book and template uploads show their progress under the upload box: a bar with the percent and "Uploading n files…", then "Sent n files; checking them…" until the answer. The box takes no new files meanwhile, and an upload that does not finish says so.
 - A book the tablet deleted from its cloud library is marked "Deleted on the tablet" in the list, with **Publish again** (it comes back as a new book, under a new id); libreboox never publishes it again on its own, and uploading the same bytes says so.
 - Books a tablet uploaded are recognised by content (SHA-256 of libreboox's copy) and by the BOOX fingerprint: uploading or importing the same bytes reports a duplicate, and the same book uploaded by two tablets is listed once.
 - libreboox remembers the ids of the Library records it wrote, so a record the tablet rewrote without the `librebooxBook` field is still its own: not listed twice, and Remove and Hide still work.
-- Book and template uploads show their progress under the upload box: a bar with the percent and "Uploading n files…", then "Sent n files; checking them…" until the answer. The box takes no new files meanwhile, and an upload that does not finish says so.
 - **Remove folder, keep books** has **Undo** (10 seconds): the folder is listed again where it was, with its files and books as before.
+- **Integrations, AI**, **Jobs**: meeting minutes, book summaries and transcriptions, which run one at a time. Each waiting or running job and the last 20 show their state, when they were asked, started and finished, what a waiting job waits behind, and why a failed one failed. The list updates by itself.
+- **Integrations, AI**: **Remove key** on an endpoint, with Undo.
 
 ### Changed
 
 - One verb for taking things away, always with **Undo**: Templates **Delete** is **Remove** (removed templates still stay under **Removed (n)** for 30 days, with **Restore**); Devices **Revoke** is **Remove**, the page says that the tablet loses access at once, and the status reads "Removed"; AI capture **Delete files** is **Remove files**.
-- Every form on the owner pages turns its button off while it waits for the answer (with a spinner after 400 ms), so a slow answer is not sent twice.
-- Status says it in plain words: **Sync service (Sync Gateway)** is "Reachable" or "Not reachable." with "Check that sync-gateway is running", and **Sync database** is "Set up for libreboox" or says what is wrong (it said "Gateway admin", "Database configured", "Yes" and "No.").
+- Every form on the owner pages turns its button off while it waits for the answer (with a spinner after 400 ms), so it is not sent twice.
+- Status in plain words: **Sync service (Sync Gateway)** is "Reachable" or "Not reachable." with "Check that sync-gateway is running", and **Sync database** is "Set up for libreboox" or says what is wrong (it said "Gateway admin", "Database configured", "Yes" and "No.").
 - **Integrations, Tablet** shows config keys and environment variables as code instead of in backticks, and says once what the cluster entry is.
-- The bundle's `nginx.conf` serves `/.well-known/acme-challenge/` on port 80 (from `/var/www/acme`) and redirects only the rest, so Let's Encrypt's http-01 renewals work. The guide's section 3 says the certificate must be publicly trusted and how to get one with certbot.
-- The installer's summary says to set up nginx first and to sign in once nginx serves the address.
-- README and guide start with the order of the install: DNS name, certificate, nginx, installer (with Sync Gateway), check, sign-in, tablet. The guide's section 4 says where to run `check-deploy.sh` from another machine. docs/endpoints.md names the AI error sentences, the rate-limit one included, and where a failed job's poll carries its reason.
-- The companion's measurement (**Check connections**) is no longer refused as a whole for one odd value: hosts and settings libreboox did not ask for and addresses that are not IP addresses are dropped, an IPv6 zone (`%wlan0`) is cut off, control characters become spaces, and a long cluster entry keeps the fields libreboox judges.
-- **Integrations, AI**: each form answers only its own part (an endpoint's row, the feature models, the tablet models, a prompt's row), so unsaved edits elsewhere on the page stay. Parts that depend on a change follow it (the model dropdowns when an endpoint's model list changed).
-- **Change key** with an empty field changes nothing; it used to delete the key. **Remove key** does that now.
-- **Models on the tablet** says when the chat model is Off (the tablet's chat then answers "not set up" whatever model is picked) and **Add a model** is off until a chat model is chosen.
-- **Add endpoint** and **Change key** disable their buttons and say "Checking the endpoint…" while libreboox asks the endpoint for its models.
-- The Integrations overview shows the AI as "Needs a model" instead of "Working" while no feature has a model.
-- The guide and the tablet checklist name the page **Integrations, AI** (it said "AI endpoints").
-- AI capture files are deleted when capture ends: **Turn off** deletes them (Undo puts them back and turns capture on again until it would have ended), and so does the end of the 24 hours (checked every minute and at start). Files left from an earlier capture are deleted at the first start. The Capture section says what the files hold (prompts, answers, book text) and that they are deleted.
-- The capture banner shows the end with its date (UTC), says when capture is full and nothing more is written, and changes or goes by itself when capture fills up or ends.
-- An AI endpoint answering HTTP 429 now gives the tablet "The AI endpoint is rate-limiting; try again later." instead of "The AI endpoint refused the request." (code `100008` as before).
-- A failed meeting-minutes or transcription job sends its reason to the tablet in the answer's `message` (their answers have no other field for it); a failed book summary also fills `message`, besides `errorMessage`. Whether the tablet shows it is on the tablet checklist.
 - **Integrations, Library**: the page shows a short Books line ("12 books · 2 from the tablet · 1 hidden"), the upload and **Browse books**; the list itself (search, Hidden, pages, Download, Remove, Hide, Undo, Publish again, Show) is in the **Books** dialog, which keeps its search, page and view through every action and upload. The WebDAV import follows right below.
-- A WebDAV file whose content changes replaces its book: the new content is published and the old book leaves the tablet (with its reading progress and annotations) within a minute, unless another listed file or an upload still holds the old content. A file deleted, moved or renamed upstream is forgotten after a complete listing of its folder (never after a partial one), and its book goes the same way when nothing else holds it. A moved or renamed file with the same size and ETag is not downloaded again.
 - A book can have several sources ("folder wins"): removing a folder with its books takes every book no listed folder still holds, uploaded or not. **Remove** on an uploaded book a listed folder also holds only drops the upload and says so; the list offers **Hide** for books in listed folders and **Remove** for the rest, and both routes check this on the server. Uploading the bytes of a WebDAV book gives it an upload source.
 - **Remove folder, keep books** forgets the folder's files: its books stay in the library until removed one by one, and a later removal of a parent folder no longer takes them.
 - **Hide…** asks first and says what it does: the book leaves the tablet's Library, its handwriting, notes and reading progress are deleted on this server, and **Show** brings it back as a new book.
 - Undo of a Remove or Hide works as long as the minute tick has not started it (the notice pauses while hovered). A waiting Remove or Hide shows **Undo** in the list too.
+- **Show** says "Checking now; it comes back as a new book."
+- A file over 512 MiB is refused in the browser before anything is sent, with its name.
+- A WebDAV file whose content changes replaces its book: the new content is published and the old book leaves the tablet (with its reading progress and annotations) within a minute, unless another listed file or an upload still holds the old content. A file deleted, moved or renamed upstream is forgotten after a complete listing of its folder (never after a partial one), and its book goes the same way when nothing else holds it. A moved or renamed file with the same size and ETag is not downloaded again.
 - Each folder card shows its books and what was skipped there, with names ("Skipped: 2 larger than 512 MiB (a.pdf, b.pdf)"), and which limit stopped a listing ("Stopped at 10 000 files.", "Stopped at 10 000 folders.", "Stopped at 10 levels of subfolders."). The global "Skipped WebDAV files" line is gone.
 - Removals, the tablet's books and uploads no longer wait for a running check: the check takes its lock per file. An upload is published at once.
 - Adding folders, and turning **Include subfolders** on, starts a check at once. **Include subfolders** and an account's **Test** say what they did; a refused account **Remove** is shown in the account's dialog; a refused **Add n folders** keeps the picker's ticks. "Add 1 folder" is singular; a folder that cannot be listed cannot be ticked. The interval button reads **Change interval**. The Add account dialog opens empty each time.
-- The status polls every 3 s while checking or removing (30 s while removals wait for Sync Gateway), answers "nothing changed" without redrawing, and reloads the books list only when books changed. "Sync Gateway is not answering" reads "The sync service (Sync Gateway) is not answering; removals wait until it is back."
-- **Show** says "Checking now; it comes back as a new book."
-- A file over 512 MiB is refused in the browser before anything is sent, with its name.
+- The Library status line polls every 3 s while checking or removing (30 s while removals wait for Sync Gateway), answers "nothing changed" without redrawing, and reloads the books list only when books changed. "Sync Gateway is not answering" reads "The sync service (Sync Gateway) is not answering; removals wait until it is back."
+- **Integrations, AI**: each form answers only its own part (an endpoint's row, the feature models, the tablet models, a prompt's row), so unsaved edits elsewhere on the page stay. Parts that depend on a change follow it (the model dropdowns when an endpoint's model list changed).
+- **Add endpoint** and **Change key** disable their buttons and say "Checking the endpoint…" while libreboox asks the endpoint for its models.
+- **Change key** with an empty field changes nothing; it used to delete the key. **Remove key** does that now.
+- **Models on the tablet** says when the chat model is Off (the tablet's chat then answers "not set up" whatever model is picked) and **Add a model** is off until a chat model is chosen.
+- The Integrations overview shows the AI as "Needs a model" instead of "Working" while no feature has a model.
+- An AI endpoint answering HTTP 429 now gives the tablet "The AI endpoint is rate-limiting; try again later." instead of "The AI endpoint refused the request." (code `100008` as before).
+- A failed meeting-minutes or transcription job sends its reason to the tablet in the answer's `message` (their answers have no other field for it); a failed book summary also fills `message`, besides `errorMessage`. Whether the tablet shows it is on the tablet checklist.
+- AI capture files are deleted when capture ends: **Turn off** deletes them (Undo puts them back and turns capture on again until it would have ended), and so does the end of the 24 hours (checked every minute and at start). Files left from an earlier capture are deleted at the first start. The Capture section says what the files hold (prompts, answers, book text) and that they are deleted.
+- The capture banner shows the end with its date (UTC), says when capture is full and nothing more is written, and changes or goes by itself when capture fills up or ends.
+- The companion's measurement (**Check connections**) is no longer refused as a whole for one odd value: hosts and settings libreboox did not ask for and addresses that are not IP addresses are dropped, an IPv6 zone (`%wlan0`) is cut off, control characters become spaces, and a long cluster entry keeps the fields libreboox judges.
+- The bundle's `nginx.conf` serves `/.well-known/acme-challenge/` on port 80 (from `/var/www/acme`) and redirects only the rest, so Let's Encrypt's http-01 renewals work. The guide's section 3 says the certificate must be publicly trusted and how to get one with certbot.
+- The installer's summary says to set up nginx first and to sign in once nginx serves the address.
+- README and the guide start with the order of the install: DNS name, certificate, nginx, installer (with Sync Gateway), check, sign-in, tablet. The guide's section 4 says how to run `check-deploy.sh` from another machine, and docs/endpoints.md lists the AI error sentences and where a failed job's poll carries its reason.
+- The guide and the tablet checklist name the page **Integrations, AI** (it said "AI endpoints").
 
 ### Fixed
 
-- Requests: a filter with no rows says "No requests match this filter." instead of "Nothing recorded yet."
 - Set up tablet, command line: a new setup code no longer ends the earlier ones, so several tablets can be set up at the same time (up to 10 open codes per owner, each valid 30 minutes).
 - Devices, **USB setup**: shows "Set up over USB" only for a setup that finished, with its finish time; a run that did not finish says so ("Setup not finished", or "a later run … did not finish"). The companion version is noted when the companion answers right after its install, so it is right also when connecting was skipped.
 - **Integrations, Tablet** and **Tablet apps** link "USB setup" to Set up tablet; Tablet apps' breadcrumb is Integrations › Tablet › Tablet apps, and Set up tablet leads back to Devices. The command-line section of Set up tablet no longer tells you to use the command line instead.
@@ -61,6 +60,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - Removing a book no longer overwrites a change the tablet made to its record at the same moment (the write is conditional on the revision read, and retried).
 - Two adds of the same bytes at the same time give one book and a "same content" report instead of an error.
 - A file stored for a new book whose journal row never came (a crash in between) is deleted at start and hourly; only keys libreboox noted itself, never the tablet's.
+- Requests: a filter with no rows says "No requests match this filter." instead of "Nothing recorded yet."
 
 ### Removed
 
