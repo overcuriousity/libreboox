@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+
+- Check connections on the tablet: the "How" lines no longer show backticks around config keys and variables (the web page shows them as code).
+
 ## [2026.12.12] - 2026-12-14
 
 ### Added

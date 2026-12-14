@@ -252,7 +252,8 @@ async fn companion_gets_reference_and_posts_probe() {
         call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(other)).await.0,
         StatusCode::BAD_REQUEST
     );
-    assert!(main["how"].as_str().unwrap().contains("LIBREBOOX__PUBLIC_URL"));
+    let how = main["how"].as_str().unwrap();
+    assert!(how.contains("LIBREBOOX__PUBLIC_URL") && !how.contains('`'), "plain text for the companion: {how}");
     let bad = json!({"version": 1, "settings": {"private_dns_specifier": "dns.example"},
         "hosts": [{"host": "evil.example", "dns": "none", "tcp": "skipped"}]});
     assert_eq!(call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(bad)).await.0, StatusCode::OK);
