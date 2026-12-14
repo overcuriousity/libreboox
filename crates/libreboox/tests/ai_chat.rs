@@ -525,7 +525,11 @@ async fn tablet_hang_up_stops_the_upstream_and_marks_interrupted() {
         assert!(start.elapsed() < Duration::from_secs(3), "the permit is not back");
         tokio::time::sleep(ms(20)).await;
     }
-    assert!(!h.st.ai.interrupt("c-gone"), "unregistered");
+    // The guard goes last, after the record and the permit: wait for it too.
+    while h.st.ai.interrupt("c-gone") {
+        assert!(start.elapsed() < Duration::from_secs(3), "still registered");
+        tokio::time::sleep(ms(20)).await;
+    }
 }
 
 #[tokio::test]
