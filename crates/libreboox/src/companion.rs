@@ -50,7 +50,6 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
             "version": 1,
             "nativeUid": st.store.uid(),
             "cluster": cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket()),
-            "settings": cluster::settings(&st.cfg, &st.settings.current()),
         }))
         .into_response(),
         "status" => Json(json!({"deviceId": device, "summary": "connected"})).into_response(),
@@ -74,7 +73,7 @@ async fn probe(st: &AppState, device: &str, req: Request) -> Response {
     if let Err(e) = reference::save(&st.store, device, &report).await {
         return internal(&e);
     }
-    let rows = reference::judge(&st.cfg, &st.settings.current(), st.store.uid(), &st.store.bucket(), Some(&report));
+    let rows = reference::judge(&st.cfg, st.store.uid(), &st.store.bucket(), Some(&report));
     Json(json!({"rows": rows})).into_response()
 }
 
@@ -126,7 +125,6 @@ async fn enroll(st: &AppState, req: Request) -> Response {
     match st.store.enroll(&body.code, &installation, &body.native_device_id, &body.model).await {
         Ok(Some(e)) => Json(cluster::profile(
             &st.cfg,
-            &st.settings.current(),
             &e.device_id,
             st.store.uid(),
             &st.store.bucket(),

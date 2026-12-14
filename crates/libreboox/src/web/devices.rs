@@ -31,8 +31,8 @@ struct DevicesPage {
 #[template(path = "device-list.html")]
 struct DeviceList {
     devices: Vec<DeviceSummary>,
-    /// USB setup records by device id.
-    setups: std::collections::HashMap<String, crate::setup::record::Summary>,
+    /// USB setup by device id.
+    setups: std::collections::HashMap<String, crate::setup::info::SetupInfo>,
 }
 
 impl DeviceList {
@@ -48,31 +48,14 @@ impl DeviceList {
         CopyButton::new(&d.account, "account")
     }
 
-    /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3), 2 apps disabled, 3 settings changed".
+    /// "Set up over USB 2027-01-15 08:00 UTC, companion 1.2 (3)".
     fn setup(&self, d: &DeviceSummary) -> Option<String> {
         let s = self.setups.get(&d.id)?;
-        let mut parts = vec![format!("Set up over USB {} UTC", when(Some(s.updated_at)))];
+        let mut out = format!("Set up over USB {} UTC", when(Some(s.updated_at)));
         if let Some(c) = &s.companion {
-            parts.push(format!("companion {c}"));
+            out.push_str(&format!(", companion {c}"));
         }
-        if s.entries == 0 {
-            parts.push("nothing to undo".to_owned());
-        } else {
-            parts.push(match s.disabled {
-                1 => "1 app disabled".to_owned(),
-                n => format!("{n} apps disabled"),
-            });
-            parts.push(match s.settings {
-                1 => "1 setting changed".to_owned(),
-                n => format!("{n} settings changed"),
-            });
-        }
-        Some(parts.join(", "))
-    }
-
-    /// Whether the device's setup record has anything left to undo.
-    fn undoable(&self, d: &DeviceSummary) -> bool {
-        self.setups.get(&d.id).is_some_and(|s| s.entries > 0)
+        Some(out)
     }
 
     fn icon(d: &DeviceSummary) -> Html {
@@ -93,7 +76,7 @@ impl EnrollCode {
 }
 
 async fn list(st: &AppState) -> Result<DeviceList, Error> {
-    Ok(DeviceList { devices: st.store.list_devices().await?, setups: st.store.setup_summaries().await? })
+    Ok(DeviceList { devices: st.store.list_devices().await?, setups: st.store.setup_infos().await? })
 }
 
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {

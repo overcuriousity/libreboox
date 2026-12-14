@@ -41,10 +41,9 @@ fn listed_rows_are_exactly_the_block_list() {
             assert!(!listed.contains(h), "{h} is listed but its row says not");
         }
     }
-    let ips: Vec<&str> = reference::ROWS.iter().flat_map(|r| r.hosts.iter().copied()).filter(|h| is_ip(h)).collect();
-    for ip in ips {
-        assert!(list.contains(ip), "{ip} named in the list's header");
-    }
+    // Tablet only: no IP address is measured or listed (a DNS blocker cannot block one).
+    assert!(reference::ROWS.iter().flat_map(|r| r.hosts.iter()).all(|h| !is_ip(h)));
+    assert!(!list.contains("59.41.197.202"));
 }
 
 fn cfg(dir: &Path) -> libreboox::config::Config {
@@ -87,16 +86,14 @@ async fn measurement_is_judged_against_the_reference() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = cfg(dir.path());
     let st = AppState::open(cfg.clone()).await.unwrap();
-    let integ = st.settings.current();
     let (uid, bucket) = (st.store.uid().to_owned(), st.store.bucket());
     let mut entry = flat(&cluster::cluster(&cfg, &uid, &bucket));
     entry.insert("clusterHost.shopBookUrl".into(), "https://push.boox.com".into());
     entry.remove("clusterHost.onyxMaterialHostBaseUrl");
     entry.remove("clusterHost.onyxLogHostBaseUrl");
     let mut settings = BTreeMap::new();
-    settings.insert("ntp_server".into(), "ptbtime2.ptb.de".into());
     settings.insert("private_dns_specifier".into(), "dns.example".into());
-    settings.insert("captive_portal_mode".into(), reference::UNREADABLE.into());
+    settings.insert("private_dns_mode".into(), reference::UNREADABLE.into());
     let r = Report {
         version: 1,
         measured_at: 1,
@@ -112,24 +109,23 @@ async fn measurement_is_judged_against_the_reference() {
             host("ntp1.boox.com", "none", &[], "skipped"),
             host("ntp2.boox.com", "ok", &["203.0.113.7"], "open"),
             host("api.cognitive.microsofttranslator.com", "ok", &["203.0.113.8"], "open"),
-            host("59.41.197.202", "skipped", &[], "refused"),
             host("test.boox.com", "error", &[], "skipped"),
         ],
     };
     assert!(r.check());
-    let rows = reference::judge(&cfg, &integ, &uid, &bucket, Some(&r));
+    let rows = reference::judge(&cfg, &uid, &bucket, Some(&r));
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").state, State::Ok);
     assert_eq!(line(&rows, "shop", "shopBookUrl").state, State::Fail, "a field elsewhere breaks it");
     assert_eq!(line(&rows, "log", "onyxLogHostBaseUrl").state, State::Fail, "a missing field too");
     assert_eq!(line(&rows, "templates", "onyxMaterialHostBaseUrl").state, State::Info, "except the material host");
-    assert_eq!(line(&rows, "main", "data.boox.com").state, State::Ok);
-    assert_eq!(line(&rows, "main", "en-data.boox.com").state, State::Ok);
-    assert_eq!(line(&rows, "main", "eur.boox.com").state, State::Ok, "at libreboox counts as kept away");
+    // The cluster entry covers the main hosts: measured, judged for information only.
+    assert_eq!(line(&rows, "main", "data.boox.com").state, State::Info);
+    assert_eq!(line(&rows, "main", "eur.boox.com").state, State::Info);
     let reachable = line(&rows, "main", "en-lon.boox.com");
-    assert_eq!(reachable.state, State::Warn);
+    assert_eq!(reachable.state, State::Info);
     assert_eq!(
         (reachable.via, reachable.expected.as_str(), reachable.result.as_str()),
-        ("block list", "blocked", "open (203.0.113.5)")
+        ("not listed", "any", "open (203.0.113.5)")
     );
     let wrong = line(&rows, "shop", "shopBookUrl");
     assert_eq!((wrong.via, wrong.result.as_str()), ("cluster entry", "push.boox.com"), "the table shows no scheme");
@@ -137,23 +133,22 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").result, "libreboox");
     assert_eq!(line(&rows, "main", "eur.boox.com").result, "DNS → libreboox");
     assert_eq!(line(&rows, "main", "en-data.boox.com").result, "DNS → 0.0.0.0");
-    assert_eq!(line(&rows, "replication", "cb.boox.com").state, State::Ok);
-    assert_eq!(line(&rows, "ntp", "ntp1.boox.com").state, State::Warn, "blocked while still needed");
-    assert_eq!(line(&rows, "ntp", "ntp2.boox.com").state, State::Info);
-    assert_eq!(line(&rows, "ntp", "ntp_server").state, State::Ok, "one of libreboox's hosts");
-    assert_eq!(line(&rows, "captive", "captive_portal_https_url").state, State::Warn, "not written yet");
+    assert_eq!(line(&rows, "replication", "cb.boox.com").state, State::Info);
+    // BOOX's time server is accepted (owner, 2026-12-14): reachable or not, for information only.
+    assert_eq!(line(&rows, "ntp", "ntp1.boox.com").state, State::Info);
+    assert_eq!(
+        (line(&rows, "ntp", "ntp2.boox.com").state, line(&rows, "ntp", "ntp2.boox.com").via),
+        (State::Info, "not listed")
+    );
     assert_eq!(line(&rows, "engines", "microsofttranslator").state, State::Info);
-    assert_eq!(line(&rows, "dev", "59.41.197.202").state, State::Ok);
     assert_eq!(line(&rows, "dev", "test.boox.com").state, State::Info, "a failed lookup proves nothing");
     assert_eq!(line(&rows, "dev", "cloud.o-in.me").result, "not measured");
     assert_eq!(line(&rows, "private-dns", "private_dns_specifier").result, "dns.example");
-    assert_eq!(line(&rows, "private-dns", "private_dns_mode").result, "unset");
-    let unreadable = line(&rows, "captive", "captive_portal_mode");
+    let unreadable = line(&rows, "private-dns", "private_dns_mode");
     assert_eq!((unreadable.state, unreadable.result.as_str()), (State::Info, "unreadable"));
-    assert_eq!(line(&rows, "ntp", "ntp_server").expected, "ptbtime1.ptb.de, ptbtime2.ptb.de, ptbtime3.ptb.de");
 
     // Without a measurement: the expectations, nothing measured.
-    let plain = reference::judge(&cfg, &integ, &uid, &bucket, None);
+    let plain = reference::judge(&cfg, &uid, &bucket, None);
     assert!(plain.iter().flat_map(|r| &r.lines).all(|l| l.result == "—" && l.state == State::Info));
     assert_eq!(line(&plain, "main", "onyxHostBaseUrl").expected, "libreboox");
     assert_eq!(line(&plain, "shop", "shopBookUrl").expected, "libreboox /sink/shop");
@@ -210,7 +205,7 @@ async fn companion_gets_reference_and_posts_probe() {
     let (s, r) = call(Method::GET, "/api/v1/companion/reference", Some(tok.clone()), None).await;
     assert_eq!(s, StatusCode::OK);
     let hosts: Vec<&str> = r["hosts"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
-    assert!(hosts.contains(&"data.boox.com") && hosts.contains(&"59.41.197.202"), "{hosts:?}");
+    assert!(hosts.contains(&"data.boox.com") && !hosts.contains(&"59.41.197.202"), "{hosts:?}");
     assert!(r["settings"].as_array().unwrap().contains(&json!("private_dns_specifier")));
     assert_eq!(r["port"], 443);
     assert_eq!(
@@ -220,25 +215,31 @@ async fn companion_gets_reference_and_posts_probe() {
 
     let report = json!({
         "version": 1, "measuredAt": 5, "serverAddresses": ["192.0.2.10"], "cluster": null,
-        "settings": {"ntp_server": "pool.ntp.org"},
+        "settings": {"private_dns_specifier": "dns.example"},
         "hosts": [{"host": "data.boox.com", "dns": "ok", "addresses": ["203.0.113.5"], "tcp": "open"}],
     });
     let (s, v) = call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(report)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let main = v["rows"].as_array().unwrap().iter().find(|r| r["id"] == "main").unwrap();
-    assert_eq!(main["state"], "warn", "{main}");
+    assert_eq!(main["state"], "info", "the cluster entry covers a reachable data.boox.com: {main}");
+    // Settings other than Private DNS are not asked for any more: a report naming one is refused.
+    let old = json!({"version": 1, "settings": {"ntp_server": "pool.ntp.org"}});
+    assert_eq!(
+        call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(old)).await.0,
+        StatusCode::BAD_REQUEST
+    );
     assert!(main["how"].as_str().unwrap().contains("LIBREBOOX__PUBLIC_URL"));
     let stored = reference::latest(&store).await.unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].1, "Go 10.3");
-    assert_eq!(stored[0].3.settings["ntp_server"], "pool.ntp.org");
+    assert_eq!(stored[0].3.settings["private_dns_specifier"], "dns.example");
 
     let bad = json!({"version": 1, "hosts": [{"host": "evil.example", "dns": "none", "tcp": "skipped"}]});
     assert_eq!(
         call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(bad)).await.0,
         StatusCode::BAD_REQUEST
     );
-    let big = json!({"version": 1, "settings": {"ntp_server": "x".repeat(70_000)}});
+    let big = json!({"version": 1, "settings": {"private_dns_specifier": "x".repeat(70_000)}});
     assert_eq!(
         call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(big)).await.0,
         StatusCode::PAYLOAD_TOO_LARGE
@@ -247,4 +248,98 @@ async fn companion_gets_reference_and_posts_probe() {
     // A revoked device's report is no longer shown.
     assert_eq!(call(Method::POST, "/api/v1/companion/revoke", Some(tok), None).await.0, StatusCode::NO_CONTENT);
     assert!(reference::latest(&store).await.unwrap().is_empty());
+}
+
+/// No setting of the tablet's is libreboox's to set: the request asks only for Private DNS, and
+/// names no hosts the companion would hold back from the block list.
+#[test]
+fn request_asks_only_for_private_dns() {
+    let r = reference::request();
+    assert_eq!(r["settings"], json!(["private_dns_mode", "private_dns_specifier"]));
+    assert!(r.get("settingHosts").is_none(), "{r}");
+}
+
+/// A group (a) host reachable on the tablet is no finding: the cluster entry sends the apps to
+/// libreboox, so the row is judged by its fields.
+#[tokio::test]
+async fn cluster_host_reachable_is_info() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let st = AppState::open(cfg.clone()).await.unwrap();
+    let (uid, bucket) = (st.store.uid().to_owned(), st.store.bucket());
+    let r = Report {
+        version: 1,
+        measured_at: 1,
+        server_addresses: vec!["192.0.2.10".into()],
+        cluster: Some(flat(&cluster::cluster(&cfg, &uid, &bucket))),
+        settings: BTreeMap::new(),
+        hosts: vec![
+            host("data.boox.com", "ok", &["203.0.113.5"], "open"),
+            host("send2boox.com", "ok", &["203.0.113.6"], "open"),
+            host("push.boox.com", "ok", &["203.0.113.7"], "open"),
+            host("en-log.boox.com", "ok", &["203.0.113.8"], "open"),
+        ],
+    };
+    let rows = reference::judge(&cfg, &uid, &bucket, Some(&r));
+    for (row, h) in
+        [("main", "data.boox.com"), ("content", "send2boox.com"), ("shop", "push.boox.com"), ("log", "en-log.boox.com")]
+    {
+        let l = line(&rows, row, h);
+        assert_eq!((l.state, l.via), (State::Info, "not listed"), "{h}");
+        assert_eq!(rows.iter().find(|x| x.id == row).unwrap().state, State::Ok, "{row}: its cluster fields are right");
+    }
+    for id in ["main", "content", "replication", "shop", "log"] {
+        assert_eq!(reference::ROWS.iter().find(|r| r.id == id).unwrap().block, Block::No, "{id}");
+    }
+}
+
+/// BOOX's time server and connectivity check are accepted (owner, 2026-12-14): the launcher writes
+/// both back on every start. Their hosts stay off the block list and nothing is measured for them
+/// but reachability; the launcher's own check addresses beyond them stay listed.
+#[test]
+fn time_server_and_connectivity_check_are_accepted() {
+    for id in ["ntp", "captive"] {
+        let r = reference::ROWS.iter().find(|r| r.id == id).unwrap();
+        assert_eq!(r.block, Block::No, "{id}");
+        assert!(r.settings.is_empty(), "{id}");
+        assert!(r.how.contains("Accepted"), "{id}: {}", r.how);
+    }
+    let listed = |h: &str| reference::ROWS.iter().any(|r| r.block == Block::Listed && r.hosts.contains(&h));
+    for h in ["ntp1.boox.com", "ntp2.boox.com", "en-ntp.boox.com", "en-rom.boox.com", "boox.com"] {
+        assert!(!listed(h), "{h} is accepted");
+        assert!(reference::ROWS.iter().any(|r| r.hosts.contains(&h)), "{h} is still measured");
+    }
+    for h in ["eu-ntp.boox.com", "ntp.send2boox.com"] {
+        assert!(listed(h), "{h}: the launcher's own check");
+    }
+}
+
+/// The BOOX launcher's own hard-coded check goes on the block list; Google's are left alone (owner, 2026-12-14).
+#[test]
+fn hard_coded_checks_and_speech_sdk_hosts_are_listed() {
+    let listed = |h: &str| reference::ROWS.iter().any(|r| r.block == Block::Listed && r.hosts.contains(&h));
+    for h in [
+        "eu-ntp.boox.com",
+        "ntp.send2boox.com",
+        "connectivitycheck.platform.hicloud.com",
+        "connect.rom.miui.com",
+        "vop.baidu.com",
+        "vse.baidu.com",
+        "yuyin.baidu.com",
+        "audiotest.baidu.com",
+        "httpsdns.baidu.com",
+        "httpdns.baidubce.com",
+        "snssdk.com",
+        "ic.snssdk.com",
+        "effect.snssdk.com",
+        "api.huoshan.com",
+        "api.hypstar.com",
+        "httpdns.volcengineapi.com",
+        "openspeech.byteoversea.com",
+    ] {
+        assert!(listed(h), "{h}");
+    }
+    for h in ["clients1.google.com", "clients3.google.com", "connectivitycheck.gstatic.com", "www.google.com"] {
+        assert!(!listed(h), "{h}");
+    }
 }

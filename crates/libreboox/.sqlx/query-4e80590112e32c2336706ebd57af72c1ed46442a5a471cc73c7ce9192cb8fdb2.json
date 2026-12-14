@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO setup_info (installation_id, companion, updated_at, finished_at) VALUES (?, ?, ?, ?)\n             ON CONFLICT(installation_id) DO UPDATE SET\n               companion = coalesce(excluded.companion, setup_info.companion),\n               updated_at = excluded.updated_at,\n               finished_at = coalesce(excluded.finished_at, setup_info.finished_at)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 4
+    },
+    "nullable": []
+  },
+  "hash": "4e80590112e32c2336706ebd57af72c1ed46442a5a471cc73c7ce9192cb8fdb2"
+}

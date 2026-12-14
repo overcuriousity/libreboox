@@ -16,7 +16,7 @@ libreboox also redirects the AI features (LLM interaction) to any OpenAI-compati
 
 - Deploy: [docs/guide.md](docs/guide.md)
 - What the tablet calls, what libreboox replaces and what it cannot: [docs/endpoints.md](docs/endpoints.md)
-- Hosts to block in your firewall or DNS blocker: [docs/blocklist/](docs/blocklist/) (also served by libreboox at `/blocklist.txt`), see the guide's "Blocking BOOX hosts"
+- Hosts to block on the tablet with the firewall or DNS blocker of your choice: [docs/blocklist/](docs/blocklist/) (also served by libreboox at `/blocklist.txt`, and shown by the companion under Check connections), see the guide's "Blocking BOOX hosts"
 - Install, update, rollback: [docs/guide.md](docs/guide.md), section 1
 - Security reports: [SECURITY.md](SECURITY.md)
 

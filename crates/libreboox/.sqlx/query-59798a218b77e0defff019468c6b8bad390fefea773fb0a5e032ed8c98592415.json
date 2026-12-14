@@ -1,0 +1,50 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT companion, updated_at, finished_at FROM setup_info WHERE installation_id = ?",
+  "describe": {
+    "columns": [
+      {
+        "name": "companion",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "setup_info",
+            "name": "companion"
+          }
+        }
+      },
+      {
+        "name": "updated_at",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_info",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "name": "finished_at",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "setup_info",
+            "name": "finished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "59798a218b77e0defff019468c6b8bad390fefea773fb0a5e032ed8c98592415"
+}

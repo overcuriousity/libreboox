@@ -8,11 +8,10 @@
 //!
 //! | route | answer |
 //! |---|---|
-//! | `GET steps?mode=setup\|update\|undo&format=json\|lines` | the [`StepList`](crate::setup::steps::StepList); `409` when setup/update has no usable bundled companion |
+//! | `GET steps?mode=setup\|update&format=json\|lines` | the [`StepList`](crate::setup::steps::StepList); `409` when setup/update has no usable bundled companion |
 //! | `GET apk/companion` | the bundled companion's bytes, `x-libreboox-sha256`; `404` when there is none, `409` when it is unusable |
 //! | `POST enroll-code` | `{"code": "…"}` single-use, 10 minutes; `429` after 10 per setup code |
-//! | `POST report` | `{"record": <record JSON or null>}` |
-//! | `GET record/{installationId}?format=json\|lines` | the record; `404` when none |
+//! | `POST report` | `204`, no body |
 //! | `GET signed-in/{installationId}` | `{"signedIn": bool}` |
 //!
 //! `GET /setup/libreboox-setup.sh` serves the command-line runner (`assets/libreboox-setup.sh`) to
@@ -38,7 +37,7 @@ use super::{Ctx, everyday};
 use crate::app::AppState;
 use crate::bundled::Bundled;
 use crate::error::Error;
-use crate::setup::record::{self, Change};
+use crate::setup::info;
 use crate::setup::session::{SIGNED_IN_GRACE, Session};
 use crate::setup::steps::{self, Mode};
 use crate::tablet_apps::AppKind;
@@ -58,7 +57,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/setup/apk/{kind}", get(apk))
         .route("/api/v1/setup/enroll-code", post(enroll_code))
         .route("/api/v1/setup/report", post(report))
-        .route("/api/v1/setup/record/{installation}", get(record_of))
         .route("/api/v1/setup/signed-in/{installation}", get(signed_in))
 }
 
@@ -136,15 +134,13 @@ fn origin(st: &AppState) -> String {
 
 async fn step_list(State(st): State<AppState>, _a: SetupAuth, Query(q): Query<Format>) -> Response {
     let Some(mode) = q.mode.as_deref().and_then(Mode::parse) else {
-        return fail(StatusCode::BAD_REQUEST, "mode is setup, update or undo.");
+        return fail(StatusCode::BAD_REQUEST, "mode is setup or update.");
     };
     let enc = match encoding(q.format.as_deref()) {
         Ok(e) => e,
         Err(r) => return r,
     };
-    if mode != Mode::Undo
-        && let Some(problem) = st.companion_apk.status().await.problem(st.companion_apk.path())
-    {
+    if let Some(problem) = st.companion_apk.status().await.problem(st.companion_apk.path()) {
         return fail(StatusCode::CONFLICT, &problem);
     }
     let list = steps::list(mode, &steps::Ctx { public_url: origin(&st) });
@@ -209,22 +205,6 @@ struct ReportBody {
     step: String,
     #[serde(default)]
     ok: Option<bool>,
-    #[serde(default)]
-    before: std::collections::BTreeMap<String, String>,
-    /// For `restore`: the keys whose undo did not print `LBX_OK` (shown to the owner by the
-    /// runner; checked here, the entries stay until a restore reports ok).
-    #[serde(default)]
-    failed: Vec<String>,
-}
-
-/// `{"record":<canonical record>}` or `{"record":null}`: a runner may take the record as the text
-/// between `{"record":` and the final `}`.
-fn record_answer(r: Option<&record::SetupRecord>) -> Response {
-    let body = match r {
-        Some(r) => format!("{{\"record\":{}}}", record::canonical(r)),
-        None => r#"{"record":null}"#.to_owned(),
-    };
-    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 fn installation(s: &str) -> Option<String> {
@@ -236,30 +216,13 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
         return fail(StatusCode::PAYLOAD_TOO_LARGE, "The report is too large.");
     };
     let Ok(body) = serde_json::from_slice::<ReportBody>(&bytes) else {
-        return fail(StatusCode::BAD_REQUEST, "The report is not {installationId, step, ok, before, failed}.");
+        return fail(StatusCode::BAD_REQUEST, "The report is not {installationId, step, ok}.");
     };
-    if body.failed.len() > 100 || body.failed.iter().any(|k| !record::valid_key(k)) {
-        return fail(StatusCode::BAD_REQUEST, "failed lists record keys only.");
-    }
-    let all = steps::all_steps(&origin(&st));
-    let Some(step) = all.iter().find(|s| s.id == body.step) else {
+    if !steps::all_steps(&origin(&st)).iter().any(|s| s.id == body.step) {
         return fail(StatusCode::BAD_REQUEST, "Unknown step.");
-    };
-    let mut before = Vec::new();
-    for (key, value) in &body.before {
-        if !step.record.iter().any(|r| &r.key == key) {
-            return fail(StatusCode::BAD_REQUEST, "This step does not record that key.");
-        }
-        if record::undo_for(key, value).is_none() {
-            return fail(StatusCode::BAD_REQUEST, "A before value is malformed: the probe's output was unexpected.");
-        }
-        before.push((key.clone(), value.clone()));
     }
     let Some(id) = body.installation_id.as_deref() else {
-        if !before.is_empty() {
-            return fail(StatusCode::BAD_REQUEST, "Before values need the installation id.");
-        }
-        return record_answer(None);
+        return StatusCode::NO_CONTENT.into_response();
     };
     let Some(id) = installation(id) else {
         return fail(StatusCode::BAD_REQUEST, "installationId is not a UUID.");
@@ -270,35 +233,12 @@ async fn report(State(st): State<AppState>, _a: SetupAuth, req: Request) -> Resp
             .status()
             .await
             .ready()
-            .map(|i| record::clean(&format!("{} ({})", i.version_name, i.version_code)))
+            .map(|i| info::clean(&format!("{} ({})", i.version_name, i.version_code)))
     } else {
         None
     };
-    match st.store.apply_report(&id, Change { step: &body.step, ok: body.ok, before, companion }).await {
-        Ok(r) => record_answer(r.as_ref()),
-        Err(e) => internal(&e),
-    }
-}
-
-async fn record_of(
-    State(st): State<AppState>,
-    _a: SetupAuth,
-    Path(id): Path<String>,
-    Query(q): Query<Format>,
-) -> Response {
-    let enc = match encoding(q.format.as_deref()) {
-        Ok(e) => e,
-        Err(r) => return r,
-    };
-    let Some(id) = installation(&id) else {
-        return fail(StatusCode::BAD_REQUEST, "The installation id is not a UUID.");
-    };
-    match st.store.setup_record(&id).await {
-        Ok(Some(r)) => match enc {
-            Encoding::Json => ([(header::CONTENT_TYPE, "application/json")], record::canonical(&r)).into_response(),
-            Encoding::Lines => lines(r.lines()),
-        },
-        Ok(None) => fail(StatusCode::NOT_FOUND, "libreboox has no setup record for this tablet."),
+    match st.store.note_setup(&id, &body.step, body.ok, companion).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => internal(&e),
     }
 }
@@ -309,8 +249,8 @@ async fn signed_in(State(st): State<AppState>, _a: SetupAuth<SIGNED_IN_GRACE>, P
     let Some(id) = installation(&id) else {
         return fail(StatusCode::BAD_REQUEST, "The installation id is not a UUID.");
     };
-    let finished = match st.store.setup_record(&id).await {
-        Ok(r) => r.and_then(|r| r.finished_at()),
+    let finished = match st.store.setup_info(&id).await {
+        Ok(r) => r.and_then(|r| r.finished_at),
         Err(e) => return internal(&e),
     };
     let signed = match finished {
@@ -392,7 +332,7 @@ fn mode_of(m: Option<&str>) -> Mode {
 
 async fn page(State(st): State<AppState>, ctx: Ctx, Query(q): Query<ModeForm>) -> Result<Response, Error> {
     let mode = mode_of(q.mode.as_deref());
-    let modes = [(Mode::Setup, "Set up"), (Mode::Update, "Update the companion"), (Mode::Undo, "Undo")]
+    let modes = [(Mode::Setup, "Set up"), (Mode::Update, "Update the companion")]
         .into_iter()
         .map(|(m, label)| ModeLink { mode: m.as_str(), label, current: m == mode })
         .collect();
@@ -406,7 +346,6 @@ async fn page(State(st): State<AppState>, ctx: Ctx, Query(q): Query<ModeForm>) -
         go: match mode {
             Mode::Setup => "Set up",
             Mode::Update => "Update",
-            Mode::Undo => "Undo",
         },
     };
     let mut page = everyday(&ctx, "/devices", "Set up tablet", Html::render(&view));

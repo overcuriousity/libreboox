@@ -7,7 +7,6 @@
 #   stuck/<package>        `pm default-state`/`pm enable` change nothing for it
 #   tmp/                   /data/local/tmp
 #   id                     the companion's installation id
-#   record                 the companion's copy of the setup record (exact text)
 #   prov, connected, prov-fail, prov-idle, armed   the provisioning provider's state
 #   model                  ro.product.model (default Go103_2)
 #   calls                  every provider call: method, then key=value per extra (decoded)
@@ -296,22 +295,6 @@ content() {
         fi
         [ -e "$D/connected" ] && s=connected
         echo "Result: Bundle[{ok=true, state=$s}]"
-        ;;
-    record-put)
-        case $(cat "$D/x/record" 2>/dev/null) in
-        '{'*'}')
-            cp "$D/x/record" "$D/record"
-            echo 'Result: Bundle[{ok=true}]'
-            ;;
-        *) echo 'Result: Bundle[{reason=bad-record, ok=false}]' ;;
-        esac
-        ;;
-    record-get)
-        if [ -f "$D/record" ]; then
-            echo "Result: Bundle[{record=$(base64 <"$D/record" | tr -d '\n=' | tr '+/' '-_'), ok=true}]"
-        else
-            echo 'Result: Bundle[{reason=no-record, ok=false}]'
-        fi
         ;;
     finish)
         : >"$D/armed"

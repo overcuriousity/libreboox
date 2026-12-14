@@ -116,8 +116,6 @@ const TOO_LATE: &str = "Undo is no longer possible. Add the account again.";
 /// The input a refused value belongs to, and what the owner should do.
 pub(super) fn field_message(field: Field) -> (&'static str, &'static str) {
     match field {
-        Field::Ntp => ("ntp", "Enter a host name or address, optionally with a port, like ntp.example.org."),
-        Field::CaptivePortal => ("captive", "Use an http or https address."),
         Field::NextcloudUrl => ("url", "Use an http or https address."),
         Field::NextcloudHttp => ("url", "Use https. Plain http is accepted only for an address on your own network."),
         Field::NextcloudDuplicate => ("url", "This WebDAV account is added already."),
@@ -353,7 +351,7 @@ async fn tablet_line(st: &AppState) -> String {
         Some(i) => format!("companion ({})", i.version_code),
         None => "companion not bundled".into(),
     };
-    format!("Time server and connectivity check · {companion} · block list")
+    format!("{companion} · block list")
 }
 
 async fn overview(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {

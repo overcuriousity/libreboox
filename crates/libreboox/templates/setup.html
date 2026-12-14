@@ -5,9 +5,9 @@
     <a href="/setup?mode={{ m.mode }}"{% if m.current %} aria-current="page"{% endif %}>{{ m.label }}</a>
   {%- endfor %}
   </nav>
-  {%- if mode != "undo" %}{% if let Some(p) = companion_problem %}
+  {%- if let Some(p) = companion_problem %}
   <div class="oc-notice oc-notice--warning" role="status">{{ oc_kit::ui::Icon::Warning }}<span class="oc-notice__text">{{ p }}</span></div>
-  {%- endif %}{% endif %}
+  {%- endif %}
   <section id="setup-runner" class="oc-stack" data-mode="{{ mode }}" aria-label="Setup in this browser">
     <div id="runner-nousb" class="oc-stack" hidden>
       <p>This browser has no USB access (WebUSB: Chrome, Edge and other Chromium browsers, over https). Use the command line below.</p>
@@ -33,9 +33,9 @@
       </div>
     </div>
   </section>
-  {%- if mode != "undo" %}{% if let Some(v) = companion_version %}
+  {%- if let Some(v) = companion_version %}
   <p class="oc-secondary">Companion version {{ v }}, bundled with this libreboox.</p>
-  {%- endif %}{% endif %}
+  {%- endif %}
   <details>
     <summary>Before you plug the tablet in</summary>
     <ol>
@@ -52,13 +52,10 @@
       <li>Disables {{ what }} (<span class="oc-mono">{{ pkg }}</span>) if it is enabled.</li>
       {%- endfor %}
     </ul>
-    <p class="oc-secondary">Each previous value is recorded first, so Undo can restore it.</p>
-  {%- else if mode == "update" %}
+    <p class="oc-secondary">To go back, use Unenroll in the companion, then uninstall it. Re-enable the disabled apps by hand: Settings, Apps, the app, Enable.</p>
+  {%- else %}
     <summary>What Update changes</summary>
     <p>Installs the bundled companion over the one on the tablet. The connection to libreboox stays as it is.</p>
-  {%- else %}
-    <summary>What Undo changes</summary>
-    <p>Re-enables exactly the apps setup disabled and restores the Android settings it changed, from this tablet's setup record. The companion stays installed; its Return to stock is separate.</p>
   {%- endif %}
   </details>
   <details id="setup-help">

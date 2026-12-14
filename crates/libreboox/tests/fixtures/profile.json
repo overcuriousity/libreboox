@@ -41,13 +41,5 @@
   "companionToken": "COMPANION_TOKEN_PLACEHOLDER",
   "deviceId": "0123456789abcdef0123456789abcdef",
   "nativeUid": "q_00112233445566778899aabbccddeeff",
-  "settings": {
-    "captivePortal": "https://libreboox.test/generate_204",
-    "ntp": [
-      "ptbtime1.ptb.de",
-      "ptbtime2.ptb.de",
-      "ptbtime3.ptb.de"
-    ]
-  },
   "version": 1
 }
