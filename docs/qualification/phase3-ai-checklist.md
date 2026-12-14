@@ -4,7 +4,7 @@ The AI shapes come from static research. Each row below is checked on the tablet
 
 **Before:** the tablet is set up (guide section 9); AI is configured with every model, including images and transcription (guide section 13); **Capture** is on. Afterwards turn capture off and delete its files.
 
-**Endpoints:** repeat the Chat, Translation and Book summary rows below with a second endpoint as well: add it under **AI endpoints**, **Refresh** it, choose one of its models in the dropdown for that feature (and as a tablet model), and confirm the answer comes from that endpoint (its own log, or the capture). Remove an endpoint that is still in use: libreboox refuses, naming the feature. A 2026.12.6 setup shows its old models in the dropdowns after the update.
+**Endpoints:** repeat the Chat, Translation and Book summary rows below with a second endpoint as well: add it under **Integrations, AI**, **Refresh** it, choose one of its models in the dropdown for that feature (and as a tablet model), and confirm the answer comes from that endpoint (its own log, or the capture). Remove an endpoint that is still in use: libreboox refuses, naming the feature. A 2026.12.6 setup shows its old models in the dropdowns after the update.
 
 **How:** do the action on the tablet, then look in `<data_dir>/ai-capture/<day>.jsonl` for lines with the route shown (`"route":"…"`; `from_tablet` is the request, `to_tablet` the answer). Result: `confirmed`, or `differs:` and a note.
 
@@ -58,6 +58,16 @@ Marks: **inferred** follows from the code's shapes but was never seen; **guess**
 | `GET service/ai/meetings/options` | — (option keys are free) | Notes, AI minutes shows Summary, To-dos, Decisions. | `/service/ai/meetings/options` | |
 | `POST service/ai/meetings/minutes` | `images`: libreboox reads only strings (URLs); objects are dropped. Which does the tablet send? | Generates from handwritten pages. Does a WeChat prompt appear? (Note it; the guide says to dismiss it.) | `/service/ai/meetings/minutes` | |
 | `GET service/ai/meetings/queryMinutes` | Status 0 waiting / 3 generating (inferred); the result is Markdown (inferred). | The text shows when done. | `/service/ai/meetings/queryMinutes` | |
+
+## Error messages
+
+libreboox puts a sentence in the answer's `message` (and, for a book summary, in `errorMessage`). The guide says only that it is sent; these rows record what the tablet shows.
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| Any AI route, code `100004` | The tablet shows the envelope's `message` (guess). | With the chat model Off, ask in the AI chat; with the summary model Off, summarise a book. Note the text shown: "AI is not set up in libreboox." or the tablet's own. | `/service/sendMessageWithStream`, `/bookparse/async` | |
+| Any AI route, code `100008` | As above (guess). | Point an endpoint at an address that answers 429 (or turn the endpoint off) and ask in the chat. Note the text shown ("The AI endpoint is rate-limiting; try again later." / "The AI endpoint did not answer."). | `/service/sendMessageWithStream` | |
+| Failed jobs: `queryMinutes` status 2, `getTask` `FAILED`, `bookparse/record` status 2 | The minutes and transcription polls carry the sentence in the envelope's `message` with code `0` (guess: the tablet reads it at all); the book summary's in `errorMessage` (inferred). | Let a minutes, transcription and book-summary job fail (endpoint off). Note what each shows; compare with the job list on the AI page. | `/service/ai/meetings/queryMinutes`, `/service/asr/getTask`, `/bookparse/record/{id}` | |
 
 ## Transcription of recordings
 

@@ -1,0 +1,30 @@
+<li id="ai-b-{{ id }}" class="oc-list__item"{% if oob %} hx-swap-oob="true"{% endif %}>
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title">{{ label }} {{ state }}</span>
+          <span class="oc-secondary lb-break">{{ used_for }}</span>
+          <details>
+            <summary>Text and preview</summary>
+            <p class="oc-secondary">Template</p>
+            <pre class="lb-prompt">{{ text }}</pre>
+            <p class="oc-secondary">Sent as</p>
+            <pre class="lb-prompt">{{ preview }}</pre>
+            {%- if changed %}
+            <p class="oc-secondary">libreboox's own text</p>
+            <pre class="lb-prompt">{{ original }}</pre>
+            {%- endif %}
+          </details>
+          <details{% if error.is_some() %} open{% endif %}>
+            <summary>Change</summary>
+            <form class="oc-form" hx-post="/integrations/ai/builtin/{{ id }}" hx-target="#ai-b-{{ id }}" hx-swap="outerHTML">
+              <div class="oc-field"><label for="ai-builtin-{{ id }}">Template</label><textarea class="oc-input" id="ai-builtin-{{ id }}" name="template" rows="6" required aria-describedby="ai-builtin-{{ id }}-hint" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-builtin-{{ id }}-preview" hx-swap="innerHTML">{{ draft }}</textarea><span class="oc-secondary" id="ai-builtin-{{ id }}-hint">Placeholders as listed above.</span></div>
+              <p class="oc-secondary">Sent as</p>
+              <div id="ai-builtin-{{ id }}-preview" aria-live="polite"><pre class="lb-prompt">{{ preview }}</pre></div>
+              {%- if let Some(e) = error %}{{ e }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Save {{ label }}</button></div>
+            </form>
+          </details>
+        </div>
+        {%- if changed %}
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-post="/integrations/ai/builtin/{{ id }}/reset" hx-target="#ai-b-{{ id }}" hx-swap="outerHTML">Reset to built-in</button></span>
+        {%- endif %}
+      </li>

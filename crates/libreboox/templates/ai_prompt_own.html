@@ -1,0 +1,26 @@
+<li class="oc-list__item">
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title"><span class="oc-mono">{{ name }}</span> · {{ title }}</span>
+          <span class="oc-secondary lb-break">Scene <span class="oc-mono">{{ scene }}</span>. {{ picked_by }}</span>
+          <details>
+            <summary>Text and preview</summary>
+            <p class="oc-secondary">Template</p>
+            <pre class="lb-prompt">{{ template }}</pre>
+            <p class="oc-secondary">Sent as</p>
+            <pre class="lb-prompt">{{ preview }}</pre>
+          </details>
+          <details{% if error.is_some() %} open{% endif %}>
+            <summary>Edit</summary>
+            <form class="oc-form" hx-post="/integrations/ai/prompts/{{ name }}" hx-target="closest li" hx-swap="outerHTML">
+              <div class="oc-field"><label for="ai-p-{{ name }}-title">Title on the tablet</label><input class="oc-input" id="ai-p-{{ name }}-title" name="title" value="{{ draft_title }}" maxlength="200" autocomplete="off"></div>
+              <div class="oc-field"><label for="ai-p-{{ name }}-scene">Scene</label><input class="oc-input oc-mono" id="ai-p-{{ name }}-scene" name="scene" value="{{ draft_scene }}" maxlength="64" list="ai-scenes" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+              <div class="oc-field"><label for="ai-p-{{ name }}-template">Template</label><textarea class="oc-input" id="ai-p-{{ name }}-template" name="template" rows="6" required aria-describedby="ai-p-{{ name }}-hint" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="next [aria-live]" hx-swap="innerHTML">{{ draft_template }}</textarea><span class="oc-secondary" id="ai-p-{{ name }}-hint">Placeholders as listed above.</span></div>
+              <p class="oc-secondary">Sent as</p>
+              <div id="ai-p-{{ name }}-preview" aria-live="polite"><pre class="lb-prompt">{{ preview }}</pre></div>
+              {%- if let Some(e) = error %}{{ e }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Save {{ name }}</button></div>
+            </form>
+          </details>
+        </div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/prompts/{{ name }}/remove" hx-target="closest li" hx-swap="outerHTML">Remove</button></span>
+      </li>

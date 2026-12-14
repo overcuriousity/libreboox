@@ -16,6 +16,9 @@
 //!   `data:` lines (each parsed as JSON where it can be).
 //! - At [`LIMIT`] bytes in the folder, writing stops ("Full") until the files are deleted.
 //! - A write error turns capture off and logs the error kind once.
+//! - The files are deleted when capture ends: on Turn off (moved aside for the Undo window, see
+//!   [`Capture::delete`]), and when its 24 hours are over or a write error stopped it ([`sweep`], at
+//!   start, every [`SWEEP_EVERY`] and when the AI page opens).
 
 use std::collections::HashMap;
 use std::io;
@@ -82,6 +85,9 @@ const PLAIN_HEADERS: [&str; 9] = [
 ];
 /// What a removed value reads as.
 pub const REMOVED: &str = "[removed]";
+
+/// How often [`start_sweeping`] looks whether capture ended.
+pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// The folder under the data directory.
 const FOLDER: &str = "ai-capture";
@@ -203,8 +209,9 @@ struct Inner {
     failed: AtomicBool,
     /// The open day file, and the bytes in the folder (`None`: count them before the next write).
     writer: tokio::sync::Mutex<Writer>,
-    /// Deleted folders inside their Undo window, by token.
-    deleted: Mutex<HashMap<String, Instant>>,
+    /// Deleted folders inside their Undo window, by token: when, and for a Turn off the end of
+    /// the capture it stopped (Undo turns it back on until then).
+    deleted: Mutex<HashMap<String, (Instant, Option<i64>)>>,
 }
 
 #[derive(Default)]
@@ -294,7 +301,8 @@ impl Capture {
 
     /// Moves the folder aside for the Undo window and returns the Undo token; `None` when there was
     /// nothing to delete. The folder is removed when the window ends (or at the next start).
-    pub async fn delete(&self) -> io::Result<Option<String>> {
+    /// `resume`: the end of the capture a Turn off stopped, which its Undo turns back on.
+    pub async fn delete(&self, resume: Option<i64>) -> io::Result<Option<String>> {
         let Some(i) = &self.inner else { return Ok(None) };
         let mut w = i.writer.lock().await;
         w.file = None;
@@ -308,7 +316,7 @@ impl Capture {
         w.used = Some(0);
         i.full.store(false, Ordering::SeqCst);
         drop(w);
-        i.deleted.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), Instant::now());
+        i.deleted.lock().unwrap_or_else(PoisonError::into_inner).insert(token.clone(), (Instant::now(), resume));
         let inner = i.clone();
         let t = token.clone();
         tokio::spawn(async move {
@@ -322,15 +330,21 @@ impl Capture {
     }
 
     /// Puts deleted files back, beside any written since (a file of the same day comes back as
-    /// `<day>-restored-<token>.jsonl`). False when the Undo window has ended.
-    pub async fn restore(&self, token: &str) -> io::Result<bool> {
-        let Some(i) = &self.inner else { return Ok(false) };
+    /// `<day>-restored-<token>.jsonl`). [`Restored::TooLate`] when the Undo window has ended, or
+    /// when the files would outlive their capture (a Delete files whose capture has ended since, a
+    /// Turn off whose capture would have ended by `now`): those are deleted.
+    pub async fn restore(&self, token: &str, now: i64) -> io::Result<Restored> {
+        let Some(i) = &self.inner else { return Ok(Restored::TooLate) };
         let taken = i.deleted.lock().unwrap_or_else(PoisonError::into_inner).remove(token);
-        let Some(at) = taken else { return Ok(false) };
+        let Some((at, resume)) = taken else { return Ok(Restored::TooLate) };
         let aside = i.data_dir.join(format!("{DELETED}{token}"));
-        if at.elapsed() >= crate::web::Accounts::UNDO {
+        let ended = match resume {
+            Some(until) => until <= now,
+            None => self.until(now).is_none(),
+        };
+        if at.elapsed() >= crate::web::Accounts::UNDO || ended {
             remove_aside(&aside).await;
-            return Ok(false);
+            return Ok(Restored::TooLate);
         }
         let mut w = i.writer.lock().await;
         w.file = None;
@@ -342,6 +356,29 @@ impl Capture {
         w.used = Some(used);
         i.full.store(used >= i.limit.load(Ordering::SeqCst), Ordering::SeqCst);
         moved?;
+        Ok(match resume {
+            Some(until) => Restored::On { until },
+            None => Restored::Files,
+        })
+    }
+
+    /// Deletes the folder when capture is not on at `now` (its 24 hours are over, a write error
+    /// stopped it, or files are left from before this rule); true when there was one. Folders
+    /// moved aside for an Undo are left to their window.
+    pub async fn end_if_over(&self, now: i64) -> io::Result<bool> {
+        let Some(i) = &self.inner else { return Ok(false) };
+        if self.until(now).is_some() {
+            return Ok(false);
+        }
+        let mut w = i.writer.lock().await;
+        w.file = None;
+        w.used = None;
+        match tokio::fs::remove_dir_all(i.folder()).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        }
+        i.full.store(false, Ordering::SeqCst);
         Ok(true)
     }
 
@@ -409,6 +446,40 @@ impl Inner {
     fn folder(&self) -> PathBuf {
         self.data_dir.join(FOLDER)
     }
+}
+
+/// What [`Capture::restore`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restored {
+    /// Nothing: the Undo window ended, or the files would outlive their capture.
+    TooLate,
+    /// The files of a Delete files are back.
+    Files,
+    /// The files of a Turn off are back; the caller turns capture on until `until`.
+    On { until: i64 },
+}
+
+/// Deletes the capture files once capture has ended ([`Capture::end_if_over`]); errors are logged
+/// by kind.
+pub async fn sweep(st: &AppState) {
+    match st.ai.capture.end_if_over((st.store.clock)()).await {
+        Ok(true) => tracing::info!("AI capture ended: its files were deleted"),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(kind = %e.kind(), "Could not delete the AI capture files"),
+    }
+}
+
+/// [`sweep`] now, then every [`SWEEP_EVERY`] in the background. Run by `app::build`.
+pub async fn start_sweeping(st: &AppState) {
+    sweep(st).await;
+    let st = st.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + SWEEP_EVERY, SWEEP_EVERY);
+        loop {
+            tick.tick().await;
+            sweep(&st).await;
+        }
+    });
 }
 
 /// Records `e` while capture is on; does nothing otherwise. The hook for every AI route: call it

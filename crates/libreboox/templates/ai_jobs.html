@@ -1,0 +1,18 @@
+<section id="ai-jobs" class="oc-stack" aria-labelledby="ai-jobs-head" hx-get="/integrations/ai/jobs" hx-trigger="every {% if active %}3s{% else %}30s{% endif %}" hx-swap="outerHTML">
+    <h2 class="oc-text-section" id="ai-jobs-head">Jobs</h2>
+    <p class="oc-secondary">Meeting minutes, book summaries and transcriptions run one at a time, in the order the tablet asked; the others wait. Kept 7 days.</p>
+    {%- if jobs.is_empty() %}
+    <div class="oc-empty"><p>No jobs. The tablet starts them.</p></div>
+    {%- else %}
+    <div class="oc-table-wrap">
+      <table class="oc-table">
+        <thead><tr><th scope="col">Job</th><th scope="col">State</th><th scope="col">Asked</th><th scope="col">Started</th><th scope="col">Finished</th><th scope="col">Note</th></tr></thead>
+        <tbody>
+        {%- for j in jobs %}
+          <tr><td>{{ j.what }}</td><td>{{ j.state }}</td><td class="oc-mono">{{ j.asked }}</td><td class="oc-mono">{{ j.started }}</td><td class="oc-mono">{{ j.finished }}</td><td class="lb-break">{{ j.note }}</td></tr>
+        {%- endfor %}
+        </tbody>
+      </table>
+    </div>
+    {%- endif %}
+</section>

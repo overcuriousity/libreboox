@@ -96,8 +96,58 @@ impl JobStatus {
     }
 }
 
+/// Why a job failed, the way the tablet's error codes tell failures apart (stored as
+/// `ai_job.error_kind`; the code is taken from it, never from the message).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailKind {
+    /// No model is set up for the feature.
+    NotSetUp,
+    /// The AI endpoint failed, refused or did not answer.
+    Upstream,
+    /// Anything else: the input, a limit, a restart, libreboox itself.
+    Other,
+}
+
+impl FailKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotSetUp => "not_set_up",
+            Self::Upstream => "upstream",
+            Self::Other => "other",
+        }
+    }
+
+    /// An unknown or missing value is `Other`.
+    fn parse(s: Option<&str>) -> Self {
+        match s {
+            Some("not_set_up") => Self::NotSetUp,
+            Some("upstream") => Self::Upstream,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// A failed job's outcome: its kind and the sentence the tablet and the AI page show (never a key,
+/// URL or prompt).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobError {
+    pub kind: FailKind,
+    pub message: String,
+}
+
+impl JobError {
+    pub fn new(kind: FailKind, message: impl Into<String>) -> Self {
+        Self { kind, message: message.into() }
+    }
+
+    pub fn other(message: impl Into<String>) -> Self {
+        Self::new(FailKind::Other, message)
+    }
+}
+
 /// One job. `input` is what the route stored at creation; `result` is set when `Done`, `error`
-/// (a sentence for the tablet, never a key, URL or prompt) when `Failed`. Times are Unix seconds.
+/// and `error_kind` when `Failed`. Times are Unix seconds; `started_at` is set once the job holds
+/// the job permit, `finished_at` once it is done or failed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Job {
     pub id: String,
@@ -106,8 +156,11 @@ pub struct Job {
     pub input: Value,
     pub result: Option<Value>,
     pub error: Option<String>,
+    pub error_kind: Option<FailKind>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
 }
 
 /// 32 lowercase hex characters (128 random bits): job and record ids.
@@ -121,27 +174,40 @@ fn json(text: &str) -> Result<Value, Error> {
     serde_json::from_str(text).map_err(|e| OcError::internal(format!("unreadable AI job JSON: {e}")).into())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn job(
+/// A row of `ai_job` as read by the queries below.
+struct Row {
     id: String,
-    kind: &str,
-    status: &str,
-    input: &str,
-    result: Option<&str>,
+    kind: String,
+    status: String,
+    input: String,
+    result: Option<String>,
     error: Option<String>,
+    error_kind: Option<String>,
     created_at: i64,
     updated_at: i64,
-) -> Result<Job, Error> {
-    Ok(Job {
-        id,
-        kind: JobKind::parse(kind)?,
-        status: JobStatus::parse(status)?,
-        input: json(input)?,
-        result: result.map(json).transpose()?,
-        error,
-        created_at,
-        updated_at,
-    })
+    started_at: Option<i64>,
+    finished_at: Option<i64>,
+}
+
+impl TryFrom<Row> for Job {
+    type Error = Error;
+
+    fn try_from(r: Row) -> Result<Self, Error> {
+        let status = JobStatus::parse(&r.status)?;
+        Ok(Job {
+            id: r.id,
+            kind: JobKind::parse(&r.kind)?,
+            status,
+            input: json(&r.input)?,
+            result: r.result.as_deref().map(json).transpose()?,
+            error: r.error,
+            error_kind: (status == JobStatus::Failed).then(|| FailKind::parse(r.error_kind.as_deref())),
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+        })
+    }
 }
 
 impl Store {
@@ -163,17 +229,38 @@ impl Store {
     }
 
     pub async fn ai_job(&self, id: &str) -> Result<Option<Job>, Error> {
-        let r = sqlx::query!(
+        let r = sqlx::query_as!(
+            Row,
             r#"SELECT id AS "id!", kind AS "kind!", status AS "status!", input AS "input!", result, error,
-                      created_at AS "created_at!", updated_at AS "updated_at!"
+                      error_kind, created_at AS "created_at!", updated_at AS "updated_at!", started_at,
+                      finished_at
                FROM ai_job WHERE id = ?"#,
             id
         )
         .fetch_optional(self.pool())
         .await
         .map_err(OcError::from)?;
-        r.map(|r| job(r.id, &r.kind, &r.status, &r.input, r.result.as_deref(), r.error, r.created_at, r.updated_at))
-            .transpose()
+        r.map(Job::try_from).transpose()
+    }
+
+    /// The newest `limit` jobs of every kind, newest first, plus every job still waiting or running
+    /// (the AI page's job list).
+    pub async fn ai_jobs_recent(&self, limit: i64) -> Result<Vec<Job>, Error> {
+        let rows = sqlx::query_as!(
+            Row,
+            r#"SELECT id AS "id!", kind AS "kind!", status AS "status!", input AS "input!", result, error,
+                      error_kind, created_at AS "created_at!", updated_at AS "updated_at!", started_at,
+                      finished_at
+               FROM ai_job
+               WHERE status IN ('waiting', 'running')
+                  OR rowid IN (SELECT rowid FROM ai_job ORDER BY created_at DESC, rowid DESC LIMIT ?1)
+               ORDER BY created_at DESC, rowid DESC"#,
+            limit
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        rows.into_iter().map(Job::try_from).collect()
     }
 
     /// Jobs of `kind`, newest first: page `page` (from 1) of `page_size` (1 to 1000), and how many
@@ -186,9 +273,11 @@ impl Store {
             .fetch_one(self.pool())
             .await
             .map_err(OcError::from)?;
-        let rows = sqlx::query!(
+        let rows = sqlx::query_as!(
+            Row,
             r#"SELECT id AS "id!", kind AS "kind!", status AS "status!", input AS "input!", result, error,
-                      created_at AS "created_at!", updated_at AS "updated_at!"
+                      error_kind, created_at AS "created_at!", updated_at AS "updated_at!", started_at,
+                      finished_at
                FROM ai_job WHERE kind = ?1 ORDER BY created_at DESC, rowid DESC LIMIT ?2 OFFSET ?3"#,
             kind,
             size,
@@ -197,27 +286,34 @@ impl Store {
         .fetch_all(self.pool())
         .await
         .map_err(OcError::from)?;
-        let jobs = rows
-            .into_iter()
-            .map(|r| job(r.id, &r.kind, &r.status, &r.input, r.result.as_deref(), r.error, r.created_at, r.updated_at))
-            .collect::<Result<Vec<_>, _>>()?;
+        let jobs = rows.into_iter().map(Job::try_from).collect::<Result<Vec<_>, _>>()?;
         Ok((count, jobs))
     }
 
-    /// Sets a job's status, and its result or error.
-    async fn ai_job_set(
-        &self,
-        id: &str,
-        status: JobStatus,
-        result: Option<&Value>,
-        error: Option<&str>,
-    ) -> Result<(), Error> {
-        let (status, result, now) = (status.as_str(), result.map(Value::to_string), self.now());
+    /// Marks a job running, from now.
+    async fn ai_job_start(&self, id: &str) -> Result<(), Error> {
+        let now = self.now();
+        sqlx::query!("UPDATE ai_job SET status = 'running', started_at = ?1, updated_at = ?1 WHERE id = ?2", now, id)
+            .execute(self.pool())
+            .await
+            .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// Finishes a job: done with its result, or failed with its error.
+    async fn ai_job_finish(&self, id: &str, outcome: Result<&Value, &JobError>) -> Result<(), Error> {
+        let (status, result, error, kind) = match outcome {
+            Ok(v) => (JobStatus::Done, Some(v.to_string()), None, None),
+            Err(e) => (JobStatus::Failed, None, Some(e.message.as_str()), Some(e.kind.as_str())),
+        };
+        let (status, now) = (status.as_str(), self.now());
         sqlx::query!(
-            "UPDATE ai_job SET status = ?1, result = ?2, error = ?3, updated_at = ?4 WHERE id = ?5",
+            "UPDATE ai_job SET status = ?1, result = ?2, error = ?3, error_kind = ?4, updated_at = ?5, finished_at = ?5
+             WHERE id = ?6",
             status,
             result,
             error,
+            kind,
             now,
             id
         )
@@ -232,7 +328,8 @@ impl Store {
     pub async fn ai_jobs_fail_unfinished(&self) -> Result<usize, Error> {
         let now = self.now();
         let done = sqlx::query!(
-            "UPDATE ai_job SET status = 'failed', error = ?1, updated_at = ?2 WHERE status IN ('waiting', 'running')",
+            "UPDATE ai_job SET status = 'failed', error = ?1, error_kind = 'other', updated_at = ?2, finished_at = ?2
+             WHERE status IN ('waiting', 'running')",
             RESTARTED,
             now
         )
@@ -314,27 +411,27 @@ impl Store {
 }
 
 /// Runs a job's `work` in the background: waits for the job permit (`AiState.jobs`, one at a
-/// time), marks the job running, then done with the work's value or failed with its message (a
-/// sentence for the tablet). A panic in `work` fails the job too.
+/// time), marks the job running, then done with the work's value or failed with its error. A panic
+/// in `work` fails the job too.
 pub fn spawn<F>(st: &AppState, id: String, work: F)
 where
-    F: Future<Output = Result<Value, String>> + Send + 'static,
+    F: Future<Output = Result<Value, JobError>> + Send + 'static,
 {
     let (store, permits) = (st.store.clone(), st.ai.jobs.clone());
     tokio::spawn(async move {
         let Ok(_permit) = permits.acquire_owned().await else {
             return;
         };
-        if let Err(e) = store.ai_job_set(&id, JobStatus::Running, None, None).await {
+        if let Err(e) = store.ai_job_start(&id).await {
             tracing::warn!(error = %e, "AI job: cannot mark it running");
         }
         let outcome = AssertUnwindSafe(work).catch_unwind().await;
         let set = match outcome {
-            Ok(Ok(v)) => store.ai_job_set(&id, JobStatus::Done, Some(&v), None).await,
-            Ok(Err(m)) => store.ai_job_set(&id, JobStatus::Failed, None, Some(&m)).await,
+            Ok(Ok(v)) => store.ai_job_finish(&id, Ok(&v)).await,
+            Ok(Err(e)) => store.ai_job_finish(&id, Err(&e)).await,
             Err(_) => {
                 tracing::error!("AI job panicked");
-                store.ai_job_set(&id, JobStatus::Failed, None, Some(STOPPED)).await
+                store.ai_job_finish(&id, Err(&JobError::other(STOPPED))).await
             }
         };
         if let Err(e) = set {

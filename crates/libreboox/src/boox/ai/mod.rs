@@ -78,6 +78,7 @@ use super::sinks::{self, Category};
 use super::{account, envelope};
 use crate::ai::capture::{self, Dir, Entry};
 use crate::ai::client::{AiError, Part};
+use crate::ai::jobs::{FailKind, JobError};
 use crate::app::AppState;
 
 /// Which feature file answers a route. (Not `settings::Feature`, which names upstream models.)
@@ -231,6 +232,7 @@ pub const OTHER: i64 = -1;
 pub const MSG_NOT_SET_UP: &str = "AI is not set up in libreboox.";
 pub const MSG_NO_ANSWER: &str = "The AI endpoint did not answer.";
 pub const MSG_REFUSED: &str = "The AI endpoint refused the request.";
+pub const MSG_RATE_LIMITED: &str = "The AI endpoint is rate-limiting; try again later.";
 pub const MSG_NO_LIVE: &str = "Live transcription is not available.";
 /// libreboox itself failed (its store, its settings): the same sentence on every AI route.
 pub const MSG_INTERNAL: &str = "libreboox could not answer.";
@@ -264,19 +266,41 @@ pub fn internal(route: &str, kind: &str) -> Response {
     fail(OTHER, MSG_INTERNAL)
 }
 
-/// The code and message the tablet gets for an upstream failure: `100008`, and "refused" when the
-/// endpoint turned the call down (key, request, rate limit, redirect), else "did not answer".
+/// The code and message the tablet gets for an upstream failure: `100008`, and "rate-limiting"
+/// for HTTP 429, "refused" when the endpoint turned the call down (key, request, redirect), else
+/// "did not answer".
 pub fn upstream_failure(e: &AiError) -> (i64, &'static str) {
     let msg = match e {
-        AiError::Auth | AiError::Refused(_) | AiError::Busy | AiError::Redirect => MSG_REFUSED,
+        AiError::Busy => MSG_RATE_LIMITED,
+        AiError::Auth | AiError::Refused(_) | AiError::Redirect => MSG_REFUSED,
         _ => MSG_NO_ANSWER,
     };
     (UPSTREAM_FAILED, msg)
 }
 
+/// A job's error for an upstream failure: kind `Upstream`, the sentence of [`upstream_failure`].
+pub fn upstream_job_error(e: &AiError) -> JobError {
+    JobError::new(FailKind::Upstream, upstream_failure(e).1)
+}
+
+/// The tablet's error code for a failed job's kind: `100004`, `100008` or `-1`.
+pub fn job_error_code(kind: FailKind) -> i64 {
+    match kind {
+        FailKind::NotSetUp => NOT_SET_UP,
+        FailKind::Upstream => UPSTREAM_FAILED,
+        FailKind::Other => OTHER,
+    }
+}
+
 /// `200` with `{"code":0,"result_code":0,"message":"","data":data}`.
 pub fn ok(data: Value) -> Response {
-    Json(json!({"code": 0, "result_code": 0, "message": "", "data": data})).into_response()
+    ok_with_message(data, "")
+}
+
+/// [`ok`] with a `message`: a poll of a failed job carries the job's sentence there when its bean
+/// has no field for it (the code stays `0`, so the tablet still reads the bean's status).
+pub fn ok_with_message(data: Value, message: &str) -> Response {
+    Json(json!({"code": 0, "result_code": 0, "message": message, "data": data})).into_response()
 }
 
 /// `200` with `{"code":code,"result_code":code,"message":message,"data":null}`.

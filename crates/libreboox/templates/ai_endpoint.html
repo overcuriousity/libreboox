@@ -1,0 +1,17 @@
+<li id="ai-ep-{{ id }}" class="oc-list__item"{% if oob %} hx-swap-oob="true"{% endif %}>
+        <div class="oc-list__main oc-stack lb-tight">
+          <span class="oc-list__title">{{ label }}</span>
+          <span class="oc-secondary oc-mono lb-break">{{ url }}</span>
+          <span class="lb-break">{{ state }}</span>
+          {%- if let Some(e) = remove_err %}{{ e }}{% endif %}
+          <details{% if key_err.is_some() %} open{% endif %}>
+            <summary>{% if key_stored %}Key stored{% else %}No key{% endif %}</summary>
+            <form class="oc-form" hx-post="/integrations/ai/endpoints/{{ id }}/key" hx-target="#ai-ep-{{ id }}" hx-swap="outerHTML" hx-disabled-elt="find button" hx-indicator="find .lb-busy">
+              <div class="oc-field"><label for="ai-key-{{ id }}">New API key</label><input class="oc-input" id="ai-key-{{ id }}" name="key" type="password" autocomplete="new-password" required></div>
+              {%- if let Some(m) = key_err %}{{ m }}{% endif %}
+              <div class="oc-form__actions"><button type="submit" class="oc-btn">Change key</button>{% if key_stored %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/endpoints/{{ id }}/key/remove" hx-target="#ai-ep-{{ id }}" hx-swap="outerHTML">Remove key</button>{% endif %}<span class="lb-busy oc-secondary" role="status">Checking the endpoint…</span></div>
+            </form>
+          </details>
+        </div>
+        <span class="oc-row lb-actions"><button type="button" class="oc-btn" hx-post="/integrations/ai/endpoints/{{ id }}/refresh" hx-target="#ai-ep-{{ id }}" hx-swap="outerHTML" hx-disabled-elt="this">Refresh</button><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/endpoints/{{ id }}/remove" hx-target="#ai-ep-{{ id }}" hx-swap="outerHTML">Remove</button></span>
+      </li>

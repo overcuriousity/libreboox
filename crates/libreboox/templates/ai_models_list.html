@@ -1,0 +1,17 @@
+<div id="ai-models-list"{% if oob %} hx-swap-oob="true"{% endif %}>
+    {%- if models.is_empty() %}
+    <div class="oc-empty"><p>None yet. The tablet shows one model, libreboox.</p></div>
+    {%- else %}
+    <ul class="oc-list lb-list" role="list">
+    {%- for m in models %}
+      <li class="oc-list__item">
+        <div class="oc-list__main">
+          <span class="oc-list__title">{{ m.name }}{% if m.default %} <span class="oc-secondary">Default</span>{% endif %}</span>
+          <span class="oc-secondary lb-break">Endpoint model: <span class="oc-mono">{{ m.upstream }}</span></span>
+        </div>
+        <span class="oc-row lb-actions">{% if !m.default %}<button type="button" class="oc-btn" hx-post="/integrations/ai/models/{{ m.id }}/default" hx-target="#ai-models-list" hx-swap="outerHTML">Make default</button>{% endif %}<button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/ai/models/{{ m.id }}/remove" hx-target="#ai-models-list" hx-swap="outerHTML">Remove</button></span>
+      </li>
+    {%- endfor %}
+    </ul>
+    {%- endif %}
+</div>
