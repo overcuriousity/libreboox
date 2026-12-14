@@ -67,7 +67,7 @@ These are not Retrofit interfaces, so they are not rows of `inventory.tsv`. All 
 | `/sink/log/…` | any | 204, body discarded unread, not recorded. |
 | `/templates/hub` | GET, HEAD | The Template Hub page: the owner's templates, each a button that hands the template to the notes app (`native.downloadLibrary`). One same-origin script. |
 | `/templates/files/<name>` | GET, HEAD | A template file, by the name the hub lists. |
-| `/api/v1/companion/enroll`, `endpoints`, `status`, `revoke`, `reference`, `probe` | POST, GET, GET, POST, GET, POST | The companion's API: enrollment with a one-time code, the cluster entry and settings, status, revoke; the hosts and settings to measure, and the measurement (stored per device, answered with each row judged; `crates/libreboox/src/reference.rs`, which repeats the Hosts table above, a test keeping its listed hosts equal to the block list). |
+| `/api/v1/companion/enroll`, `endpoints`, `status`, `revoke`, `reference`, `probe` | POST, GET, GET, POST, GET, POST | The companion's API: enrollment with a one-time code (handed out by USB setup only), the cluster entry, status, revoke; the hosts and the Private DNS settings to measure, and the measurement (cleaned rather than refused: what was not asked for is dropped, texts are trimmed; stored per device, answered with each row judged; `crates/libreboox/src/reference.rs`, which repeats the Hosts table above, a test keeping its listed hosts equal to the block list). |
 | `/api/v1/setup/…` | GET, POST | The USB setup runners' API (owner session or setup code). |
 
 ## Replaced by libreboox

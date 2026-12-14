@@ -64,10 +64,10 @@ async fn probe(st: &AppState, device: &str, req: Request) -> Response {
     let Ok(bytes) = to_bytes(req.into_body(), BODY_MAX).await else {
         return envelope::fail(StatusCode::PAYLOAD_TOO_LARGE);
     };
-    let Ok(report) = serde_json::from_slice::<reference::Report>(&bytes) else {
+    let Ok(mut report) = serde_json::from_slice::<reference::Report>(&bytes) else {
         return envelope::fail(StatusCode::BAD_REQUEST);
     };
-    if !report.check() {
+    if !report.sanitize() {
         return envelope::fail(StatusCode::BAD_REQUEST);
     }
     if let Err(e) = reference::save(&st.store, device, &report).await {

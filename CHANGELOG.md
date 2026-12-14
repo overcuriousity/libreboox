@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- The companion's measurement (**Check connections**) is no longer refused as a whole for one odd value: hosts and settings libreboox did not ask for and addresses that are not IP addresses are dropped, an IPv6 zone (`%wlan0`) is cut off, control characters become spaces, and a long cluster entry keeps the fields libreboox judges.
+
 ### Removed
 
 - Manual enrollment: **New enrollment code** on the Devices page and `libreboox enroll-code`. USB setup (Devices, **Set up tablet**) is the way to connect a tablet; companion 0.3.0 has no form for a code anyway. The guide's section 11 now lists the steps for a firmware update.

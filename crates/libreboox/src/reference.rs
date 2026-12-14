@@ -5,7 +5,8 @@
 //! The companion measures, libreboox judges, so the rules live here only:
 //! - the cluster entry the tablet really uses (read back by the companion) against
 //!   [`crate::boox::cluster::cluster`];
-//! - Android settings (`ntp_server`, captive portal, Private DNS) against libreboox's values;
+//! - Android's Private DNS settings, for information (BOOX's time server and connectivity check
+//!   are accepted BOOX values: their hosts are judged for information only);
 //! - each host: a DNS lookup and a TCP connect to port 443 without sending anything
 //!   ([`HostFacts`]); a host is blocked when it does not resolve, resolves to an unroutable
 //!   address, or does not accept the connection.
@@ -358,27 +359,72 @@ pub struct Report {
     pub hosts: Vec<HostFacts>,
 }
 
+/// Most cluster entry fields a report keeps (the entry has about 20).
+const MAX_CLUSTER: usize = 64;
+/// Most hosts, and addresses per host, a report keeps.
+const MAX_HOSTS: usize = 200;
+const MAX_ADDRESSES: usize = 16;
+const DNS: [&str; 4] = ["ok", "none", "error", "skipped"];
+const TCP: [&str; 5] = ["open", "refused", "timeout", "unreachable", "skipped"];
+
 impl Report {
-    /// Bounded and plausible: at most 200 hosts, 16 addresses each, short texts; the hosts must be
-    /// ones the reference asked for.
-    pub fn check(&self) -> bool {
-        let short = |s: &str| s.len() <= MAX_TEXT && !s.chars().any(char::is_control);
+    /// Makes the report fit what libreboox keeps instead of refusing it, so one odd value never
+    /// loses the whole measurement: hosts the reference did not ask for or with unknown results,
+    /// addresses that are no IP address and settings not asked for are dropped; an IPv6 zone
+    /// (`%wlan0`) is cut off; control characters in texts become spaces and texts are cut to
+    /// [`MAX_TEXT`] bytes; lists are cut to their limits, the cluster entry's judged fields kept
+    /// first. `false` only for another report version.
+    pub fn sanitize(&mut self) -> bool {
+        if self.version != 1 {
+            return false;
+        }
         let asked: Vec<&str> = ROWS.iter().flat_map(|r| r.hosts.iter().copied()).collect();
         let settings: Vec<&str> = ROWS.iter().flat_map(|r| r.settings.iter().copied()).chain(EXTRA_SETTINGS).collect();
-        self.version == 1
-            && self.hosts.len() <= 200
-            && self.server_addresses.len() <= 16
-            && self.server_addresses.iter().all(|a| a.parse::<IpAddr>().is_ok())
-            && self.hosts.iter().all(|h| {
-                asked.contains(&h.host.as_str())
-                    && h.addresses.len() <= 16
-                    && h.addresses.iter().all(|a| a.parse::<IpAddr>().is_ok())
-                    && ["ok", "none", "error", "skipped"].contains(&h.dns.as_str())
-                    && ["open", "refused", "timeout", "unreachable", "skipped"].contains(&h.tcp.as_str())
-            })
-            && self.settings.iter().all(|(k, v)| settings.contains(&k.as_str()) && short(v))
-            && self.cluster.as_ref().is_none_or(|c| c.len() <= 64 && c.iter().all(|(k, v)| short(k) && short(v)))
+        self.server_addresses = addresses(std::mem::take(&mut self.server_addresses));
+        self.hosts.retain(|h| {
+            asked.contains(&h.host.as_str()) && DNS.contains(&h.dns.as_str()) && TCP.contains(&h.tcp.as_str())
+        });
+        self.hosts.truncate(MAX_HOSTS);
+        for h in &mut self.hosts {
+            h.addresses = addresses(std::mem::take(&mut h.addresses));
+        }
+        self.settings.retain(|k, _| settings.contains(&k.as_str()));
+        for v in self.settings.values_mut() {
+            *v = text(v);
+        }
+        if let Some(c) = self.cluster.take() {
+            let judged: Vec<&str> = ROWS.iter().flat_map(|r| r.fields.iter().copied()).collect();
+            let (first, rest): (Vec<_>, Vec<_>) = c
+                .into_iter()
+                .filter(|(k, _)| k.len() <= MAX_TEXT && !k.chars().any(char::is_control))
+                .partition(|(k, _)| judged.contains(&k.as_str()));
+            self.cluster = Some(first.into_iter().chain(rest).take(MAX_CLUSTER).map(|(k, v)| (k, text(&v))).collect());
+        }
+        true
     }
+}
+
+/// The IP addresses among `v`, an IPv6 zone cut off, at most [`MAX_ADDRESSES`].
+fn addresses(v: Vec<String>) -> Vec<String> {
+    v.into_iter()
+        .filter_map(|a| {
+            let a = a.split('%').next().unwrap_or_default();
+            a.parse::<IpAddr>().is_ok().then(|| a.to_owned())
+        })
+        .take(MAX_ADDRESSES)
+        .collect()
+}
+
+/// `s` with control characters as spaces, cut to at most [`MAX_TEXT`] bytes on a character boundary.
+fn text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len().min(MAX_TEXT));
+    for c in s.chars().map(|c| if c.is_control() { ' ' } else { c }) {
+        if out.len() + c.len_utf8() > MAX_TEXT {
+            break;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// How a measured thing stands against what the row expects.
