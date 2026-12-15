@@ -452,14 +452,18 @@ fn provision(public_url: &str) -> Step {
             "Open the libreboox app on the tablet (the companion), press Unenroll, then run setup again.",
         ),
         hint("state=idle", "The companion stopped before it connected. Run setup again."),
-        // `reason=powersync-installed` and the connection's `failed:error_uninstall_powersync`.
-        hint("powersync", "PowerSync is installed on the tablet. Uninstall it, then run setup again."),
+        // Matched exactly: other failure keys of the companion's contain "powersync" too.
+        hint("reason=powersync-installed", POWERSYNC),
+        hint("failed:error_uninstall_powersync", POWERSYNC),
         hint("failed:error_server_http_status", "libreboox refused the enrollment. Start again for a fresh code."),
         hint("failed:", "The companion could not connect. Open it on the tablet to see why, then start again."),
     ];
     s.hints.extend(provider_hints());
     s
 }
+
+/// The hint for a tablet with PowerSync installed (the provider's refusal, or a connection's).
+const POWERSYNC: &str = "PowerSync is installed on the tablet. Uninstall it, then run setup again.";
 
 fn disable(pkg: &str, what: &str) -> Step {
     let action = format!("{}; case $v in 0|1) pm disable-user --user 0 {pkg};; esac", state(pkg));

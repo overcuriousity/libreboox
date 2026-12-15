@@ -324,7 +324,6 @@ fn time_server_and_connectivity_check_are_accepted() {
     for id in ["ntp", "captive"] {
         let r = reference::ROWS.iter().find(|r| r.id == id).unwrap();
         assert_eq!(r.block, Block::No, "{id}");
-        assert!(r.settings.is_empty(), "{id}");
         assert!(r.how.contains("Accepted"), "{id}: {}", r.how);
     }
     let listed = |h: &str| reference::ROWS.iter().any(|r| r.block == Block::Listed && r.hosts.contains(&h));

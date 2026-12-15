@@ -266,7 +266,11 @@ async fn steps_per_mode_match_the_spec() {
     let say = |c: &str| provision.hints.iter().find(|h| h.contains == c).map(|h| h.say.as_str()).unwrap_or_default();
     assert!(say("reason=needs-unenroll").contains("press Unenroll"));
     assert!(say("forgotten=true").starts_with("libreboox no longer knows this tablet."));
-    assert!(say("powersync").contains("Uninstall it") && !say("powersync").contains("Return"));
+    for c in ["reason=powersync-installed", "failed:error_uninstall_powersync"] {
+        assert!(say(c).contains("Uninstall it") && !say(c).contains("Return"), "{c}");
+    }
+    // Other failure keys of the companion's that contain "powersync" get the generic hint.
+    assert!(!provision.hints.iter().any(|h| h.contains == "powersync"));
     let at = |c: &str| provision.hints.iter().position(|h| h.contains == c).unwrap();
     assert!(at("forgotten=true") < at("reason=needs-unenroll"), "the more specific hint first");
     let install = &setup.steps[1];

@@ -207,7 +207,11 @@
           "say": "The companion stopped before it connected. Run setup again."
         },
         {
-          "contains": "powersync",
+          "contains": "reason=powersync-installed",
+          "say": "PowerSync is installed on the tablet. Uninstall it, then run setup again."
+        },
+        {
+          "contains": "failed:error_uninstall_powersync",
           "say": "PowerSync is installed on the tablet. Uninstall it, then run setup again."
         },
         {

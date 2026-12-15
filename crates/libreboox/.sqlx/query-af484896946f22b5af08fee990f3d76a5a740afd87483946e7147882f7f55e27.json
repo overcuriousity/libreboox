@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM library_book WHERE state = 'blocked'",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM library_book_removal WHERE book_id = ?",
   "describe": {
     "columns": [
       {
@@ -11,11 +11,11 @@
       }
     ],
     "parameters": {
-      "Right": 0
+      "Right": 1
     },
     "nullable": [
       false
     ]
   },
-  "hash": "aaa11e8fa3e3ad8fa508710e737173d286f993e6b8c220a6951771a4e21be487"
+  "hash": "af484896946f22b5af08fee990f3d76a5a740afd87483946e7147882f7f55e27"
 }

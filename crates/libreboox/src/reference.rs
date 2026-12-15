@@ -42,8 +42,6 @@ pub struct Row {
     pub hosts: &'static [&'static str],
     /// Cluster entry fields that send this area to libreboox (`part.key`).
     pub fields: &'static [&'static str],
-    /// Android `Settings.Global` keys that route it.
-    pub settings: &'static [&'static str],
     pub block: Block,
     /// Where it is set, in keywords (the table's "Set by").
     pub set_by: &'static str,
@@ -58,7 +56,6 @@ pub const ROWS: &[Row] = &[
         label: "Main API (account, sync control, AI, library, telemetry)",
         hosts: &["data.boox.com", "en-data.boox.com", "eur.boox.com", "en-lon.boox.com"],
         fields: &["clusterHost.onyxHostBaseUrl"],
-        settings: &[],
         block: Block::No,
         set_by: "public_url · LIBREBOOX__PUBLIC_URL",
         how: "Cluster entry onyxHostBaseUrl = libreboox's base URL, from config `public_url` (env `LIBREBOOX__PUBLIC_URL`); libreboox answers by path (AI: Integrations → AI). The Onyx hosts are not on the block list: the cluster entry covers them.",
@@ -68,7 +65,6 @@ pub const ROWS: &[Row] = &[
         label: "Content host, Send2Boox",
         hosts: &["en-client.boox.com", "eu-client.boox.com", "client.send2boox.com", "send2boox.com"],
         fields: &["clusterHost.onyxContentHostBaseUrl", "clusterHost.onyxSend2BooxHostBaseUrl"],
-        settings: &[],
         block: Block::No,
         set_by: "public_url · LIBREBOOX__PUBLIC_URL",
         how: "Cluster entry onyxContentHostBaseUrl and onyxSend2BooxHostBaseUrl = the base URL (`public_url`). The Onyx hosts are not on the block list: the cluster entry covers them.",
@@ -78,7 +74,6 @@ pub const ROWS: &[Row] = &[
         label: "Template Hub",
         hosts: &[],
         fields: &["clusterHost.onyxMaterialHostBaseUrl"],
-        settings: &[],
         block: Block::No,
         set_by: "public_url · Integrations → Templates",
         how: "Cluster entry onyxMaterialHostBaseUrl = `public_url` + /templates/hub; templates: Integrations → Templates. Older firmware has no such field.",
@@ -93,7 +88,6 @@ pub const ROWS: &[Row] = &[
             "couchbase.onyxCouchbaseWSSHost",
             "messageCouchbase.onyxCouchbaseWSSHost",
         ],
-        settings: &[],
         block: Block::No,
         set_by: "public_url · [app.gateway] public_url, admin_url · LIBREBOOX__APP__GATEWAY__*",
         how: "Cluster entry replication fields = wss://<`public_url` host>/replicate, tunnelled to Sync Gateway: config `[app.gateway] public_url` and `admin_url` (env `LIBREBOOX__APP__GATEWAY__PUBLIC_URL`, `LIBREBOOX__APP__GATEWAY__ADMIN_URL`). The Onyx hosts are not on the block list: the cluster entry covers them.",
@@ -114,7 +108,6 @@ pub const ROWS: &[Row] = &[
             "ossConfig.ossLogBucket",
             "ossConfig.ossTestBucket",
         ],
-        settings: &[],
         block: Block::No,
         set_by: "public_url · data_dir",
         how: "Cluster entry ossConfig: every endpoint = the base URL (`public_url`), every bucket = libreboox's own; files under config `data_dir`/blobs. aliyuncs.com is shared by every Aliyun customer: never block it whole.",
@@ -124,7 +117,6 @@ pub const ROWS: &[Row] = &[
         label: "Shop",
         hosts: &["push.boox.com"],
         fields: &["clusterHost.shopBookUrl"],
-        settings: &[],
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry shopBookUrl = `public_url` + /sink/shop (404, refused). push.boox.com is not on the block list: the cluster entry covers it.",
@@ -134,7 +126,6 @@ pub const ROWS: &[Row] = &[
         label: "Log and report upload",
         hosts: &["log.boox.com", "en-log.boox.com"],
         fields: &["clusterHost.onyxLogHostBaseUrl"],
-        settings: &[],
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry onyxLogHostBaseUrl = `public_url` + /sink/log (discarded unread). The Onyx hosts are not on the block list: the cluster entry covers them.",
@@ -144,7 +135,6 @@ pub const ROWS: &[Row] = &[
         label: "Cloud-storage provider list",
         hosts: &[],
         fields: &["clusterHost.onyxCloudDataHostBaseUrl"],
-        settings: &[],
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry onyxCloudDataHostBaseUrl = `public_url` + /sink/data (an empty provider list, everything else refused).",
@@ -154,7 +144,6 @@ pub const ROWS: &[Row] = &[
         label: "Static files (cloud fonts)",
         hosts: &["onyx-static.oss-cn-shenzhen.aliyuncs.com"],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Not in the cluster entry: built into the apps. Your blocker (this exact host only).",
@@ -175,7 +164,6 @@ pub const ROWS: &[Row] = &[
             "index5.send2boox.com",
         ],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Built into the apps, not in the cluster entry. Your blocker.",
@@ -185,7 +173,6 @@ pub const ROWS: &[Row] = &[
         label: "Time server",
         hosts: &["ntp1.boox.com", "ntp2.boox.com"],
         fields: &[],
-        settings: &[],
         block: Block::No,
         set_by: "BOOX launcher",
         how: "Accepted: the BOOX launcher writes ntp1.boox.com into Android's ntp_server whenever Wi-Fi connects. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
@@ -197,7 +184,6 @@ pub const ROWS: &[Row] = &[
         // (boox.com: Chinese locale). Google's addresses in it are out of scope (owner, 2026-12-14).
         hosts: &["en-ntp.boox.com", "en-rom.boox.com", "boox.com"],
         fields: &[],
-        settings: &[],
         block: Block::No,
         set_by: "BOOX launcher",
         how: "Accepted: the BOOX launcher writes its connectivity-check setting (captive_portal_http_url_config: en-ntp.boox.com and Google) on every start. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
@@ -214,7 +200,6 @@ pub const ROWS: &[Row] = &[
             "connect.rom.miui.com",
         ],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Built into the BOOX launcher (CheckCaptivePortalRequest), not configurable: BOOX's, Huawei's and Xiaomi's check addresses. Your blocker.",
@@ -224,7 +209,6 @@ pub const ROWS: &[Row] = &[
         label: "Onyx development, test and factory servers",
         hosts: &["test.boox.com", "dev.send2boox.com", "cb-dev.send2boox.com", "oa.o-in.me", "cloud.o-in.me"],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Not used by release builds as far as known. Your blocker. (Two IP addresses, 59.41.197.202 and 119.23.143.188, are built in too; a DNS blocker cannot block them.)",
@@ -244,7 +228,6 @@ pub const ROWS: &[Row] = &[
             "httpdns.volcengineapi.com",
         ],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. Your blocker.",
@@ -261,7 +244,6 @@ pub const ROWS: &[Row] = &[
             "httpdns.baidubce.com",
         ],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Built into the sync app's speech recognition (com.baidu.speech), with its usage statistics (yuyin.baidu.com) and HTTP-DNS. Never reaches libreboox. Your blocker.",
@@ -271,7 +253,6 @@ pub const ROWS: &[Row] = &[
         label: "Baidu text to speech",
         hosts: &["tsn.baidu.com", "tts.baidu.com", "upl.baidu.com"],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. Your blocker.",
@@ -281,7 +262,6 @@ pub const ROWS: &[Row] = &[
         label: "Baidu OCR and translation",
         hosts: &["aip.baidubce.com", "api.fanyi.baidu.com"],
         fields: &[],
-        settings: &[],
         block: Block::Listed,
         set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. Your blocker.",
@@ -296,7 +276,6 @@ pub const ROWS: &[Row] = &[
             "api.ai.qq.com",
         ],
         fields: &[],
-        settings: &[],
         block: Block::No,
         set_by: "your blocker (optional)",
         how: "Called directly, only when chosen in an app (for example Bing in the reader's translation). Never reaches libreboox; not on the block list (general-purpose hosts). Add them to your blocker yourself if wanted.",
@@ -306,23 +285,20 @@ pub const ROWS: &[Row] = &[
         label: "WeChat login, share, transfer",
         hosts: &["open.weixin.qq.com"],
         fields: &[],
-        settings: &[],
         block: Block::No,
         set_by: "your blocker (optional)",
         how: "Only on user action; never reaches libreboox. Not on the block list.",
     },
 ];
 
-/// Android settings the companion reads besides the rows' (Private DNS shows a system blocker).
-pub const EXTRA_SETTINGS: [&str; 2] = ["private_dns_mode", "private_dns_specifier"];
+/// The Android settings the companion reads (Private DNS shows a system blocker).
+pub const SETTINGS: [&str; 2] = ["private_dns_mode", "private_dns_specifier"];
 
 /// What the companion is asked to measure (`GET /api/v1/companion/reference`).
 pub fn request() -> Value {
     let mut hosts: Vec<&str> = ROWS.iter().flat_map(|r| r.hosts.iter().copied()).collect();
     hosts.dedup();
-    let mut settings: Vec<&str> = ROWS.iter().flat_map(|r| r.settings.iter().copied()).collect();
-    settings.extend(EXTRA_SETTINGS);
-    serde_json::json!({"version": 1, "hosts": hosts, "settings": settings, "port": 443})
+    serde_json::json!({"version": 1, "hosts": hosts, "settings": SETTINGS, "port": 443})
 }
 
 /// A setting's value when Android refused to let the companion read it.
@@ -379,7 +355,6 @@ impl Report {
             return false;
         }
         let asked: Vec<&str> = ROWS.iter().flat_map(|r| r.hosts.iter().copied()).collect();
-        let settings: Vec<&str> = ROWS.iter().flat_map(|r| r.settings.iter().copied()).chain(EXTRA_SETTINGS).collect();
         self.server_addresses = addresses(std::mem::take(&mut self.server_addresses));
         self.hosts.retain(|h| {
             asked.contains(&h.host.as_str()) && DNS.contains(&h.dns.as_str()) && TCP.contains(&h.tcp.as_str())
@@ -388,7 +363,7 @@ impl Report {
         for h in &mut self.hosts {
             h.addresses = addresses(std::mem::take(&mut h.addresses));
         }
-        self.settings.retain(|k, _| settings.contains(&k.as_str()));
+        self.settings.retain(|k, _| SETTINGS.contains(&k.as_str()));
         for v in self.settings.values_mut() {
             *v = text(v);
         }
@@ -637,12 +612,6 @@ pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<J
                     }
                 });
             }
-            for key in row.settings {
-                lines.push(match r {
-                    None => unmeasured(key, "Android setting", "—"),
-                    Some(r) => setting_line(key, r.settings.get(*key)),
-                });
-            }
             for host in row.hosts {
                 lines.push(match r.map(|r| r.hosts.iter().find(|h| h.host == *host)) {
                     None => unmeasured(host, via(row.block), host_expected(row.block)),
@@ -667,7 +636,7 @@ pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<J
             }
         })
         .collect();
-    let lines: Vec<Line> = EXTRA_SETTINGS
+    let lines: Vec<Line> = SETTINGS
         .iter()
         .map(|k| match r {
             None => unmeasured(k, "Android setting", "—"),

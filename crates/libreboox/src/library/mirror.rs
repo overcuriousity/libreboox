@@ -122,6 +122,8 @@ struct Inner {
     pass: Mutex<()>,
     /// Held by each step that changes books, for that step only.
     work: Mutex<()>,
+    /// One run of the pending removals at a time (the minute tick, or a Delete's end of window).
+    removals: Mutex<()>,
     /// A library pass holds `pass`.
     in_pass: AtomicBool,
     /// Why the last minute tick could not finish a removal.
@@ -218,6 +220,16 @@ impl Mirror {
         (until >= now).then_some((k, index))
     }
 
+    /// An owner's Delete was asked for: the pending removals run once its Undo window has ended,
+    /// without waiting for the minute tick.
+    pub fn removals_due(&self, st: &AppState) {
+        let st = st.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(u64::from(oc_kit::trash::UNDO_MS) + 500)).await;
+            run_removals(&st).await;
+        });
+    }
+
     /// The work lock: held by one step that changes books (a file of a pass, a publish, a
     /// removal, the tablet sync).
     pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
@@ -281,25 +293,10 @@ async fn startup(st: &AppState) {
     sweep_pending(st).await;
 }
 
-/// The work of one [`TICK_SECS`] tick: pending removals ([`removal::run_removals`]), then the books
-/// the tablet uploaded ([`super::tablet_books::sync`]). Each step takes the work lock itself.
+/// The work of one [`TICK_SECS`] tick: pending removals ([`run_removals`]), then the books the
+/// tablet uploaded ([`super::tablet_books::sync`]). Each step takes the work lock itself.
 async fn on_tick(st: &AppState) {
-    let removals = removal::run_removals(st).await;
-    st.library.set_removal_wait(match &removals {
-        Ok(r) => r.waiting.map(str::to_owned),
-        Err(_) => Some(removal::WAIT_LOCAL.to_owned()),
-    });
-    match removals {
-        Ok(r) if r != RemovalReport::default() => tracing::info!(
-            "Library removal: {} book(s) removed, {} kept, {} kept: not published by libreboox, {} problem(s)",
-            r.books_removed,
-            r.books_kept,
-            r.books_foreign,
-            r.errors
-        ),
-        Ok(_) => {}
-        Err(e) => tracing::warn!("Library: the pending removals could not be read: {e}"),
-    }
+    run_removals(st).await;
     match super::tablet_books::sync(st).await {
         Ok(()) => {
             st.library.gateway_failed(false);
@@ -309,6 +306,28 @@ async fn on_tick(st: &AppState) {
                 tracing::warn!("Library: the books the tablet uploaded could not be read: {e}");
             }
         }
+    }
+}
+
+/// Runs the pending removals ([`removal::run_removals`]), one run at a time, and keeps why they
+/// wait, if they do.
+async fn run_removals(st: &AppState) {
+    let _one = st.library.0.removals.lock().await;
+    let removals = removal::run_removals(st).await;
+    st.library.set_removal_wait(match &removals {
+        Ok(r) => r.waiting.map(str::to_owned),
+        Err(_) => Some(removal::WAIT_LOCAL.to_owned()),
+    });
+    match removals {
+        Ok(r) if r != RemovalReport::default() => tracing::info!(
+            "Library removal: {} book(s) removed ({} here only: not published by libreboox), {} kept, {} problem(s)",
+            r.books_removed,
+            r.books_foreign,
+            r.books_kept,
+            r.errors
+        ),
+        Ok(_) => {}
+        Err(e) => tracing::warn!("Library: the pending removals could not be read: {e}"),
     }
 }
 
@@ -364,9 +383,14 @@ pub async fn pass(st: &AppState) -> PassReport {
         }
     }
     let settings = st.settings.current();
+    let started = now_ms(st);
     let mut new = Vec::new();
+    let mut complete = true;
     for dir in &settings.library.dirs {
-        mirror_dir(st, &settings, dir, &mut r, &mut new, &mut publisher).await;
+        complete &= mirror_dir(st, &settings, dir, &mut r, &mut new, &mut publisher).await;
+    }
+    if complete {
+        forget_deleted(st, started).await;
     }
     // Each new book was published right after it was stored; this only catches one that was not.
     // After a Gateway failure those books are counted already.
@@ -425,6 +449,7 @@ pub(super) async fn client(st: &AppState, settings: &Integrations, account: &str
     Webdav::new(acc, &pw).map_err(|e| e.to_string())
 }
 
+/// Reads one listed folder; true when every file of it was listed and read (a complete listing).
 async fn mirror_dir(
     st: &AppState,
     settings: &Integrations,
@@ -432,7 +457,7 @@ async fn mirror_dir(
     r: &mut PassReport,
     new: &mut Vec<String>,
     publisher: &mut Publisher<'_>,
-) {
+) -> bool {
     let status = async |error: Option<&str>| {
         if let Err(e) = st.store.set_dir_status(&dir.id, now_ms(st), error).await {
             tracing::warn!("Library: a folder's status could not be saved: {e}");
@@ -448,7 +473,7 @@ async fn mirror_dir(
             tracing::warn!("Library: a folder could not be read: {e}");
             r.errors += 1;
             status(Some(&e)).await;
-            return;
+            return false;
         }
     };
     r.errors += walked.failed;
@@ -458,7 +483,7 @@ async fn mirror_dir(
         let now = st.settings.current();
         let Some(cur) = now.library.dirs.iter().find(|d| d.id == dir.id) else {
             tracing::info!("Library: a folder was removed; its check stopped");
-            return;
+            return false;
         };
         if !cur.subfolders && f.path.rsplit_once('/').map_or("", |(parent, _)| parent) != dir.path {
             continue;
@@ -504,7 +529,22 @@ async fn mirror_dir(
     if let Some(limit) = walked.limit {
         notes.push(limit.note());
     }
-    status((!notes.is_empty()).then(|| notes.join(" ")).as_deref()).await;
+    let complete = notes.is_empty();
+    status((!complete).then(|| notes.join(" ")).as_deref()).await;
+    complete
+}
+
+/// After a pass that read every listed folder completely: a deleted book's entry (Deleted) whose
+/// bytes no listed file holds any more is forgotten, since no check could publish them again.
+/// Entries made after the pass started are left for the next one (their files' rows may be gone
+/// with the Delete and not read again yet).
+async fn forget_deleted(st: &AppState, started: i64) {
+    let _w = st.library.lock().await;
+    match st.store.forget_unheld_hidden(started).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("Library: {n} deleted book(s) no listed folder holds any more were forgotten"),
+        Err(e) => tracing::warn!("Library: deleted books could not be tidied: {e}"),
+    }
 }
 
 /// After a complete listing of `dir`: the rows of its files that the listing no longer has (deleted,
@@ -725,7 +765,7 @@ async fn mirror_file(st: &AppState, dav: &Webdav, account: &str, f: &RemoteFile)
     };
     let _w = st.library.lock().await;
     if st.store.is_hidden(&sha).await? {
-        // Hidden by the owner: those bytes are never published again, from any folder.
+        // Deleted (here or on the tablet): those bytes are never published again, from any folder.
         record(row(Some(sha), Some("hidden"))).await?;
         return Ok(Outcome::Skipped);
     }
@@ -797,7 +837,7 @@ static ADD: Mutex<()> = Mutex::const_new(());
 /// The book (journalled or the tablet's) that has the bytes `sha` already.
 async fn existing(st: &AppState, sha: &str) -> Result<Option<NewBook>, Error> {
     if let Some(b) = st.store.book_by_sha(sha).await? {
-        let removing = st.store.book_removal_state(&b.book_id).await?.is_some();
+        let removing = st.store.book_removal_pending(&b.book_id).await?;
         return Ok(Some(NewBook::Duplicate {
             existing_name: b.name,
             existing: Existing::Book { book_id: b.book_id, removing },

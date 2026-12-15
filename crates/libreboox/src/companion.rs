@@ -32,7 +32,7 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
     };
     let allowed = match route {
         "enroll" | "revoke" | "probe" | "notes" => Method::POST,
-        "endpoints" | "status" | "reference" => Method::GET,
+        "endpoints" | "reference" => Method::GET,
         _ => return envelope::fail(StatusCode::NOT_FOUND),
     };
     if method != allowed {
@@ -52,7 +52,6 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
             "cluster": cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket()),
         }))
         .into_response(),
-        "status" => Json(json!({"deviceId": device, "summary": "connected"})).into_response(),
         "reference" => Json(reference::request()).into_response(),
         "probe" => probe(st, &device, req).await,
         "notes" => notes(st, &device, req).await,

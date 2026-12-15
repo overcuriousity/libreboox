@@ -26,7 +26,6 @@ use crate::webdav::WebdavError;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
-        .route("/integrations/library/browse", get(picker))
         .route("/integrations/library/picker", get(picker))
         .route("/integrations/library/picker/account", post(picker_account))
         .route("/integrations/library/account-form", get(account_form))
@@ -178,6 +177,7 @@ struct DirStats {
     too_large: Vec<String>,
     invalid: Vec<String>,
     fingerprint: Vec<String>,
+    deleted: Vec<String>,
     on_tablet: usize,
     same: usize,
 }
@@ -197,6 +197,7 @@ impl DirStats {
             named(&self.too_large, "larger than 512 MiB"),
             named(&self.invalid, "not a valid EPUB/PDF"),
             named(&self.fingerprint, "same fingerprint as another book"),
+            named(&self.deleted, "deleted (see Browse books, Deleted)"),
         ]
         .into_iter()
         .flatten()
@@ -234,6 +235,7 @@ async fn dir_stats(st: &AppState, integ: &Integrations) -> Result<std::collectio
             (Some("invalid"), _) => s.invalid.push(leaf()),
             (Some("fingerprint_taken"), _) => s.fingerprint.push(leaf()),
             (Some("on_tablet"), _) => s.on_tablet += 1,
+            (Some("hidden"), _) => s.deleted.push(leaf()),
             _ => {}
         }
     }
@@ -793,7 +795,7 @@ async fn remove(
             HxAttrs::post(format!("/integrations/library/dirs/{id}/restore")).target("#integrations").swap("outerHTML"),
         );
         Notice::success(format!(
-            "Removed '{label} · /{}'. Its books stay in the library until removed one by one.",
+            "Removed '{label} · /{}'. Its books stay in the library until deleted one by one.",
             dir.path
         ))
         .action(undo)

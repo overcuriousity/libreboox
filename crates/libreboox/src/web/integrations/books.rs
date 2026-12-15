@@ -122,6 +122,8 @@ struct SummaryView {
     oob: bool,
     line: String,
     browse: bool,
+    /// Why Deletes wait (Sync Gateway not answering), while they do.
+    waiting: Option<String>,
 }
 
 fn source_words(s: &Source) -> String {
@@ -163,14 +165,8 @@ fn row(r: CatalogRow, hidden: bool) -> Row {
         };
     }
     let mut actions = Vec::new();
-    if r.removing {
-        if r.undoable {
-            actions.push(Action::new("Undo", format!("{BOOKS}/{}/undo", r.book_id)));
-        }
-    } else {
-        if !matches!(r.source, Source::Tablet) {
-            actions.push(Action::new("Delete", format!("{BOOKS}/{}/delete", r.book_id)));
-        }
+    if !matches!(r.source, Source::Tablet) {
+        actions.push(Action::new("Delete", format!("{BOOKS}/{}/delete", r.book_id)));
     }
     Row {
         facts: format!("{} · {}", r.name, size_words(r.size)),
@@ -196,7 +192,11 @@ pub(super) async fn summary_html(st: &AppState, oob: bool) -> Result<Html, Error
     if s.hidden > 0 {
         line.push_str(&format!(" · {} deleted", s.hidden));
     }
-    Ok(Html::render(&SummaryView { oob, line, browse: s.books > 0 || s.hidden > 0 }))
+    let waiting = match st.library.removal_wait() {
+        Some(why) if st.store.book_removal_count().await? > 0 => Some(why),
+        _ => None,
+    };
+    Ok(Html::render(&SummaryView { oob, line, browse: s.books > 0 || s.hidden > 0, waiting }))
 }
 
 /// The list fragment for `q`.
@@ -212,11 +212,10 @@ pub(super) async fn list_html(st: &AppState, q: &ListQuery) -> Result<Html, Erro
     }
     let hidden_count = if hidden { total } else { catalog::page(st, "", 1, true).await?.1 };
     let searching = !q.q.trim().is_empty();
-    let count = match (hidden, searching) {
-        (true, _) => format!("{total} deleted books"),
-        (false, true) => format!("{total} books match"),
-        (false, false) => format!("{total} books"),
-    };
+    let (books, match_) = if total == 1 { ("book", "matches") } else { ("books", "match") };
+    let deleted = if hidden { "deleted " } else { "" };
+    let count =
+        if searching { format!("{total} {deleted}{books} {match_}") } else { format!("{total} {deleted}{books}") };
     let href = |p: u32| {
         let mut h = format!("{BOOKS}?page={p}");
         if hidden {
@@ -226,7 +225,8 @@ pub(super) async fn list_html(st: &AppState, q: &ListQuery) -> Result<Html, Erro
     };
     let pages = total.div_ceil(u64::from(PAGE_SIZE)).max(1);
     let empty = match (hidden, searching) {
-        (true, _) => "No deleted books.",
+        (true, true) => "No deleted book matches.",
+        (true, false) => "No deleted books.",
         (false, true) => "No book matches.",
         (false, false) => "No books yet. Upload EPUB or PDF files, or import them from a WebDAV server.",
     };
@@ -314,9 +314,7 @@ async fn upload_books(
 fn duplicate_words(name: &str, existing: &Existing) -> String {
     match existing {
         Existing::Book { removing: true, .. } => {
-            format!(
-                "Already in the library as '{name}', which is being removed. Undo that in Browse books, or upload again in a minute."
-            )
+            format!("Already in the library as '{name}', which is being deleted. Upload again in a minute.")
         }
         Existing::Book { .. } => format!("Already in the library as '{name}'."),
         Existing::Tablet => format!("Already in the library as '{name}', from the tablet."),
@@ -356,9 +354,9 @@ fn list_target(h: HxAttrs) -> HxAttrs {
     h.target("#library-books").swap("outerHTML").with("hx-include", "#lib-search, #lib-state")
 }
 
-/// Asks for the Delete of a journalled book; the minute tick runs it after the Undo window
-/// (`library::removal`): the book goes whatever holds it, and a book a listed folder holds is
-/// listed under Deleted. A book the tablet uploaded is not deleted here.
+/// Asks for the Delete of a journalled book: it leaves the list at once, and runs as soon as the
+/// Undo window ended (`library::removal`): the book goes whatever holds it, and a book a listed
+/// folder holds is listed under Deleted. A book the tablet uploaded is not deleted here.
 async fn delete(
     State(st): State<AppState>,
     _ctx: Ctx,
@@ -369,7 +367,8 @@ async fn delete(
         return Err(not_found());
     };
     let title = catalog::title(&b.name).to_owned();
-    st.store.request_book_removal(&id, false, st.store.now().saturating_mul(1000)).await?;
+    st.store.request_book_removal(&id, st.store.now().saturating_mul(1000)).await?;
+    st.library.removals_due(&st);
     let undo = list_target(HxAttrs::post(format!("{BOOKS}/{id}/undo")));
     answer(&st, &q, vec![undo_notice(&format!("Deleted '{title}'"), undo)]).await
 }
