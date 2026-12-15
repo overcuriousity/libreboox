@@ -8,7 +8,7 @@ The AI shapes come from static research. Each row below is checked on the tablet
 
 **How:** do the action on the tablet, then look in `<data_dir>/ai-capture/<day>.jsonl` for lines with the route shown (`"route":"…"`; `from_tablet` is the request, `to_tablet` the answer). Result: `confirmed`, or `differs:` and a note.
 
-**Status (2026-12-15):** no row has been checked on the tablet yet; every AI route stays `done, tablet: pending`.
+**Status (2026-12-15):** first rows checked with libreboox 2026.12.18: translation in the reader works (ONYX provider), the reading assistant answers, its `init` differs (below). Everything else is open, Book summary first (2026.12.18 changed its settings document).
 
 Marks: **inferred** follows from the code's shapes but was never seen; **guess** is libreboox's choice.
 
@@ -22,14 +22,14 @@ Marks: **inferred** follows from the code's shapes but was never seen; **guess**
 
 | Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
 |---|---|---|---|---|
-| `POST service/ai/reading`, `init` | `init` is told apart by `Action` (inferred). | Opening the assistant stores a prompt; the first question uses it. | `/service/ai/reading` | |
+| `POST service/ai/reading`, `init` | `init` is told apart by `Action` (inferred). | Opening the assistant stores a prompt; the first question uses it. | `/service/ai/reading` || differs 2026-12-15: each time the selection popup opens, an `init` arrives without the device bearer and gets 401 (capture, tablet log `ReadingInitAssistantChatAction: Unauthorized`); the tablet's token itself is valid (200 on the same server). The assistant still answers when opened. Cause on the tablet side not found. |
 | `POST service/ai/reading`, chat and highlight | Deltas, then a final line with the full text, the follow-up phase and an empty final line (inferred); image URL form (inferred/guess); `ContextWindow` counts characters (guess). Does the tablet send `HistoryMessages` on a follow-up question? | Text grows by deltas without repeats. Three follow-up chips appear and can be tapped. Highlight "deep read" and "example" answer. A photo of a page is answered by the images model. | `/service/ai/reading` | |
 
 ## Translation
 
 | Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
 |---|---|---|---|---|
-| `POST service/translateViaStream` | Lines are cumulative, the last wins (inferred); how often lines may come (libreboox: at most one per 250 ms, one per finished text, keepalive after 20 s); the error is read from `result_code` and `ResponseMetadata.Error` (inferred). | Reader and dictionary with the Volcengine provider translate a word, a sentence, a paragraph. A failing endpoint shows an error, not a hang. | `/service/translateViaStream` | |
+| `POST service/translateViaStream` | Lines are cumulative, the last wins (inferred); how often lines may come (libreboox: at most one per 250 ms, one per finished text, keepalive after 20 s); the error is read from `result_code` and `ResponseMetadata.Error` (inferred). | Reader and dictionary with the Volcengine provider translate a word, a sentence, a paragraph. A failing endpoint shows an error, not a hang. | `/service/translateViaStream` || confirmed in the reader 2026-12-15 (libreboox 2026.12.18, ONYX, a selection of several paragraphs). Needed the `feishuFY` quota fix: before it the tablet sent nothing ("Fehler beim Abrufen der Daten"). Dictionary, a failing endpoint and the line timing not checked. |
 | `POST service/translate` | `DetectedSourceLanguage` empty when the source is automatic (guess). | As above, where the app does not stream; a long paragraph does not time out (non-streamed, no keepalive). | `/service/translate` | |
 
 ## Conversations, lists, anonymous id
