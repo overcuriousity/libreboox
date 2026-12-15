@@ -155,6 +155,23 @@ async fn useinfo_enables_default_and_requested_targets() {
 }
 
 #[tokio::test]
+async fn translation_tag_enables_the_onyx_engine() {
+    // The translate service asks with tag `FY` and then looks up target `feishuFY` (ONYX); without
+    // it the tablet reports its quota as used up and never sends the translation.
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let t = token_of(&h).await;
+    let f = form(&[("model", "Go103"), ("tag", "FY")]);
+    let (s, b) = send(&h, get("/api/1/userPowers/useinfo").post().bearer(&t).form(f)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(targets(&b), ["chatgptGPT", "normalReaderAiAssistant", "feishuFY"]);
+    assert_eq!((b["data"][2]["tag"].clone(), b["data"][2]["enable"].clone()), (json!("FY"), json!(true)));
+    let f = form(&[("model", "m"), ("target", "feishuFY"), ("count", "12")]);
+    let (_, b) = send(&h, get("/api/1/userPowers/updateUseinfo").post().bearer(&t).form(f)).await;
+    assert_eq!((b["data"]["target"].clone(), b["data"]["tag"].clone()), (json!("feishuFY"), json!("FY")));
+}
+
+#[tokio::test]
 async fn update_and_uselimit_echo_beans() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;

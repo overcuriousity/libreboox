@@ -95,7 +95,7 @@ These need the device's bearer token.
 
 | Endpoint | Method | libreboox answers | Phase |
 |---|---|---|---|
-| `userPowers/useinfo` | POST | Every asked feature enabled, limit 999 999, nothing used. | done |
+| `userPowers/useinfo` | POST | Every asked feature enabled, limit 999 999, nothing used. The translate service's tag `FY` answers with target `feishuFY`, the ONYX engine's quota key (without it the tablet never sends a translation). | done |
 | `userPowers/updateUseinfo` | POST | Same, for one feature. | done |
 | `userPowers/uselimit` | POST | Same, per listed target. | done |
 
@@ -133,7 +133,7 @@ All AI in the apps goes through one app (ksync) to the main API. libreboox serve
 |---|---|---|---|
 | Chat stream | `POST service/sendMessageWithStream` (not a Retrofit row) | The answer as a stream of lines from the chat model, or the tablet model picked; a keepalive line every 20 s. Saved in the conversation. | done, tablet: pending |
 | Reading assistant | `POST service/ai/reading` | `init`: the reading prompt for the book. Otherwise a stream from the chat model (images model for a picture), then up to 3 follow-up questions. | done, tablet: pending |
-| Translation (Volcengine-shaped) | `POST service/translate`, `POST service/translateViaStream` (not a Retrofit row) | The translation of each text (at most 50), in Volcengine's shape; the stream grows line by line. | done, tablet: pending |
+| Translation (Volcengine-shaped; shown as ONYX on the tablet) | `POST service/translate`, `POST service/translateViaStream` (not a Retrofit row) | The translation of each text (at most 50), in Volcengine's shape; the stream grows line by line. | done, tablet: pending |
 | Conversations | `DELETE service/ai/conversation/{conversationId}/record/{id}`, `DELETE service/ai/conversation`, `DELETE service/ai/conversation/{id}`, `GET service/ai/conversation`, `GET service/ai/conversation/{id}/record`, `POST service/ai/conversation`, `POST service/ai/conversation/{id}/interrupt`, `PUT service/ai/conversation/{id}` | Stored on libreboox until deleted on the tablet; newest first, paged. Interrupt stops the running answer. | done, tablet: pending |
 | Conversation id | `GET users/anonymousId` | The account's uid. | done, tablet: pending |
 | Model and prompt lists | `GET ai/prompt/list`, `GET service/ai/modelConfig` | The owner's prompts for the asked scene; the owner's tablet models, the default marked (one model `libreboox` when none). Neither needs a token (the tablet sends none). | done, tablet: pending |
@@ -214,7 +214,7 @@ These never reach libreboox.
 |---|---|---|---|---|
 | ByteDance speech (live dictation, text-to-speech) and its network stack | `SpeechNetworkAPI`, `INetworkApi` | 12 calls, all with the URL set at call time | A closed SDK inside Onyx-signed apps; its hosts and protocol are its own. Phase 5 checks whether its address or credentials come from the server; if not, it cannot be redirected. | Block `openspeech.bytedance.com` (on the block list); live dictation and cloud TTS stop. Use Android's system TTS or a keyboard with its own voice input. |
 | OCR engines | `BaiduOCRService`, `GoogleOCRService`, `TencentOCRService` | `GET oauth/2.0/token`, `POST rest/2.0/ocr/v1/accurate`, `POST images\:annotate`, `POST ocr_generalocr` | Hosts are fixed in the apps, not taken from the cluster entry. | Baidu: on the block list. Google and Tencent are not on it; leave them unselected or add their hosts to your blocker. |
-| Translation engines | `translate.baidu.BaiduService`, `BingService`, `translate.google.GoogleService` | `POST translate`, `POST translate`, `POST v2` | As OCR. | As OCR (Baidu blocked; Bing and Google not on the list). Or pick the Volcengine provider: it goes through libreboox (AI, above). |
+| Translation engines | `translate.baidu.BaiduService`, `BingService`, `translate.google.GoogleService` | `POST translate`, `POST translate`, `POST v2` | As OCR. | As OCR (Baidu blocked; Bing and Google not on the list). Or pick the provider shown as ONYX (Volcengine in the code): it goes through libreboox (AI, above). |
 | WeChat API | `WeChatAPIService` | `GET cgi-bin/token`, `POST ilink/api/cloud_register_device`, `POST ilink/api/mmiot/get_device_qrcode` | Tencent's service; only on user action. | Don't use WeChat transfer, or block WeChat's hosts in your blocker. |
 
 ### Book stores

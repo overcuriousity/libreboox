@@ -46,7 +46,7 @@ Marks: **inferred** follows from the code's shapes but was never seen; **guess**
 
 | Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
 |---|---|---|---|---|
-| `aliyunAI` document (Sync Gateway) | Fields besides `msgType`, `key`, `clusterLang`, `configStatus`, `active`, `updatedAt`, and the channel `<uid>-MESSAGE` (inferred; proven for message type 6 only). | "Summarise book" uses libreboox at all (if the upload never comes, the tablet did not take the document). | — (check the upload below) | |
+| `aliyunAI` document (Sync Gateway) | Fields besides `msgType`, `key`, `clusterLang`, `configStatus`, `active`, `updatedAt`, and the channel `<uid>-MESSAGE` (inferred; proven for message type 6 only). Since 2026.12.18 `content` is sealed in the tablet's cloud-config format (proven from the vendor code: the tablet decrypts it first; plain JSON made its lookup fail). | "Summarise book" uses libreboox at all (if the upload never comes, the tablet did not take the document). | — (check the upload below) | |
 | `POST /compatible-mode/v1/files` | — (shape seen) | The upload arrives: a `from_tablet` line with a `multipart/form-data` size only (the key header is never captured), then `to_tablet` status 200 (401: wrong key). | `/compatible-mode/v1/files` | |
 | `GET bookparse/query` | — | The second request for the same book skips the upload. | `/bookparse/query` | |
 | `POST bookparse/async`, `GET bookparse/record/{id}` | `status` 1 done / 0 processing (inferred); `analysis` holds an inner JSON string (inferred). | The tablet polls, then shows summary, key points, chapters and follow-up questions. | `/bookparse/async`, `/bookparse/record/{id}` | |

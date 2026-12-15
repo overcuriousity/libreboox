@@ -18,6 +18,11 @@ const NAME_MAX: usize = 64;
 const LIMIT: i64 = 999_999;
 /// The targets every `useinfo` answer enables: (tag, target).
 const DEFAULTS: [(&str, &str); 2] = [("GPT", "chatgptGPT"), ("readerAiAssistant", "normalReaderAiAssistant")];
+/// Tags whose bean the app looks up under another target: (tag, target). The translate service
+/// asks with tag `FY` and gates the ONYX engine (Volcengine, libreboox's `service/translate*`) on
+/// target `feishuFY` (`TranslationProvider.toTarget`, proven from the vendor code). Bing, Google and
+/// Baidu call their providers directly and are not enabled here.
+const TAGGED: [(&str, &str); 1] = [("FY", "feishuFY")];
 
 /// Whether `powers::handle` answers this method and (API-relative) path.
 pub fn owns(method: &Method, path: &str) -> bool {
@@ -59,7 +64,9 @@ pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
                 DEFAULTS.iter().map(|(t, n)| ((*t).to_owned(), (*n).to_owned())).collect();
             // The app looks permissions up by tag: a tag beyond the defaults gets its own bean.
             if !tag.is_empty() && tag.len() <= NAME_MAX && !list.iter().any(|(t, _)| *t == tag) {
-                list.push((tag.clone(), tag));
+                let target =
+                    TAGGED.iter().find(|(t, _)| *t == tag).map_or_else(|| tag.clone(), |(_, n)| (*n).to_owned());
+                list.push((tag.clone(), target));
             }
             Value::Array(list.iter().map(|(tag, target)| bean(tag, target, now_ms)).collect())
         }
@@ -100,7 +107,12 @@ fn names(values: impl Iterator<Item = String>) -> Vec<String> {
 }
 
 fn default_tag(target: &str) -> String {
-    DEFAULTS.iter().find(|(_, t)| *t == target).map(|(tag, _)| (*tag).to_owned()).unwrap_or_default()
+    DEFAULTS
+        .iter()
+        .chain(TAGGED.iter())
+        .find(|(_, t)| *t == target)
+        .map(|(tag, _)| (*tag).to_owned())
+        .unwrap_or_default()
 }
 
 /// A `PermissionInfoBean` that passes the app's gate (`enable && used < limit`).
