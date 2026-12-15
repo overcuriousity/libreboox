@@ -4,6 +4,14 @@ Books ([guide](../guide.md) section 14) are checked on the Go 10.3; then [endpoi
 
 **How:** do the action, then note the result: `confirmed`, or `differs:` and a note.
 
+**Status (2026-12-15, one tablet: Go 10.3 a2655c9a, firmware 4.3.1):**
+- Passed with 2026.12.16 and companion 0.4.1: web upload, bytes, the marker surviving reading and a bookmark, and the old delete row (its result led to the trash change).
+- Partly passed: progress and bookmark (one tablet only); the marker with writing on a page.
+- Open, needs 2026.12.17 on the server: the two tablet's-trash rows (restore, then Delete permanently).
+- Open, needs a second BOOX tablet: every row that names it, and the two-tablet upload.
+- Open, not yet tried: the tablet's own "upload to cloud" and its record shape, the folder made on the tablet, Delete from Browse books, and every WebDAV row.
+- [endpoints.md](../endpoints.md) keeps `done, tablet: pending` for books until the open rows pass.
+
 ## Books without WebDAV
 
 **Before:** the tablet is set up and syncing (guide section 9). A second BOOX tablet signed in to the same libreboox helps for the rows that name it.
