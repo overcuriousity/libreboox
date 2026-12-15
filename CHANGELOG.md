@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.19] - 2026-12-15
+
 ### Fixed
 
 - AI chat and reading assistant: earlier answers in a conversation now reach the model. The tablet sends the history with the role `ai` for answers (and, in the reading assistant, each message as text parts); libreboox took only `assistant` and plain text, so the model saw the earlier questions but never its own answers.
