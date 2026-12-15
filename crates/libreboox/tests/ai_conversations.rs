@@ -251,12 +251,18 @@ async fn prompt_list_is_not_enveloped_as_ok() {
     assert!(!o.contains_key("code"), "{v}");
     assert_eq!((v["result_code"].clone(), v["message"].clone()), (json!(0), json!("")));
     let d = &v["data"];
-    assert_eq!(d["rows"], json!([{"name": "ask", "title": "Ask"}, {"name": "summarize", "title": "Summarize"}]));
+    assert_eq!(
+        d["rows"],
+        json!([
+            {"key": "ask", "desc": "Ask", "scene": "conversation"},
+            {"key": "summarize", "desc": "Summarize", "scene": "conversation"},
+        ])
+    );
     assert_eq!((d["rowCount"].clone(), d["pageCount"].clone(), d["pageSize"].clone()), (json!(2), json!(1), json!(20)));
     assert_eq!((d["unloginCacheDays"].clone(), d["wordCount"].clone()), (json!(30), json!(100_000)));
     // Another scene; the default scene is "conversation".
     let (_, v) = get(&h, "/api/1/ai/prompt/list?scene=writing").await;
-    assert_eq!(v["data"]["rows"], json!([{"name": "proof", "title": "Proofread"}]));
+    assert_eq!(v["data"]["rows"], json!([{"key": "proof", "desc": "Proofread", "scene": "writing"}]));
     assert_eq!(v["data"]["pageSize"], 20);
     let (_, v) = get(&h, "/api/1/ai/prompt/list").await;
     assert_eq!(v["data"]["rowCount"], 2);
@@ -267,9 +273,12 @@ async fn prompt_list_default_row() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeAi::start();
     let h = AiHarness::new(dir.path(), Some(&fake)).await;
-    for uri in ["/api/1/ai/prompt/list?scene=conversation", "/api/1/ai/prompt/list?scene=unknown"] {
+    for (uri, scene) in [
+        ("/api/1/ai/prompt/list?scene=conversation", "conversation"),
+        ("/api/1/ai/prompt/list?scene=unknown", "unknown"),
+    ] {
         let (_, v) = get(&h, uri).await;
-        assert_eq!(v["data"]["rows"], json!([{"name": "default", "title": "Ask"}]), "{uri}");
+        assert_eq!(v["data"]["rows"], json!([{"key": "default", "desc": "Ask", "scene": scene}]), "{uri}");
         assert_eq!(v["data"]["rowCount"], 1);
     }
 }

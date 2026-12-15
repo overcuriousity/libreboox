@@ -536,6 +536,29 @@ async fn history_roles_filtered_and_capped() {
     assert_eq!(between[39]["content"], "h88");
 }
 
+/// The tablet's reading history: the owner's role (`ai` for answers) and `content` as parts.
+#[tokio::test]
+async fn history_ai_role_and_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    fake.script(sse(&["x"]));
+    h.st.settings.update(&h.st.store, |i| _ = i.ai.builtin.insert("reading".into(), "S".into())).await.unwrap();
+    let mut body = chat_body(json!({}), ask("now"));
+    body["HistoryMessages"] = json!([
+        {"role": "user", "content": [
+            {"type": "text", "text": "q1"},
+            {"type": "image_url", "image_url": {"url": "https://example.invalid/i.png"}},
+            {"type": "text", "text": "q2"},
+        ]},
+        {"role": "ai", "content": [{"type": "text", "text": "a1"}]},
+    ]);
+    stream(&h, &body).await;
+    let m = messages(&fake, 0);
+    assert_eq!(m[1], json!({"role": "user", "content": "q1\nq2"}));
+    assert_eq!(m[2], json!({"role": "assistant", "content": "a1"}));
+}
+
 #[tokio::test]
 async fn empty_answer_ends_with_empty_lists() {
     let dir = tempfile::tempdir().unwrap();

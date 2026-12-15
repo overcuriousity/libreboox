@@ -4,7 +4,8 @@
 //! - system: the owner's prompt named `PromptType`, else the built-in one for `ClusterType`
 //!   (`ai::prompt::resolve`; the owner may have changed its text), rendered with author, book, text, language and word count; then `CustomPrompt`
 //!   and the language hint (`WordCount` only fills `{words}`, see `prompt::lang_hint`), each as its own paragraph;
-//! - then `HistoryMessages` (roles `user` and `assistant` only, the last [`HISTORY_MAX`]);
+//! - then `HistoryMessages` (roles `user` and `ai`, the tablet's name for answers, or `assistant`;
+//!   the last [`HISTORY_MAX`]);
 //! - then the user's text from `TextList`: `reading` the 3rd item (page text), `asking` the 4th,
 //!   `docProcessing` the 3rd; otherwise the last non-empty item, and with none `CustomPrompt` (then
 //!   not repeated in the system text). An empty text sends no user message.
@@ -156,7 +157,8 @@ fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String) -> Plan {
                 .filter_map(|m| {
                     let role = match m.get("role").and_then(Value::as_str) {
                         Some("user") => Role::User,
-                        Some("assistant") => Role::Assistant,
+                        // The tablet names a turn by the record's owner: `ai` for answers.
+                        Some("ai" | "assistant") => Role::Assistant,
                         _ => return None,
                     };
                     Some(Message { role, content: Content::Text(m.get("content").map(as_text).unwrap_or_default()) })
