@@ -423,6 +423,19 @@ async fn history_roles_filtered_and_capped() {
     assert_eq!(m[41], ("user".to_owned(), "the page text".to_owned()));
 }
 
+/// The tablet names a turn by the record's owner: `ai` for answers (ksync `convertToHistoryMessage`).
+#[tokio::test]
+async fn history_ai_role_is_the_assistant() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    fake.script(sse(&["ok"], ms(10)));
+    let h = AiHarness::new(dir.path(), Some(&fake)).await;
+    let history = vec![json!({"role": "user", "content": "q1"}), json!({"role": "ai", "content": "a1"})];
+    chat(&h, &reading("c-ai", history)).await;
+    let m = messages(&fake.calls()[0].body);
+    assert_eq!(m[1..3], [("user".to_owned(), "q1".to_owned()), ("assistant".to_owned(), "a1".to_owned())]);
+}
+
 #[tokio::test]
 async fn streamed_lines_are_captured_without_the_bearer() {
     let dir = tempfile::tempdir().unwrap();

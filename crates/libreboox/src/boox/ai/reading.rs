@@ -11,7 +11,7 @@
 //!     changed it (the AI page shows what is sent); then the `Options` language and length
 //!     hint; then `BookContent`, cut to `ContextWindow` characters (32 000 when missing or not a
 //!     number);
-//!   - then `HistoryMessages` (roles `user` and `assistant` only, the last 40);
+//!   - then `HistoryMessages` (roles `user` and `ai` or `assistant`; text parts only; the last 40);
 //!   - user = the `UserMessage` text and image parts in the order sent, then `HighlightText` for
 //!     `highlight`; images are read from libreboox's own store only (`super::images`; any other
 //!     URL is dropped, never fetched). An owner template that uses `{text}` gets `HighlightText`
@@ -216,6 +216,8 @@ async fn resolve(st: &AppState, items: Vec<Item>) -> Vec<Part> {
 }
 
 /// `HistoryMessages`: user and assistant turns with text content, the newest [`HISTORY_MAX`].
+/// The tablet names a turn by the record's owner (`user`, `ai`; `assistant` is accepted too) and
+/// sends `content` as parts like `UserMessage`: the text parts are joined, images are left out.
 fn history(body: &Value) -> Vec<Message> {
     let all: Vec<Message> = body
         .get("HistoryMessages")
@@ -225,10 +227,20 @@ fn history(body: &Value) -> Vec<Message> {
         .filter_map(|m| {
             let role = match m.get("role").and_then(Value::as_str) {
                 Some("user") => Role::User,
-                Some("assistant") => Role::Assistant,
+                Some("ai" | "assistant") => Role::Assistant,
                 _ => return None,
             };
-            Some(Message { role, content: Content::Text(text(m, "content")) })
+            let content = match m.get("content") {
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter(|p| p.get("type").and_then(Value::as_str) == Some("text"))
+                    .map(|p| text(p, "text"))
+                    .filter(|t| !t.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                _ => text(m, "content"),
+            };
+            Some(Message { role, content: Content::Text(content) })
         })
         .collect();
     let skip = all.len().saturating_sub(HISTORY_MAX);

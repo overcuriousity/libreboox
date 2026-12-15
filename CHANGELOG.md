@@ -4,6 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+
+- AI chat and reading assistant: earlier answers in a conversation now reach the model. The tablet sends the history with the role `ai` for answers (and, in the reading assistant, each message as text parts); libreboox took only `assistant` and plain text, so the model saw the earlier questions but never its own answers.
+- AI chat: the prompt suggestions under "Was ich tun kann" showed no text. The tablet reads each prompt as `key` and `desc`; libreboox sent `name` and `title`.
+
 ## [2026.12.18] - 2026-12-15
 
 ### Fixed

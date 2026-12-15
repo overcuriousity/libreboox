@@ -9,8 +9,10 @@
 //!   `pageSize` slice the list when given, `count` stays the total. With no tablet models: one row
 //!   `default`.
 //! - `prompt/list`: not the `ok()` envelope (R§3): `{"result_code":0,"message":"","data":{pageCount,
-//!   pageSize,rowCount,rows:[{name,title}],unloginCacheDays,wordCount}}`; rows are the prompts of
-//!   the query's `scene` (default `conversation`), or one `default` row when none is stored.
+//!   pageSize,rowCount,rows:[{key,desc,scene}],unloginCacheDays,wordCount}}`; rows are the prompts
+//!   of the query's `scene` (default `conversation`), or one `default` row when none is stored.
+//!   ksync reads each row as `PromptInfo` and keeps `key` (the name it sends back) and `desc` (the
+//!   chip's text); `name`/`title` left the chips blank (tablet, 2026-12-15).
 //!   `unloginCacheDays` 30 and `wordCount` 100000 are guesses; paging is not applied.
 
 use axum::Json;
@@ -69,10 +71,10 @@ fn prompt_list(st: &AppState, q: &[(String, String)]) -> Response {
         .prompts
         .iter()
         .filter(|p| p.scene == scene)
-        .map(|p| json!({"name": p.name, "title": p.title}))
+        .map(|p| json!({"key": p.name, "desc": p.title, "scene": p.scene}))
         .collect();
     if rows.is_empty() {
-        rows.push(json!({"name": "default", "title": "Ask"}));
+        rows.push(json!({"key": "default", "desc": "Ask", "scene": scene}));
     }
     let size = number(q, "pageSize").filter(|n| *n > 0).unwrap_or(PAGE_SIZE_DEFAULT);
     Json(json!({
