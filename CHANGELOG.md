@@ -4,6 +4,14 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- A book deleted on the tablet is kept while it is in the tablet's trash (owner decision 2026-12-15, as the BOOX cloud does): **Delete** in the tablet's Library only moves a book to the Library's trash there, and a restore downloads it again from the cloud. libreboox keeps the book with its handwriting, notes and reading progress, lists it in **Browse books** as "In the tablet's trash", and counts it in the Books line ("1 in the tablet's trash"). It is deleted on libreboox when it is deleted for good on the tablet (**Delete permanently** in the trash), or with **Delete** here. Before, the move to the trash already deleted it, and a restored book could not be opened. The same holds for books the tablet uploaded itself.
+
+### Fixed
+
+- Tests: the stand-in Sync Gateway answers 404 for a deleted document, as Sync Gateway does.
+
 ## [2026.12.16] - 2026-12-15
 
 ### Changed

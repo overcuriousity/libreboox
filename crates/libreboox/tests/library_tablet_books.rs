@@ -87,10 +87,17 @@ async fn tablet_record_with_blob_is_listed_and_dropped_on_delete() {
     assert_eq!(rows.iter().filter(|r| r.source == Source::Upload).count(), 1);
     assert_eq!(catalog::page(&st, "tablet", 1, false).await.unwrap().1, 1, "searchable");
 
-    // Removed on the tablet (status 1): gone from the list after the next sync.
+    // Moved to the tablet's trash (status 1): still listed, as in the tablet's trash.
     let mut doc = gw.doc(&format!("{uid}#{book}")).unwrap();
     doc["status"] = json!(1);
     gw.put_raw(&format!("{uid}#{book}"), doc);
+    tablet_books::sync(&st).await.unwrap();
+    let rows = catalog::page(&st, "", 1, false).await.unwrap().0;
+    let tablet: Vec<_> = rows.iter().filter(|r| r.source == Source::Tablet).collect();
+    assert_eq!(tablet.len(), 1, "{rows:?}");
+    assert_eq!(tablet[0].state, catalog::TABLET_TRASH);
+    // Deleted for good there: gone from the list after the next sync.
+    gw.put_raw(&format!("{uid}#{book}"), json!({"_deleted": true, "dbId": format!("{uid}-READER_LIBRARY")}));
     tablet_books::sync(&st).await.unwrap();
     let rows = catalog::page(&st, "", 1, false).await.unwrap().0;
     assert!(rows.iter().all(|r| r.source != Source::Tablet), "{rows:?}");

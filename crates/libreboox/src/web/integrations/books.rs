@@ -189,6 +189,9 @@ pub(super) async fn summary_html(st: &AppState, oob: bool) -> Result<Html, Error
     if s.from_tablet > 0 {
         line.push_str(&format!(" · {} from the tablet", s.from_tablet));
     }
+    if s.in_tablet_trash > 0 {
+        line.push_str(&format!(" · {} in the tablet's trash", s.in_tablet_trash));
+    }
     if s.hidden > 0 {
         line.push_str(&format!(" · {} deleted", s.hidden));
     }

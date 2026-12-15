@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO tablet_book (doc_id, book_id, name, size, ext, oss_key, created_at, updated_at, name_fold,\n               stored, hash_tag, trash_at)\n             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n             ON CONFLICT(doc_id) DO UPDATE SET book_id = excluded.book_id, name = excluded.name, size = excluded.size,\n               ext = excluded.ext, oss_key = excluded.oss_key, created_at = excluded.created_at,\n               updated_at = excluded.updated_at, name_fold = excluded.name_fold, stored = excluded.stored,\n               hash_tag = excluded.hash_tag, trash_at = CASE WHEN excluded.trash_at IS NULL THEN NULL\n                 ELSE COALESCE(tablet_book.trash_at, excluded.trash_at) END,\n               sha256 = CASE WHEN tablet_book.oss_key = excluded.oss_key AND excluded.stored = 1\n                             THEN tablet_book.sha256 END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 12
+    },
+    "nullable": []
+  },
+  "hash": "a23f02d50b47bffa2176bfe90a4ded9e273e3e3ddc0dc4fd9aaef8194b83d959"
+}

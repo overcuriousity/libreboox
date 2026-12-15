@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE library_book SET tablet_trash_at = CASE WHEN ?2 IS NULL THEN NULL\n               ELSE COALESCE(tablet_trash_at, ?2) END WHERE book_id = ?1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "dff1e4a197ac88dfbb9e5ef4f2aad49be7178d6bda5f7a4111c746396cefeefa"
+}

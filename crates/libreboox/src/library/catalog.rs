@@ -35,7 +35,8 @@ pub struct CatalogRow {
     pub name: String,
     pub size: i64,
     pub source: Source,
-    /// "In library", "Waiting", "Not added: record already used on the tablet", "Deleted".
+    /// "In library", "In the tablet's trash", "Waiting", "Not added: record already used on the
+    /// tablet", "Deleted".
     pub state: String,
     pub created_at: i64,
 }
@@ -47,6 +48,8 @@ pub struct Summary {
     pub from_tablet: u64,
     /// The deleted books listed under Deleted.
     pub hidden: u64,
+    /// Books the tablet moved to its Library's trash (kept here until deleted there for good).
+    pub in_tablet_trash: u64,
 }
 
 /// `query` as a `LIKE` pattern matching it anywhere, literally: `%`, `_` and `\` are escaped with
@@ -60,6 +63,9 @@ pub fn like_pattern(query: &str) -> String {
 pub fn title(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
+
+/// The state of a book the tablet moved to its trash.
+pub const TABLET_TRASH: &str = "In the tablet's trash";
 
 fn state_words(state: &str) -> &'static str {
     match state {
@@ -100,7 +106,12 @@ pub async fn summary(st: &AppState) -> Result<Summary, Error> {
     let all = st.store.catalog_count("%").await?;
     let journalled = st.store.library_book_count().await?;
     let n = |v: i64| u64::try_from(v).unwrap_or(0);
-    Ok(Summary { books: n(all), from_tablet: n(all - journalled), hidden: n(st.store.hidden_count("%").await?) })
+    Ok(Summary {
+        books: n(all),
+        from_tablet: n(all - journalled),
+        hidden: n(st.store.hidden_count("%").await?),
+        in_tablet_trash: n(st.store.tablet_trash_count().await?),
+    })
 }
 
 /// Page `page` (from 1) of the books whose name contains `query`, and how many match in all.
@@ -147,7 +158,7 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
         };
         rows.push(CatalogRow {
             title: title(&b.name).to_owned(),
-            state: state_words(&b.state).to_owned(),
+            state: if b.tablet_trash { TABLET_TRASH } else { state_words(&b.state) }.to_owned(),
             book_id: b.book_id,
             name: b.name,
             size: b.size,
