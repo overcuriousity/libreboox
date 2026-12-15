@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM library_hidden WHERE hidden_at < ?\n               AND NOT EXISTS (SELECT 1 FROM library_file f WHERE f.sha256 = library_hidden.sha256)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "4ec1abeb70a64b1064d1f7533e9e39772cb591569deece0b422d43cb03e9c3e2"
+}

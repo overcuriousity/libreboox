@@ -314,14 +314,14 @@ async fn remove_with_undo_then_final() {
     let b = t.added("Gone.epub", epub("gone")).await;
     let (uid, id) = (t.uid(), b.book_id.clone());
     let now = t.st.store.now() * 1000;
-    t.st.store.request_book_removal(&id, false, now).await.unwrap();
-    assert_eq!(t.rows("").await[0].state, "Deleting…");
+    t.st.store.request_book_removal(&id, now).await.unwrap();
+    assert!(t.rows("").await.is_empty(), "a deleted book leaves the list at once");
     assert!(t.st.store.cancel_book_removal(&id).await.unwrap());
     assert!(!t.st.store.cancel_book_removal(&id).await.unwrap());
     assert_eq!(t.rows("").await[0].state, "In library");
     // Requested again: nothing happens inside the Undo window, then the book goes.
     let requested = t.st.store.now() * 1000;
-    t.st.store.request_book_removal(&id, false, requested).await.unwrap();
+    t.st.store.request_book_removal(&id, requested).await.unwrap();
     run_removals(&t.st).await.unwrap();
     assert_eq!(t.doc(&format!("{uid}#{id}"))["status"], 0);
     t.later(7);
@@ -346,7 +346,7 @@ async fn hidden_book_never_republished() {
     pass(&t.st).await;
     let b =
         t.st.store.book_by_sha(&hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes))).await.unwrap().unwrap();
-    t.st.store.request_book_removal(&b.book_id, true, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap();
     t.later(7);
     assert_eq!(run_removals(&t.st).await.unwrap().books_removed, 1);
     let hidden = catalog::page(&t.st, "", 1, true).await.unwrap().0;
@@ -386,11 +386,11 @@ async fn search_folds_case_beyond_ascii() {
 async fn undo_works_until_the_minute_tick_takes_the_removal() {
     let t = setup(&[], vec![]).await;
     let b = t.added("Late.epub", epub("late")).await;
-    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap();
     t.later(7);
     // The notice's Undo pauses while hovered: past the window, Undo still works until the tick.
     assert!(t.st.store.cancel_book_removal(&b.book_id).await.unwrap());
-    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap();
     t.later(7);
     t.gw.set_fail(true);
     let r = run_removals(&t.st).await.unwrap();
@@ -405,7 +405,7 @@ async fn undo_works_until_the_minute_tick_takes_the_removal() {
 async fn uploading_bytes_being_removed_says_so() {
     let t = setup(&[], vec![]).await;
     let b = t.added("Leaving.epub", epub("leaving")).await;
-    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap();
     match t.put("Again.epub", epub("leaving")).await.unwrap() {
         NewBook::Duplicate { existing: Existing::Book { removing, .. }, .. } => assert!(removing),
         other => panic!("{other:?}"),
@@ -419,7 +419,7 @@ async fn deleting_an_upload_a_listed_folder_holds_deletes_it() {
     let b = t.added("Both.epub", bytes).await;
     pass(&t.st).await;
     assert!(t.st.store.book_flags(&b.book_id).await.unwrap().unwrap().uploaded);
-    t.st.store.request_book_removal(&b.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap();
     t.later(7);
     let r = run_removals(&t.st).await.unwrap();
     assert_eq!((r.books_removed, r.books_kept), (1, 0), "{r:?}");
@@ -464,7 +464,7 @@ async fn uploading_hidden_bytes_shows_them_again() {
     pass(&t.st).await;
     let sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes));
     let b = t.st.store.book_by_sha(&sha).await.unwrap().unwrap();
-    t.st.store.request_book_removal(&b.book_id, true, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&b.book_id, t.st.store.now() * 1000).await.unwrap();
     t.later(7);
     run_removals(&t.st).await.unwrap();
     assert!(t.st.store.is_hidden(&sha).await.unwrap());

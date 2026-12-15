@@ -1,1 +1,6 @@
-<div id="lib-summary" class="oc-row lb-wrap"{% if oob %} hx-swap-oob="true"{% endif %}><span class="oc-secondary">{{ line }}</span>{% if browse %}<button type="button" class="oc-btn" data-oc-dialog-open="lib-books">Browse books</button>{% endif %}</div>
+<div id="lib-summary" class="oc-stack"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="oc-row lb-wrap"><span class="oc-secondary">{{ line }}</span>{% if browse %}<button type="button" class="oc-btn" data-oc-dialog-open="lib-books">Browse books</button>{% endif %}</div>
+  {%- if let Some(why) = waiting %}
+  <p class="oc-secondary" role="status">Waiting to delete books. {{ why }}</p>
+  {%- endif %}
+</div>

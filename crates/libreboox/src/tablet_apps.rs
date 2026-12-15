@@ -19,7 +19,7 @@ pub enum AppKind {
 impl AppKind {
     pub const ALL: [Self; 1] = [Self::Companion];
 
-    /// The `tablet_app.kind` value and the URL segment.
+    /// The kind's name in the setup steps.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Companion => "companion",
@@ -34,12 +34,6 @@ impl AppKind {
     pub fn package(self) -> &'static str {
         match self {
             Self::Companion => COMPANION_PACKAGE,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Companion => "Companion",
         }
     }
 }

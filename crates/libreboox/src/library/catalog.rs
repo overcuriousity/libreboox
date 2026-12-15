@@ -1,7 +1,8 @@
 //! The books catalog of Integrations → Library: every book libreboox publishes, newest first, 50
 //! per page, filtered by a literal, case-insensitive substring of its name (`%`, `_` and `\` match
-//! themselves), with where it came from and its state; or the hidden books. A book a listed folder
-//! holds shows that folder, whatever else holds it.
+//! themselves), with where it came from and its state; or the deleted books (their hashes in
+//! `library_hidden`). A book with a Delete waiting is not listed. A book a listed folder holds
+//! shows that folder, whatever else holds it.
 
 use crate::app::AppState;
 use crate::error::Error;
@@ -25,7 +26,7 @@ pub enum Source {
     Kept { folder: String },
 }
 
-/// One row of the catalog. For a hidden book, `book_id` is its SHA-256 (what shows it again).
+/// One row of the catalog. For a deleted book, `book_id` is its SHA-256 (what Publish again takes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogRow {
     pub book_id: String,
@@ -34,14 +35,9 @@ pub struct CatalogRow {
     pub name: String,
     pub size: i64,
     pub source: Source,
-    /// "In library", "Waiting", "Deleting…", "Not added: record already
-    /// used on the tablet", "Deleted".
+    /// "In library", "Waiting", "Not added: record already used on the tablet", "Deleted".
     pub state: String,
     pub created_at: i64,
-    /// A Delete or check waits for it.
-    pub removing: bool,
-    /// The waiting Delete is the owner's and can still be undone.
-    pub undoable: bool,
 }
 
 /// What the Library page says about its books.
@@ -65,10 +61,7 @@ pub fn title(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
 
-fn state_words(state: &str, removing: bool) -> &'static str {
-    if removing {
-        return "Deleting…";
-    }
+fn state_words(state: &str) -> &'static str {
     match state {
         "published" => "In library",
         "blocked" => "Not added: record already used on the tablet",
@@ -111,7 +104,7 @@ pub async fn summary(st: &AppState) -> Result<Summary, Error> {
 }
 
 /// Page `page` (from 1) of the books whose name contains `query`, and how many match in all.
-/// With `hidden`, the hidden books instead.
+/// With `hidden`, the deleted books instead.
 pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result<(Vec<CatalogRow>, u64), Error> {
     let pattern = like_pattern(query);
     let limit = i64::from(PAGE_SIZE);
@@ -131,8 +124,6 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
                 source: Source::Kept { folder: String::new() },
                 state: "Deleted".to_owned(),
                 created_at: h.hidden_at,
-                removing: false,
-                undoable: false,
             })
             .collect();
         return Ok((rows, u64::try_from(total).unwrap_or(0)));
@@ -156,14 +147,12 @@ pub async fn page(st: &AppState, query: &str, page: u32, hidden: bool) -> Result
         };
         rows.push(CatalogRow {
             title: title(&b.name).to_owned(),
-            state: state_words(&b.state, b.removing).to_owned(),
+            state: state_words(&b.state).to_owned(),
             book_id: b.book_id,
             name: b.name,
             size: b.size,
             source,
             created_at: b.created_at,
-            removing: b.removing,
-            undoable: b.undoable,
         });
     }
     Ok((rows, u64::try_from(total).unwrap_or(0)))

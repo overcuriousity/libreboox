@@ -1,6 +1,6 @@
 //! The library mirror's journal: books published from WebDAV directories, what each remote file
 //! was when last seen, and each directory's last check; the Gateway feeds' checkpoints; folders
-//! removed together with their books; single books to remove or hide, and the hidden hashes. Times
+//! removed together with their books; single books to delete or check, and the deleted hashes (`library_hidden`). Times
 //! are Unix milliseconds.
 
 use oc_kit::OcError;
@@ -61,10 +61,6 @@ pub struct CatalogBook {
     pub size: i64,
     pub source: String,
     pub state: String,
-    /// A Delete waits for its Undo window (or the minute tick).
-    pub removing: bool,
-    /// The waiting removal is the owner's Delete, so it can be undone.
-    pub undoable: bool,
     /// An upload (or "Remove folder, keep books") holds the book.
     pub uploaded: bool,
     /// Where a WebDAV book was found first (empty otherwise).
@@ -106,7 +102,6 @@ pub struct HiddenRow {
 pub struct BookRemoval {
     pub book_id: String,
     pub requested_at: i64,
-    pub hide: bool,
     /// A check after a file changed or went away upstream, not a Delete.
     pub orphan: bool,
 }
@@ -317,37 +312,6 @@ impl Store {
         Ok(())
     }
 
-    /// Skipped files by reason (`too_large`, `invalid`, `fingerprint_taken`) and their counts.
-    pub async fn skipped_counts(&self) -> Result<Vec<(String, i64)>, Error> {
-        let rows = sqlx::query!(
-            r#"SELECT note AS "note!", COUNT(*) AS "n!: i64" FROM library_file
-               WHERE sha256 IS NULL AND note IS NOT NULL GROUP BY note ORDER BY note"#
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(rows.into_iter().map(|r| (r.note, r.n)).collect())
-    }
-
-    /// Files whose bytes are a book first seen at another file (shown as duplicates).
-    pub async fn duplicate_count(&self) -> Result<i64, Error> {
-        sqlx::query_scalar!(
-            r#"SELECT COUNT(*) AS "n!: i64" FROM library_file f JOIN library_book b ON b.sha256 = f.sha256
-               WHERE b.account <> f.account OR b.path <> f.path"#
-        )
-        .fetch_one(self.pool())
-        .await
-        .map_err(|e| OcError::from(e).into())
-    }
-
-    /// Books that were not added because their record id is in use on the tablet.
-    pub async fn blocked_count(&self) -> Result<i64, Error> {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book WHERE state = 'blocked'"#)
-            .fetch_one(self.pool())
-            .await
-            .map_err(|e| OcError::from(e).into())
-    }
-
     pub async fn dir_statuses(&self) -> Result<Vec<DirStatus>, Error> {
         sqlx::query_as!(
             DirStatus,
@@ -482,16 +446,15 @@ impl Store {
         sqlx::query_as!(
             CatalogBook,
             r#"SELECT book_id AS "book_id!", name AS "name!", size AS "size!", source AS "source!", state AS "state!",
-                      removing AS "removing!: bool", undoable AS "undoable!: bool", uploaded AS "uploaded!: bool",
+                      uploaded AS "uploaded!: bool",
                       account AS "account!", path AS "path!",
                       created_at AS "created_at!"
-               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, r.book_id IS NOT NULL AS removing,
-                            (r.book_id IS NOT NULL AND r.orphan = 0 AND r.claimed = 0 AND r.tablet = 0) AS undoable,
-                            b.uploaded,
+               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, b.uploaded,
                             b.account, b.path, b.created_at, b.name_fold
-                     FROM library_book b LEFT JOIN library_book_removal r ON r.book_id = b.book_id
+                     FROM library_book b WHERE NOT EXISTS
+                       (SELECT 1 FROM library_book_removal r WHERE r.book_id = b.book_id AND r.orphan = 0)
                      UNION ALL
-                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, 0, 0, '', '', t.created_at,
+                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at,
                             t.name_fold
                      FROM tablet_book t WHERE t.stored = 1 AND (t.sha256 IS NULL OR (
                        NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)
@@ -510,7 +473,8 @@ impl Store {
 
     pub async fn catalog_count(&self, pattern: &str) -> Result<i64, Error> {
         sqlx::query_scalar!(
-            r#"SELECT (SELECT COUNT(*) FROM library_book WHERE name_fold LIKE ?1 ESCAPE '\')
+            r#"SELECT (SELECT COUNT(*) FROM library_book b WHERE name_fold LIKE ?1 ESCAPE '\' AND NOT EXISTS
+                      (SELECT 1 FROM library_book_removal r WHERE r.book_id = b.book_id AND r.orphan = 0))
                     + (SELECT COUNT(*) FROM tablet_book t WHERE t.stored = 1 AND t.name_fold LIKE ?1 ESCAPE '\'
                        AND (t.sha256 IS NULL OR (
                          NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)
@@ -582,15 +546,14 @@ impl Store {
 
     /// Asks for a book's Delete; the minute tick runs it once `now + UNDO_MS` passed.
     /// Asking again starts the window again.
-    pub async fn request_book_removal(&self, book_id: &str, hide: bool, now: i64) -> Result<(), Error> {
+    pub async fn request_book_removal(&self, book_id: &str, now: i64) -> Result<(), Error> {
         let until = now + i64::from(oc_kit::trash::UNDO_MS);
         sqlx::query!(
-            "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until) VALUES (?, ?, ?, ?)
-             ON CONFLICT(book_id) DO UPDATE SET requested_at = excluded.requested_at, hide = excluded.hide,
+            "INSERT INTO library_book_removal (book_id, requested_at, undo_until) VALUES (?, ?, ?)
+             ON CONFLICT(book_id) DO UPDATE SET requested_at = excluded.requested_at,
                undo_until = excluded.undo_until, orphan = 0, claimed = 0",
             book_id,
             now,
-            hide,
             until
         )
         .execute(self.pool())
@@ -604,7 +567,7 @@ impl Store {
     /// the tablet's.
     pub async fn request_tablet_deletion(&self, book_id: &str, now: i64) -> Result<(), Error> {
         sqlx::query!(
-            "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until, tablet) VALUES (?1, ?2, 0, ?2, 1)
+            "INSERT INTO library_book_removal (book_id, requested_at, undo_until, tablet) VALUES (?1, ?2, ?2, 1)
              ON CONFLICT(book_id) DO UPDATE SET tablet = 1, orphan = 0, undo_until = MIN(undo_until, excluded.undo_until)",
             book_id,
             now
@@ -651,7 +614,7 @@ impl Store {
             .map_err(OcError::from)?;
         sqlx::query_as!(
             BookRemoval,
-            r#"SELECT book_id AS "book_id!", requested_at, hide AS "hide: bool", orphan AS "orphan: bool"
+            r#"SELECT book_id AS "book_id!", requested_at, orphan AS "orphan: bool"
                FROM library_book_removal
                WHERE claimed = 1 OR (orphan = 1 AND ? AND undo_until <= ?) ORDER BY requested_at, book_id"#,
             with_orphans,
@@ -666,7 +629,7 @@ impl Store {
     /// went away upstream). A waiting Delete is left as it is.
     pub async fn request_orphan_check(&self, book_id: &str, now: i64) -> Result<(), Error> {
         sqlx::query!(
-            "INSERT INTO library_book_removal (book_id, requested_at, hide, undo_until, orphan) VALUES (?, ?, 0, ?, 1)
+            "INSERT INTO library_book_removal (book_id, requested_at, undo_until, orphan) VALUES (?, ?, ?, 1)
              ON CONFLICT(book_id) DO NOTHING",
             book_id,
             now,
@@ -678,19 +641,18 @@ impl Store {
         Ok(())
     }
 
-    /// Whether a Delete or check waits for `book_id`, and whether the owner can still undo it.
-    pub async fn book_removal_state(&self, book_id: &str) -> Result<Option<bool>, Error> {
-        let r = sqlx::query!(
-            r#"SELECT (orphan = 0 AND claimed = 0) AS "undoable!: bool" FROM library_book_removal WHERE book_id = ?"#,
-            book_id
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(OcError::from)?;
-        Ok(r.map(|r| r.undoable))
+    /// Whether a Delete or a check waits for `book_id`.
+    pub async fn book_removal_pending(&self, book_id: &str) -> Result<bool, Error> {
+        let n =
+            sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book_removal WHERE book_id = ?"#, book_id)
+                .fetch_one(self.pool())
+                .await
+                .map_err(OcError::from)?;
+        Ok(n > 0)
     }
 
-    /// How many single-book removals wait (the owner's and checks after upstream changes).
+    /// How many single-book removals wait (Deletes, the owner's and the tablet's, and checks after
+    /// upstream changes).
     pub async fn book_removal_count(&self) -> Result<i64, Error> {
         sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book_removal"#)
             .fetch_one(self.pool())
@@ -713,6 +675,20 @@ impl Store {
         .await
         .map_err(OcError::from)?;
         Ok(())
+    }
+
+    /// Forgets the deleted hashes (made before `before`, ms) that no file row holds; how many.
+    pub async fn forget_unheld_hidden(&self, before: i64) -> Result<u64, Error> {
+        let n = sqlx::query!(
+            "DELETE FROM library_hidden WHERE hidden_at < ?
+               AND NOT EXISTS (SELECT 1 FROM library_file f WHERE f.sha256 = library_hidden.sha256)",
+            before
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?
+        .rows_affected();
+        Ok(n)
     }
 
     pub async fn is_hidden(&self, sha256: &str) -> Result<bool, Error> {
@@ -1002,12 +978,15 @@ impl Store {
         Ok(())
     }
 
-    /// How many books libreboox journals (uploads and WebDAV).
+    /// How many books libreboox journals (uploads and WebDAV), less those being deleted.
     pub async fn library_book_count(&self) -> Result<i64, Error> {
-        sqlx::query_scalar!(r#"SELECT COUNT(*) AS "n!: i64" FROM library_book"#)
-            .fetch_one(self.pool())
-            .await
-            .map_err(|e| OcError::from(e).into())
+        sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!: i64" FROM library_book b WHERE NOT EXISTS
+               (SELECT 1 FROM library_book_removal r WHERE r.book_id = b.book_id AND r.orphan = 0)"#
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
     }
 
     /// A signature of everything the books list shows; it changes when the list would.

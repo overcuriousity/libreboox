@@ -326,10 +326,10 @@ async fn foreign_metadata_untouched() {
     assert_eq!(r.errors, 0, "{r:?}");
     assert!(t.puts().is_empty(), "{:?}", t.puts());
     assert_eq!(t.gw.doc(&id).unwrap(), before);
-    // Not removed: reported apart, and our copy of the book stays (only the folder's row goes).
-    assert_eq!((r.books_removed, r.books_kept, r.books_foreign), (0, 0, 1), "{r:?}");
-    assert_eq!(t.blobs(&one.book_id).await, [native_key(&uid, &one.book_id, "epub")]);
-    assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_some());
+    // Removed here only: the record stays as it is, libreboox's copy and journal go.
+    assert_eq!((r.books_removed, r.books_kept, r.books_foreign), (1, 0, 1), "{r:?}");
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_sha(&one.sha256).await.unwrap().is_none());
     assert!(t.st.store.library_file("nc1", "a/one.epub").await.unwrap().is_none());
     assert!(t.st.store.removals().await.unwrap().is_empty());
 }
@@ -523,7 +523,7 @@ async fn undo_of_remove_folder_keep_books_puts_the_folder_its_rows_and_sources_b
 impl T {
     /// The owner's Delete of `book`, run once its Undo window is over.
     async fn delete(&self, book: &str) -> libreboox::library::removal::RemovalReport {
-        self.st.store.request_book_removal(book, false, self.st.store.now() * 1000).await.unwrap();
+        self.st.store.request_book_removal(book, self.st.store.now() * 1000).await.unwrap();
         self.clock.fetch_add(60, Ordering::SeqCst);
         run_removals(&self.st).await.unwrap()
     }
@@ -691,7 +691,7 @@ async fn tablet_delete_during_an_owner_undo_window() {
     pass(&t.st).await;
     let one = t.book("one.epub").await.unwrap();
     // The owner deletes; within the Undo window the tablet deletes it too.
-    t.st.store.request_book_removal(&one.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&one.book_id, t.st.store.now() * 1000).await.unwrap();
     t.tablet_deletes(&one.book_id, false).await;
     assert_eq!(t.st.store.book_removal_count().await.unwrap(), 1);
     // The owner's Undo cannot bring back what the tablet deleted.
@@ -731,7 +731,8 @@ async fn books_deleted_on_the_tablet_before_the_update_are_deleted() {
     for q in [
         "ALTER TABLE library_book ADD COLUMN tablet_deleted_at INTEGER",
         "ALTER TABLE library_book_removal DROP COLUMN tablet",
-        "DELETE FROM _sqlx_migrations WHERE version = 20261215100003",
+        "ALTER TABLE library_book_removal ADD COLUMN hide INTEGER NOT NULL DEFAULT 0",
+        "DELETE FROM _sqlx_migrations WHERE version IN (20261215100003, 20261216000001)",
     ] {
         sqlx::query(q).execute(&pool).await.unwrap();
     }
@@ -763,7 +764,8 @@ async fn a_marked_book_with_a_waiting_owner_delete_is_deleted_without_undo() {
     for q in [
         "ALTER TABLE library_book ADD COLUMN tablet_deleted_at INTEGER",
         "ALTER TABLE library_book_removal DROP COLUMN tablet",
-        "DELETE FROM _sqlx_migrations WHERE version = 20261215100003",
+        "ALTER TABLE library_book_removal ADD COLUMN hide INTEGER NOT NULL DEFAULT 0",
+        "DELETE FROM _sqlx_migrations WHERE version IN (20261215100003, 20261216000001)",
     ] {
         sqlx::query(q).execute(&pool).await.unwrap();
     }
@@ -798,7 +800,7 @@ async fn a_retry_after_the_record_write_still_writes_commit_and_message() {
     pass(&t.st).await;
     let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
     let requested = t.st.store.now() * 1000;
-    t.st.store.request_book_removal(&one.book_id, false, requested).await.unwrap();
+    t.st.store.request_book_removal(&one.book_id, requested).await.unwrap();
     t.clock.fetch_add(60, Ordering::SeqCst);
     // What the first attempt left: the record written by libreboox, no commit, no MESSAGE.
     let id = format!("{uid}#{}", one.book_id);
@@ -828,8 +830,47 @@ async fn a_tablet_takeover_changes_the_books_signature() {
     let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
     pass(&t.st).await;
     let one = t.book("one.epub").await.unwrap();
-    t.st.store.request_book_removal(&one.book_id, false, t.st.store.now() * 1000).await.unwrap();
+    t.st.store.request_book_removal(&one.book_id, t.st.store.now() * 1000).await.unwrap();
     let before = t.st.store.books_signature().await.unwrap();
     t.st.store.request_tablet_deletion(&one.book_id, t.st.store.now() * 1000).await.unwrap();
     assert_ne!(t.st.store.books_signature().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn an_owner_delete_runs_once_its_undo_window_ended() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    pass(&t.st).await;
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    t.st.store.request_book_removal(&one.book_id, t.st.store.now() * 1000).await.unwrap();
+    t.st.library.removals_due(&t.st);
+    // The window ends (the store's clock) before the run is due (6.5 s of real time); no tick runs.
+    t.clock.fetch_add(7, Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while t.st.store.book_by_id(&one.book_id).await.unwrap().is_some() {
+        assert!(std::time::Instant::now() < deadline, "the Delete did not run");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(t.doc(&format!("{uid}#{}", one.book_id))["status"], 1);
+    assert!(t.blobs(&one.book_id).await.is_empty());
+}
+
+#[tokio::test]
+async fn delete_of_a_book_whose_record_is_not_ours_removes_it_here_only() {
+    let t = setup(&[("a/one.epub", epub("one"))], vec![dir("da", "a", false)]).await;
+    t.gw.set_fail(true);
+    pass(&t.st).await;
+    t.gw.set_fail(false);
+    let (uid, one) = (t.uid(), t.book("one.epub").await.unwrap());
+    let id = format!("{uid}#{}", one.book_id);
+    t.st.gateway.put_doc(&id, &json!({"name": "theirs", "status": 0})).await.unwrap();
+    let before = t.gw.doc(&id).unwrap();
+    t.clear();
+    let r = t.delete(&one.book_id).await;
+    assert_eq!((r.books_removed, r.books_foreign, r.errors), (1, 1, 0), "{r:?}");
+    assert!(t.puts().is_empty(), "{:?}", t.puts());
+    assert_eq!(t.gw.doc(&id).unwrap(), before);
+    assert!(t.blobs(&one.book_id).await.is_empty());
+    assert!(t.st.store.book_by_id(&one.book_id).await.unwrap().is_none());
+    // Listed under Deleted, so no check publishes the bytes again.
+    assert!(t.st.store.is_hidden(&one.sha256).await.unwrap());
 }

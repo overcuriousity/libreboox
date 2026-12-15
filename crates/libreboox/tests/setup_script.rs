@@ -398,7 +398,7 @@ async fn provision_refusals_say_what_to_do_on_the_tablet() {
             "Open the libreboox app on the tablet (the companion), press Unenroll, then run setup again.",
         ),
         (
-            "needs-unenroll, phase=needs_signin, forgotten=true",
+            "needs-unenroll, phase=active, forgotten=true",
             "libreboox no longer knows this tablet. Open the libreboox app on the tablet",
         ),
         ("powersync-installed, package=dev.aragonite.powersync", "PowerSync is installed on the tablet. Uninstall it"),

@@ -22,20 +22,22 @@
 //! an id libreboox published: `library_own_book`), gets `status` 1 and a new `updatedAt`, written
 //! only over the revision read (a tablet's write in between is read again), followed by a fresh
 //! commit and MESSAGE (ids and times from `libreboox-library-remove:<book>:<requested_at>`, so a
-//! retry writes the same documents). A record that is not libreboox's is never touched, and neither
-//! are the objects under its id nor libreboox's copy: it is reported as kept. Then every object
-//! under `<uid>/reader/<book>/` (the book, handwriting, thumbnails) and the book's journal rows go,
-//! so the same file added again later becomes a new book.
+//! retry writes the same documents); then every object under `<uid>/reader/<book>/` (the book,
+//! handwriting, thumbnails) goes. A record that is not libreboox's (a `blocked` book) is never
+//! touched, and neither are the objects under its id: only libreboox's own copy of the book (its
+//! exact key) goes. Either way the book's journal rows go, so the same file added again later
+//! becomes a new book.
 //!
-//! The minute tick runs [`run_removals`]; each removal takes the mirror's work lock for itself. A
-//! failure (Sync Gateway unavailable) keeps the request for the next tick; every step can run
+//! The minute tick runs [`run_removals`], and so does an owner's Delete once its Undo window ends
+//! ([`super::mirror::Mirror::removals_due`]); each removal takes the mirror's work lock for itself.
+//! A failure (Sync Gateway unavailable) keeps the request for the next tick; every step can run
 //! again. Nothing is sent to WebDAV.
 
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use super::book::{removal_commit_doc, removal_message_doc};
+use super::book::{native_key, removal_commit_doc, removal_message_doc};
 use super::mirror::owns;
 use crate::app::AppState;
 use crate::boox::oss;
@@ -44,14 +46,14 @@ use crate::settings::{LibraryDir, LibrarySettings, dir_of};
 use crate::store::library::{BookRemoval, BookRow, FileRow, RemovalRow, SOURCE_WEBDAV};
 
 /// What one [`run_removals`] did: books removed, books kept because a source still holds them,
-/// books kept because their Library record is not libreboox's, and failures (each keeps its
-/// removal for the next tick).
+/// books removed here only because their Library record is not libreboox's, and failures (each
+/// keeps its removal for the next tick).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RemovalReport {
     pub books_removed: usize,
     pub books_kept: usize,
-    /// Books whose Library record is not libreboox's: not taken out of the tablet's Library, and
-    /// libreboox's copy is kept.
+    /// Books whose Library record is not libreboox's: the record is left alone, libreboox's copy
+    /// and journal went (also counted in `books_removed`).
     pub books_foreign: usize,
     pub errors: usize,
     /// Why the removals wait for the next tick (owner-facing), when one failed.
@@ -86,16 +88,12 @@ pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
             remove_single(st, &req).await
         };
         let done = match done {
-            Ok(Single::Removed) => {
-                r.books_removed += 1;
+            Ok(Single::Removed(gone)) => {
+                r.count(gone);
                 Ok(())
             }
             Ok(Single::Kept) => {
                 r.books_kept += 1;
-                st.store.drop_book_removal(&req.book_id).await.map(|_| ())
-            }
-            Ok(Single::Foreign) => {
-                r.books_foreign += 1;
                 st.store.drop_book_removal(&req.book_id).await.map(|_| ())
             }
             Err(e) => Err(e),
@@ -110,15 +108,31 @@ pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
     Ok(r)
 }
 
+impl RemovalReport {
+    fn count(&mut self, gone: Gone) {
+        self.books_removed += 1;
+        if gone == Gone::HereOnly {
+            self.books_foreign += 1;
+        }
+    }
+}
+
 /// What became of a single book's removal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Single {
     /// Gone (or gone already).
-    Removed,
+    Removed(Gone),
     /// A source still holds it.
     Kept,
-    /// Its Library record is not libreboox's: nothing changed.
-    Foreign,
+}
+
+/// How a book went ([`remove_book`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gone {
+    /// Out of the tablet's Library (or never in it), and off this server.
+    Everywhere,
+    /// Its Library record is not libreboox's and was left alone; libreboox's copy went.
+    HereOnly,
 }
 
 /// The files of listed folders that hold the bytes of `book`.
@@ -137,7 +151,7 @@ pub(crate) async fn listed_holders(st: &AppState, book_id: &str) -> Result<Vec<F
 async fn remove_single(st: &AppState, req: &BookRemoval) -> Result<Single, Error> {
     let Some(book) = st.store.book_by_id(&req.book_id).await? else {
         st.store.drop_book_removal(&req.book_id).await?;
-        return Ok(Single::Removed);
+        return Ok(Single::Removed(Gone::Everywhere));
     };
     let lang = crate::boox::cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket())["lang"].clone();
     if req.orphan {
@@ -145,27 +159,14 @@ async fn remove_single(st: &AppState, req: &BookRemoval) -> Result<Single, Error
         if uploaded || !listed_holders(st, &book.book_id).await?.is_empty() {
             return Ok(Single::Kept);
         }
-        return Ok(if remove_book(st, &book, &lang, req.requested_at).await? {
-            Single::Removed
-        } else {
-            Single::Foreign
-        });
+        return Ok(Single::Removed(remove_book(st, &book, &lang, req.requested_at).await?));
     }
     // A Delete (the owner's, or the tablet's): the book goes whatever holds it. A listed folder that
     // holds its bytes would publish them again, so the hash is remembered (listed under Deleted).
-    st.store.set_uploaded(&book.book_id, false).await?;
-    let remember = !listed_holders(st, &book.book_id).await?.is_empty();
-    if remember {
+    if !listed_holders(st, &book.book_id).await?.is_empty() {
         st.store.hide(&book.sha256, &book.name, st.store.now().saturating_mul(1000)).await?;
     }
-    if remove_book(st, &book, &lang, req.requested_at).await? {
-        return Ok(Single::Removed);
-    }
-    // The record is not ours: the book stays, and so do its bytes.
-    if remember {
-        st.store.unhide(&book.sha256).await?;
-    }
-    Ok(Single::Foreign)
+    Ok(Single::Removed(remove_book(st, &book, &lang, req.requested_at).await?))
 }
 
 async fn run_folder_removals(st: &AppState, r: &mut RemovalReport) -> Result<(), Error> {
@@ -235,14 +236,8 @@ async fn remove_folder(st: &AppState, row: &RemovalRow, r: &mut RemovalReport) -
             r.books_kept += 1;
             continue;
         }
-        if remove_book(st, &book, &lang, row.requested_at).await? {
-            r.books_removed += 1;
-        } else {
-            // Not libreboox's record: the book stays published as it is, and so does our copy;
-            // only the removed folder's rows go.
-            forget_rows(Some(sha)).await?;
-            r.books_foreign += 1;
-        }
+        let gone = remove_book(st, &book, &lang, row.requested_at).await?;
+        r.count(gone);
     }
     Ok(())
 }
@@ -341,7 +336,7 @@ pub async fn adopt_unlisted(st: &AppState) -> Result<(), Error> {
     let rows = st.store.all_library_files().await?;
     let waiting_shas: BTreeSet<&str> = rows.iter().filter(|f| waiting(f)).filter_map(|f| f.sha256.as_deref()).collect();
     for b in st.store.recent_books(i64::MAX).await? {
-        if waiting_shas.contains(b.sha256.as_str()) || st.store.book_removal_state(&b.book_id).await?.is_some() {
+        if waiting_shas.contains(b.sha256.as_str()) || st.store.book_removal_pending(&b.book_id).await? {
             continue;
         }
         let Some(flags) = st.store.book_flags(&b.book_id).await? else {
@@ -362,11 +357,12 @@ pub async fn adopt_unlisted(st: &AppState) -> Result<(), Error> {
 const REMOVED_FIELD: &str = "librebooxRemoved";
 
 /// Takes the book out of the tablet's Library (only a record of libreboox's), deletes its objects
-/// and forgets it; false, with nothing changed, when its record is not libreboox's. The record is
-/// written over the revision read; a write in between (the tablet) is read again. The commit and
-/// MESSAGE ids and times come from `requested_at`, so a retry writes the same documents. Each step
-/// can run again. The caller holds the work lock.
-pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, requested_at: i64) -> Result<bool, Error> {
+/// and forgets it. When its record is not libreboox's ([`Gone::HereOnly`]), the record and the
+/// objects under its id are left alone: only libreboox's own copy of the book goes, and the
+/// journal. The record is written over the revision read; a write in between (the tablet) is read
+/// again. The commit and MESSAGE ids and times come from `requested_at`, so a retry writes the
+/// same documents. Each step can run again. The caller holds the work lock.
+pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, requested_at: i64) -> Result<Gone, Error> {
     const TRIES: usize = 5;
     let (uid, book) = (st.store.uid(), b.book_id.as_str());
     let id = format!("{uid}#{book}");
@@ -374,7 +370,7 @@ pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, reques
     for _ in 0..TRIES {
         match st.gateway.get_doc(&id).await? {
             // Already out of the tablet's Library. Set by libreboox (a retry after the commit or
-            // MESSAGE failed): those are written now. Deleted on the tablet: nothing to write.
+            // MESSAGE failed): those are written again. Deleted on the tablet: nothing to write.
             Some(doc) if doc["status"].as_i64().is_some_and(|s| s != 0) && owns(st, &doc, book).await? => {
                 (written, marked) = (true, doc.get(REMOVED_FIELD).is_some());
                 break;
@@ -389,8 +385,13 @@ pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, reques
                 }
             }
             Some(_) => {
-                tracing::info!("Library: {:?} was kept: its Library record was not published by libreboox", b.name);
-                return Ok(false);
+                oss::delete_own_key(st, &native_key(uid, book, &b.ext)).await?;
+                st.store.forget_book(book).await?;
+                tracing::info!(
+                    "Library: removed {:?} here only: its Library record was not published by libreboox",
+                    b.name
+                );
+                return Ok(Gone::HereOnly);
             }
             None => {
                 written = true;
@@ -410,5 +411,5 @@ pub(crate) async fn remove_book(st: &AppState, b: &BookRow, lang: &Value, reques
     oss::delete_own_prefix(st, &format!("{uid}/reader/{book}/")).await?;
     st.store.forget_book(book).await?;
     tracing::info!("Library: removed {:?}", b.name);
-    Ok(true)
+    Ok(Gone::Everywhere)
 }

@@ -4,6 +4,24 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- **Browse books**, **Delete**: the book leaves the list at once and is deleted right after the 6-second **Undo** of its notice, without waiting for the next minute's check. There is no "Deleting…" row with its own Undo any more. When Sync Gateway is not answering, the Books line says "Waiting to delete books." with the reason (also without a WebDAV account) and the deletion is tried again every minute.
+- **Delete** on a book shown "Not added: record already used on the tablet" deletes libreboox's copy and leaves the tablet's record alone. Before, it said "Deleted" and the book came back. The same holds for a folder removed with its books.
+- **Deleted (n)** forgets an entry once no listed folder holds its file, after a check that read every folder completely.
+- A folder card names the files whose book was deleted ("1 deleted (see Browse books, Deleted)").
+- USB setup: only the companion's own PowerSync refusals get the "PowerSync is installed" hint; other failures whose key contains "powersync" get the general one.
+
+### Fixed
+
+- **Browse books** says "1 book", "1 book matches" and "1 deleted book", and a search in **Deleted** that finds nothing says "No deleted book matches."
+- **Remove folder, keep books** says the books stay "until deleted one by one".
+- docs/endpoints.md named the companion's removed **Return**; it is **Unenroll**.
+
+### Removed
+
+- `GET /api/v1/companion/status` (no companion since 0.3.0 calls it), the alias `/integrations/library/browse` of the folder picker, the `hide` column of waiting book removals, and code no route used any more.
+
 ## [2026.12.15] - 2026-12-14
 
 ### Changed

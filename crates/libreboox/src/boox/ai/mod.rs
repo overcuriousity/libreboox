@@ -589,13 +589,8 @@ impl NdjsonTx {
         self.tx.send(Bytes::from(line)).is_ok()
     }
 
-    /// Whether a keepalive line is due: no line for `Timings::keepalive` (20 s; the tablet's read
-    /// timeout is 60 s, R§1).
-    pub fn keepalive_due(&self) -> bool {
-        Instant::now() >= self.next_keepalive()
-    }
-
-    /// When the next keepalive line is due unless a line goes out before: wait on it with
+    /// When the next keepalive line is due unless a line goes out before (no line for
+    /// `Timings::keepalive`, 20 s; the tablet's read timeout is 60 s, R§1): wait on it with
     /// `tokio::time::sleep_until` next to the upstream stream.
     pub fn next_keepalive(&self) -> Instant {
         *self.last.lock().unwrap_or_else(PoisonError::into_inner) + self.keepalive

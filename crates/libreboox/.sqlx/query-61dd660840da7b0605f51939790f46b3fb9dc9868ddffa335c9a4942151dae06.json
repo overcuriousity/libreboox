@@ -1,0 +1,97 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT book_id AS \"book_id!\", name AS \"name!\", size AS \"size!\", source AS \"source!\", state AS \"state!\",\n                      uploaded AS \"uploaded!: bool\",\n                      account AS \"account!\", path AS \"path!\",\n                      created_at AS \"created_at!\"\n               FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, b.uploaded,\n                            b.account, b.path, b.created_at, b.name_fold\n                     FROM library_book b WHERE NOT EXISTS\n                       (SELECT 1 FROM library_book_removal r WHERE r.book_id = b.book_id AND r.orphan = 0)\n                     UNION ALL\n                     SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at,\n                            t.name_fold\n                     FROM tablet_book t WHERE t.stored = 1 AND (t.sha256 IS NULL OR (\n                       NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)\n                       AND NOT EXISTS (SELECT 1 FROM tablet_book o WHERE o.stored = 1 AND o.sha256 = t.sha256\n                         AND (o.created_at < t.created_at OR (o.created_at = t.created_at AND o.doc_id < t.doc_id))))))\n               WHERE name_fold LIKE ?1 ESCAPE '\\'\n               ORDER BY created_at DESC, book_id LIMIT ?2 OFFSET ?3",
+  "describe": {
+    "columns": [
+      {
+        "name": "book_id!",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "book_id"
+          }
+        }
+      },
+      {
+        "name": "name!",
+        "ordinal": 1,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "name": "size!",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "name": "source!",
+        "ordinal": 3,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "state!",
+        "ordinal": 4,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "uploaded!: bool",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "account!",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "path!",
+        "ordinal": 7,
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "name": "created_at!",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "61dd660840da7b0605f51939790f46b3fb9dc9868ddffa335c9a4942151dae06"
+}

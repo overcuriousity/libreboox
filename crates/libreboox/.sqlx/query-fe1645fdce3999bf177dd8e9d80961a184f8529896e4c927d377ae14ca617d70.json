@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "INSERT INTO library_book_removal (book_id, requested_at, undo_until) VALUES (?, ?, ?)\n             ON CONFLICT(book_id) DO UPDATE SET requested_at = excluded.requested_at,\n               undo_until = excluded.undo_until, orphan = 0, claimed = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 3
+    },
+    "nullable": []
+  },
+  "hash": "fe1645fdce3999bf177dd8e9d80961a184f8529896e4c927d377ae14ca617d70"
+}

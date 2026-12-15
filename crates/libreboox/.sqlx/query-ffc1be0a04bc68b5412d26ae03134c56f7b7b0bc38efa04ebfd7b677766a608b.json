@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM library_file f JOIN library_book b ON b.sha256 = f.sha256\n               WHERE b.account <> f.account OR b.path <> f.path",
+  "query": "SELECT COUNT(*) AS \"n!: i64\" FROM library_book b WHERE NOT EXISTS\n               (SELECT 1 FROM library_book_removal r WHERE r.book_id = b.book_id AND r.orphan = 0)",
   "describe": {
     "columns": [
       {
@@ -17,5 +17,5 @@
       false
     ]
   },
-  "hash": "e4a183a8d77b7da80d1ae4da09c1f612f405e1f6cacb13d04c8a9ad7dee9ca1c"
+  "hash": "ffc1be0a04bc68b5412d26ae03134c56f7b7b0bc38efa04ebfd7b677766a608b"
 }

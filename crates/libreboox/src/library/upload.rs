@@ -103,7 +103,7 @@ pub async fn upload<E: std::fmt::Display>(
         tracing::info!("Library: uploaded {:?}", book.name);
         // The owner chose these bytes: an earlier Delete of them no longer keeps them away.
         if let Err(e) = st.store.unhide(&book.sha256).await {
-            tracing::warn!("Library: an uploaded book stays listed as hidden too: {e}");
+            tracing::warn!("Library: an uploaded book stays listed under Deleted too: {e}");
         }
         {
             let _w = st.library.lock().await;

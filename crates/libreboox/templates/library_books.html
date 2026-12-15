@@ -14,13 +14,13 @@
         <span class="oc-list__title lb-break">{{ r.title }}</span>
         <span class="oc-secondary lb-break">{{ r.facts }}</span>
         {%- if !r.source.is_empty() || r.state.is_some() %}
-        <span class="oc-secondary">{{ r.source }}{% if let Some(s) = r.state %}{% if !r.source.is_empty() %} · {% endif %}<span class="lb-state">{{ s }}</span>{% endif %}</span>
+        <span class="oc-secondary">{{ r.source }}{% if let Some(s) = r.state %}{% if !r.source.is_empty() %} · {% endif %}{{ s }}{% endif %}</span>
         {%- endif %}
       </div>
       <span class="oc-row lb-actions">
-        {%- if let Some(href) = r.download %}<a class="oc-btn" href="{{ href }}" download>Download</a>{% endif %}
+        {%- if let Some(href) = r.download %}<a class="oc-btn" href="{{ href }}" download aria-label="Download: {{ r.title }}">Download</a>{% endif %}
         {%- for a in r.actions %}
-        <button type="button" class="oc-btn" hx-post="{{ a.post }}" hx-include="#lib-search, #lib-state" hx-target="#library-books" hx-swap="outerHTML">{{ a.label }}</button>
+        <button type="button" class="oc-btn" hx-post="{{ a.post }}" hx-include="#lib-search, #lib-state" hx-target="#library-books" hx-swap="outerHTML" aria-label="{{ a.label }}: {{ r.title }}">{{ a.label }}</button>
         {%- endfor %}
       </span>
     </li>

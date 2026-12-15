@@ -522,7 +522,7 @@ async fn remove_then_undo_restores_device() {
     assert!(h.store.list_devices().await.unwrap()[0].revoked);
     // Revoked at once: the companion token no longer works, and the Gateway sessions were ended
     // by the same code path the companion's own revoke uses.
-    let (s, _) = h.json(Method::GET, "/api/v1/companion/status", Some(&companion), None).await;
+    let (s, _) = h.json(Method::GET, "/api/v1/companion/endpoints", Some(&companion), None).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
     // The owner's revoke ends the Gateway sessions in the background.
     let principal = libreboox::gateway::principal(&id);
@@ -540,7 +540,7 @@ async fn remove_then_undo_restores_device() {
     let res = h.post(&format!("/devices/{id}/restore"), "").await;
     assert_eq!(res.status(), StatusCode::OK);
     assert!(!h.store.list_devices().await.unwrap()[0].revoked);
-    let (s, _) = h.json(Method::GET, "/api/v1/companion/status", Some(&companion), None).await;
+    let (s, _) = h.json(Method::GET, "/api/v1/companion/endpoints", Some(&companion), None).await;
     assert_eq!(s, StatusCode::OK);
 
     // Undo is offered for 10 s only.
@@ -1368,7 +1368,7 @@ async fn library_add_remove_dir() {
     // Removing a folder keeps its books.
     h.store.insert_book(&book("b1", "Dune.epub", "published", 5)).await.unwrap();
     let html = h.fragment(&format!("/integrations/library/dirs/{id}/remove"), "").await;
-    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
+    assert!(html.contains("Its books stay in the library until deleted one by one."), "{html}");
     assert_eq!(h.settings.current().library.dirs.len(), 1);
     assert_eq!(h.post("/integrations/library/dirs/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
     let books = h.store.recent_books(20).await.unwrap();
@@ -1389,9 +1389,9 @@ async fn remove_keep_books_default() {
     let ids: Vec<String> = h.settings.current().library.dirs.iter().map(|d| d.id.clone()).collect();
     // No choice sent, and "keep" sent: the folder goes, its books stay, nothing is queued.
     let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[0]), "").await;
-    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
+    assert!(html.contains("Its books stay in the library until deleted one by one."), "{html}");
     let html = h.fragment(&format!("/integrations/library/dirs/{}/remove", ids[1]), &form(&[("books", "keep")])).await;
-    assert!(html.contains("Its books stay in the library until removed one by one."), "{html}");
+    assert!(html.contains("Its books stay in the library until deleted one by one."), "{html}");
     assert!(h.settings.current().library.dirs.is_empty());
     assert!(h.store.removals().await.unwrap().is_empty());
     assert_eq!(h.store.recent_books(20).await.unwrap().len(), 1);
@@ -1740,7 +1740,7 @@ async fn fake_dav_tree_recorded() -> (String, std::sync::Arc<std::sync::Mutex<Ve
 
 async fn browse(h: &Harness, query: &str) -> Response {
     h.send(
-        h.req(Method::GET, &format!("/integrations/library/browse?{query}"))
+        h.req(Method::GET, &format!("/integrations/library/picker?{query}"))
             .header("hx-request", "true")
             .body(Body::empty())
             .unwrap(),
@@ -2289,7 +2289,7 @@ async fn status_poll_sends_only_changes() {
     let h = harness(dir.path(), &closed_port(), true).await;
     // A waiting removal keeps the status polling.
     h.store.insert_book(&book("b0", "Gone.epub", "published", 4)).await.unwrap();
-    h.store.request_book_removal("b0", false, 0).await.unwrap();
+    h.store.request_book_removal("b0", 0).await.unwrap();
     let html = library_status(&h).await;
     let url = &html[html.find("hx-get=\"").expect(&html) + 8..];
     let url = url[..url.find('"').unwrap()].replace("&amp;", "&");

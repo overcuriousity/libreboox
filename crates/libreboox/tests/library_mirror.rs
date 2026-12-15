@@ -420,7 +420,7 @@ async fn a_record_without_the_marker_is_still_libreboox_s() {
     libreboox::library::tablet_books::sync(&t.st).await.unwrap();
     let (rows, total) = libreboox::library::catalog::page(&t.st, "", 1, false).await.unwrap();
     assert_eq!((rows.len(), total), (1, 1), "not listed twice: {rows:?}");
-    t.st.store.request_book_removal(&b.book_id, true, 0).await.unwrap();
+    t.st.store.request_book_removal(&b.book_id, 0).await.unwrap();
     let r = run_removals(&t.st).await.unwrap();
     assert_eq!(r.books_removed, 1, "Hide still works: {r:?}");
     assert_eq!(t.gw.doc(&id).unwrap()["status"], 1);

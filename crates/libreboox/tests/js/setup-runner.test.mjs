@@ -227,7 +227,7 @@ test("provision: a failure shows its hint; idle after started is a failure; a ti
 test("provision refusals: Unenroll for a leftover state, uninstall for PowerSync; connected-already is done", async () => {
   for (const [refusal, say] of [
     ["needs-unenroll, phase=broken", /^Open the libreboox app on the tablet \(the companion\), press Unenroll, then run setup again\.$/],
-    ["needs-unenroll, phase=needs_signin, forgotten=true", /^libreboox no longer knows this tablet\. Open the libreboox app on the tablet/],
+    ["needs-unenroll, phase=active, forgotten=true", /^libreboox no longer knows this tablet\. Open the libreboox app on the tablet/],
     ["powersync-installed, package=dev.aragonite.powersync.client", /^PowerSync is installed on the tablet\. Uninstall it/],
   ]) {
     const w = world({ provisionRefusal: refusal });

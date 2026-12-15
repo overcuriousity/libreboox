@@ -201,13 +201,13 @@ async fn delete_buttons_by_source() {
     }
     assert!(!html.contains("<dialog"), "Delete asks nothing; Undo covers it: {html}");
 
-    // Delete: "Deleting…" with Undo; Undo puts the row back.
+    // Delete: the row goes at once, the notice has Undo; Undo puts the row back.
     let html = unescape(&text(o.post(&format!("{BOOKS}/w1/delete"), "").await).await);
     assert!(html.contains("Deleted 'Mirrored'") && html.contains("Undo"), "{html}");
     assert!(html.contains("/integrations/library/books/w1/undo"), "{html}");
-    assert!(row(&html, "Mirrored.epub").contains("Deleting…"), "{html}");
+    assert!(!html.contains("Mirrored.epub") && html.contains("2 books"), "{html}");
     let html = text(o.post(&format!("{BOOKS}/w1/undo"), "").await).await;
-    assert!(!row(&html, "Mirrored.epub").contains("Deleting…"), "{html}");
+    assert!(row(&html, "Mirrored.epub").contains(">Delete<"), "{html}");
     // A tablet book cannot be deleted here; an unknown book is not found.
     assert_eq!(o.post(&format!("{BOOKS}/t1/delete"), "").await.status(), StatusCode::NOT_FOUND);
     assert_eq!(o.post(&format!("{BOOKS}/nope/delete"), "").await.status(), StatusCode::NOT_FOUND);
@@ -284,20 +284,21 @@ async fn the_books_list_is_a_dialog_and_the_page_keeps_a_summary() {
 }
 
 #[tokio::test]
-async fn delete_takes_any_book_and_waits_with_undo() {
+async fn delete_takes_any_book_at_once_with_undo() {
     let d = tempfile::tempdir().unwrap();
     let o = Owner::new(d.path(), true).await;
     add_webdav(&o, "w1", "Mirrored.epub", 5).await;
     o.st.store.set_uploaded("w1", true).await.unwrap();
     o.upload(UPLOAD, &[("Uploaded.epub", &epub("u"))]).await;
     let up = o.st.store.recent_books(10).await.unwrap().into_iter().find(|b| b.name == "Uploaded.epub").unwrap();
-    // A book a folder holds (uploaded too) and an upload: both are deleted, after the Undo window.
+    // A book a folder holds (uploaded too) and an upload: both leave the list at once and are
+    // deleted after the Undo window.
     for id in ["w1", up.book_id.as_str()] {
         let html = text(o.post(&format!("{BOOKS}/{id}/delete"), "").await).await;
         assert!(html.contains(&format!("{BOOKS}/{id}/undo")), "{html}");
     }
     assert_eq!(o.st.store.book_removal_count().await.unwrap(), 2);
     let html = text(o.get(BOOKS).await).await;
-    let r = row(&html, "Uploaded.epub");
-    assert!(r.contains("Deleting…") && r.contains(&format!("{BOOKS}/{}/undo", up.book_id)), "{r}");
+    assert!(!html.contains("Uploaded.epub") && !html.contains("Mirrored.epub"), "{html}");
+    assert!(!html.contains("Deleting"), "{html}");
 }

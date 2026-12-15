@@ -155,8 +155,11 @@ async fn reenroll_same_installation_reuses_device() {
     assert_ne!(p1["companionToken"], p2["companionToken"]);
     assert_ne!(p1["account"]["code"], p2["account"]["code"]);
     let tok2 = p2["companionToken"].as_str().unwrap();
-    assert_eq!(call(&h, Method::GET, "/api/v1/companion/status", Some(tok2), None).await.0, StatusCode::OK);
-    assert_eq!(call(&h, Method::GET, "/api/v1/companion/status", Some(&tok1), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&h, Method::GET, "/api/v1/companion/endpoints", Some(tok2), None).await.0, StatusCode::OK);
+    assert_eq!(
+        call(&h, Method::GET, "/api/v1/companion/endpoints", Some(&tok1), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(h.store.list_devices().await.unwrap().len(), 1);
 }
 
@@ -246,10 +249,8 @@ async fn revoke_blocks_companion_and_native_tokens() {
     let (s, e) = call(&h, Method::GET, "/api/v1/companion/endpoints", Some(tok), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(e["nativeUid"], h.store.uid());
-    assert_eq!(
-        call(&h, Method::GET, "/api/v1/companion/status", Some(tok), None).await.1,
-        json!({"deviceId": id, "summary": "connected"})
-    );
+    // The status route went with 0.3.0's companion.
+    assert_eq!(call(&h, Method::GET, "/api/v1/companion/status", Some(tok), None).await.0, StatusCode::NOT_FOUND);
 
     assert_eq!(call(&h, Method::POST, "/api/v1/companion/revoke", Some(tok), None).await.0, StatusCode::NO_CONTENT);
     let (s, body) = call(&h, Method::GET, "/api/v1/companion/endpoints", Some(tok), None).await;
@@ -277,8 +278,11 @@ async fn bad_requests_are_refused() {
         call(&h, Method::POST, "/api/v1/companion/enroll", None, Some(big)).await.0,
         StatusCode::PAYLOAD_TOO_LARGE
     );
-    assert_eq!(call(&h, Method::GET, "/api/v1/companion/status", None, None).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&h, Method::GET, "/api/v1/companion/status", Some("nope"), None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&h, Method::GET, "/api/v1/companion/endpoints", None, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(&h, Method::GET, "/api/v1/companion/endpoints", Some("nope"), None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(call(&h, Method::GET, "/api/v1/companion/enroll", None, None).await.0, StatusCode::METHOD_NOT_ALLOWED);
     assert_eq!(call(&h, Method::GET, "/api/v1/companion/other", None, None).await.0, StatusCode::NOT_FOUND);
     // None of that used the code.
