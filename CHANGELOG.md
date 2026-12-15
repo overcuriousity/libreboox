@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.18] - 2026-12-15
+
 ### Fixed
 
 - Translation: the tablet's ONYX translation never reached libreboox. Before translating, the tablet checks its quota for the engine (`userPowers/useinfo`, tag `FY`, target `feishuFY`); libreboox answered with target `FY`, so the tablet found no quota and stopped without a request. It now answers with target `feishuFY`.
