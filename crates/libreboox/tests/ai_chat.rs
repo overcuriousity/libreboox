@@ -361,11 +361,13 @@ async fn keepalives_while_waiting_for_headers_and_permit() {
     assert!(empty >= 2, "keepalives before the headers: {lines:?}");
     assert_eq!(res_list(&last[0]), vec!["ok".to_owned()]);
 
-    // Every upstream permit taken: keepalives while waiting, the answer once one is free.
+    // Every upstream permit taken: keepalives while waiting, the answer once one is free. Held
+    // well past two keepalives, so a slow start of the request on a busy runner (the permits were
+    // once free before the answer asked for one) still leaves keepalives to see.
     let permits = h.st.ai.upstream.clone().acquire_many_owned(4).await.unwrap();
     fake.script(sse(&["ok"], ms(10)));
     let release = async {
-        tokio::time::sleep(ms(450)).await;
+        tokio::time::sleep(ms(1500)).await;
         drop(permits);
     };
     let body = reading("c-busy", vec![]);
