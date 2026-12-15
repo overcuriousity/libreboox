@@ -4,8 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.16] - 2026-12-15
+
 ### Changed
 
+- Bundles libreboox Companion 0.4.1: a server-address update that failed no longer makes every USB setup ask for **Unenroll** again, and its messages point only at **Unenroll** and USB setup. Update the tablet with Set up tablet, **Update the companion**.
 - **Browse books**, **Delete**: the book leaves the list at once and is deleted right after the 6-second **Undo** of its notice, without waiting for the next minute's check. There is no "Deleting…" row with its own Undo any more. When Sync Gateway is not answering, the Books line says "Waiting to delete books." with the reason (also without a WebDAV account) and the deletion is tried again every minute.
 - **Delete** on a book shown "Not added: record already used on the tablet" deletes libreboox's copy and leaves the tablet's record alone. Before, it said "Deleted" and the book came back. The same holds for a folder removed with its books.
 - **Deleted (n)** forgets an entry once no listed folder holds its file, after a check that read every folder completely.
