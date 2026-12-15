@@ -185,6 +185,7 @@ async fn delete_buttons_by_source() {
             updated_at: 6,
             stored: true,
             hash_tag: None,
+            trash_at: None,
         })
         .await
         .unwrap();
@@ -301,4 +302,32 @@ async fn delete_takes_any_book_at_once_with_undo() {
     let html = text(o.get(BOOKS).await).await;
     assert!(!html.contains("Uploaded.epub") && !html.contains("Mirrored.epub"), "{html}");
     assert!(!html.contains("Deleting"), "{html}");
+}
+
+/// A book the tablet moved to its trash stays listed, says so, and the Books line counts it.
+#[tokio::test]
+async fn books_in_the_tablets_trash_are_shown() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Owner::new(d.path(), true).await;
+    o.st.store
+        .upsert_tablet_book(&TabletBook {
+            doc_id: "x#t1".into(),
+            book_id: "t1".into(),
+            name: "Trashed.epub".into(),
+            size: 9,
+            ext: "epub".into(),
+            oss_key: "k".into(),
+            created_at: 6,
+            updated_at: 6,
+            stored: true,
+            hash_tag: None,
+            trash_at: Some(7),
+        })
+        .await
+        .unwrap();
+    let html = text(o.get(BOOKS).await).await;
+    let r = row(&html, "Trashed.epub");
+    assert!(r.contains("From the tablet · In the tablet&#39;s trash"), "{r}");
+    let page = text(o.get(PAGE).await).await;
+    assert!(page.contains("1 in the tablet&#39;s trash"), "{page}");
 }

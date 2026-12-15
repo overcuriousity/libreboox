@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "SELECT doc_id AS \"doc_id!\", book_id, name, size, ext, oss_key, created_at, updated_at,\n                      stored AS \"stored: bool\", hash_tag\n               FROM tablet_book WHERE book_id = ? AND stored = 1 LIMIT 1",
+  "query": "SELECT doc_id AS \"doc_id!\", book_id, name, size, ext, oss_key, created_at, updated_at,\n                      stored AS \"stored: bool\", hash_tag, trash_at\n               FROM tablet_book WHERE sha256 = ? AND stored = 1 ORDER BY created_at, doc_id LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -112,6 +112,17 @@
             "name": "hash_tag"
           }
         }
+      },
+      {
+        "name": "trash_at",
+        "ordinal": 10,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "tablet_book",
+            "name": "trash_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -127,8 +138,9 @@
       false,
       false,
       false,
+      true,
       true
     ]
   },
-  "hash": "d39062872b4f93869b2281346e322f5ab8c4993f8c320d3fc8e27a05b9bb7713"
+  "hash": "4956ea80969cdaf048dd040f46b55d33742a7398f1d5b0f3b266247ba8fb2ea2"
 }

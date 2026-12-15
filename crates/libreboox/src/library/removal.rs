@@ -354,7 +354,7 @@ pub async fn adopt_unlisted(st: &AppState) -> Result<(), Error> {
 
 /// The field libreboox adds to a Library record when it sets `status` 1 itself (the request's
 /// time): a retry tells its own write from the tablet's deletion by it.
-const REMOVED_FIELD: &str = "librebooxRemoved";
+pub(crate) const REMOVED_FIELD: &str = "librebooxRemoved";
 
 /// Takes the book out of the tablet's Library (only a record of libreboox's), deletes its objects
 /// and forgets it. When its record is not libreboox's ([`Gone::HereOnly`]), the record and the

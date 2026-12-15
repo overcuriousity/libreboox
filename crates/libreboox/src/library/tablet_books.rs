@@ -5,19 +5,21 @@
 //! records `<uid>#<id>` that are not libreboox's (no `librebooxBook` marker and an id libreboox
 //! never published) and have `status` 0; one is listed once the book's file is stored in libreboox
 //! at its native key (checked again every tick), with its `hashTag` and the SHA-256 of the stored
-//! file, so the same bytes are not added again. A deleted record, or one whose `status` is no
-//! longer 0, leaves the list.
+//! file, so the same bytes are not added again.
 //!
-//! A record of libreboox's whose `status` is no longer 0, or that was deleted, asks for its book's
-//! Delete (owner decision 2026-12-14: deleted on the tablet is deleted on libreboox), which the
-//! minute tick runs (`library::removal`). A book the tablet uploaded and then deleted loses its
-//! objects in libreboox's store. Nothing is written to Sync Gateway.
+//! The tablet's trash (owner decision 2026-12-15): Löschen on the tablet sets a record's `status`
+//! to 1 and moves the book to the Library's trash; restoring it there sets 0 again and downloads
+//! the file from the cloud, so the book, its file and its handwriting stay here, shown as "In the
+//! tablet's trash". Only a deleted record (Delete permanently in the trash) asks for the book's
+//! Delete, which the minute tick runs (`library::removal`), or, for a book the tablet uploaded,
+//! deletes its objects in libreboox's store. Nothing is written to Sync Gateway.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 use super::book::{MARKER, native_key};
+use super::removal::REMOVED_FIELD;
 use crate::app::AppState;
 use crate::error::Error;
 use crate::gateway::Changes;
@@ -76,20 +78,29 @@ async fn apply(st: &AppState, uid: &str, doc: &Value) -> Result<(), Error> {
     };
     let gone = doc["_deleted"].as_bool() == Some(true) || doc["_removed"].as_bool() == Some(true);
     let live = !gone && doc["status"].as_i64() == Some(0);
+    // In the tablet's trash: kept, with when it went there.
+    let trash_at =
+        (!gone && !live).then(|| doc["updatedAt"].as_i64().unwrap_or_else(|| st.store.now().saturating_mul(1000)));
     let ours = doc.get(MARKER).is_some()
         || st.store.is_own_book(book_id).await?
         || st.store.book_by_id(book_id).await?.is_some();
     if ours {
         st.store.forget_tablet_book(id).await?;
-        // Deleted on the tablet: deleted here too, at the next minute's tick. libreboox's own
-        // removal writes `status` 1 under the work lock and forgets the book before this reads it.
-        if !live && st.store.book_by_id(book_id).await?.is_some() {
+        if st.store.book_by_id(book_id).await?.is_none() {
+            return Ok(());
+        }
+        if gone {
+            // Deleted for good on the tablet: deleted here too, at the next minute's tick.
             st.store.request_tablet_deletion(book_id, st.store.now().saturating_mul(1000)).await?;
+        } else if doc.get(REMOVED_FIELD).is_none() {
+            // libreboox's own removal writes `status` 1 with its field and forgets the book under
+            // the work lock; a record of that kind is a retry's, not the tablet's trash.
+            st.store.set_tablet_trash(book_id, trash_at).await?;
         }
         return Ok(());
     }
-    if !live {
-        // A book the tablet uploaded and then deleted: its objects in libreboox's store go too.
+    if gone {
+        // A book the tablet uploaded and then deleted for good: its objects here go too.
         if st.store.tablet_book(book_id).await?.is_some() {
             crate::boox::oss::delete_own_prefix(st, &format!("{uid}/reader/{book_id}/")).await?;
         }
@@ -116,6 +127,7 @@ async fn apply(st: &AppState, uid: &str, doc: &Value) -> Result<(), Error> {
             updated_at: at("updatedAt"),
             stored: stored.is_some(),
             hash_tag: doc["hashTag"].as_str().filter(|t| !t.is_empty()).map(str::to_owned),
+            trash_at,
         })
         .await
 }

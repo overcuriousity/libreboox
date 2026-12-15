@@ -213,8 +213,9 @@ async fn get_doc(State(st): St, Path((db, id)): Path<(String, String)>) -> Respo
         return r;
     }
     match st.1.lock().unwrap().docs.get(&id) {
-        Some(d) => Json(d.clone()).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response(),
+        // As Sync Gateway: a deleted document answers 404 (only the changes feed shows it).
+        Some(d) if d["_deleted"].as_bool() != Some(true) => Json(d.clone()).into_response(),
+        _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response(),
     }
 }
 

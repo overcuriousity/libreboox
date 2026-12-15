@@ -1,0 +1,77 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT (SELECT COUNT(*) FROM library_book) AS \"a!: i64\",\n                      (SELECT COALESCE(MAX(updated_at), 0) FROM library_book) AS \"b!: i64\",\n                      (SELECT COALESCE(SUM(uploaded), 0) FROM library_book) AS \"c!: i64\",\n                      (SELECT COUNT(*) FROM tablet_book WHERE stored = 1) AS \"d!: i64\",\n                      (SELECT COALESCE(MAX(updated_at), 0) FROM tablet_book) AS \"e!: i64\",\n                      (SELECT COUNT(*) FROM tablet_book WHERE sha256 IS NOT NULL) AS \"f!: i64\",\n                      (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) + 2 * COALESCE(SUM(tablet), 0) FROM library_book_removal) AS \"g!: i64\",\n                      (SELECT COUNT(*) FROM library_hidden) AS \"h!: i64\",\n                      (SELECT COUNT(tablet_trash_at) FROM library_book)\n                        + (SELECT COUNT(trash_at) FROM tablet_book) AS \"i!: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "name": "a!: i64",
+        "ordinal": 0,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "b!: i64",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "c!: i64",
+        "ordinal": 2,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "d!: i64",
+        "ordinal": 3,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "e!: i64",
+        "ordinal": 4,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "f!: i64",
+        "ordinal": 5,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "g!: i64",
+        "ordinal": 6,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "h!: i64",
+        "ordinal": 7,
+        "type_info": "Integer",
+        "origin": "Expression"
+      },
+      {
+        "name": "i!: i64",
+        "ordinal": 8,
+        "type_info": "Integer",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Right": 0
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "43d09c11b8032bf870954aeab79d2e8ba80f162908581689b21e729632125b18"
+}

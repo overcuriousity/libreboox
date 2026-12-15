@@ -67,6 +67,8 @@ pub struct CatalogBook {
     pub account: String,
     pub path: String,
     pub created_at: i64,
+    /// The tablet moved the book to its Library's trash (`status` 1, not deleted).
+    pub tablet_trash: bool,
 }
 
 /// [`CatalogBook::source`] of a book a tablet uploaded.
@@ -87,6 +89,8 @@ pub struct TabletBook {
     pub stored: bool,
     /// The record's `hashTag` (the BOOX fingerprint).
     pub hash_tag: Option<String>,
+    /// When the record was seen in the tablet's trash (`status` 1), Unix ms.
+    pub trash_at: Option<i64>,
 }
 
 /// A content hash the mirror does not publish (a deleted book, listed under Deleted), with the name it had.
@@ -448,14 +452,14 @@ impl Store {
             r#"SELECT book_id AS "book_id!", name AS "name!", size AS "size!", source AS "source!", state AS "state!",
                       uploaded AS "uploaded!: bool",
                       account AS "account!", path AS "path!",
-                      created_at AS "created_at!"
+                      created_at AS "created_at!", trash AS "tablet_trash!: bool"
                FROM (SELECT b.book_id, b.name, b.size, b.source, b.state, b.uploaded,
-                            b.account, b.path, b.created_at, b.name_fold
+                            b.account, b.path, b.created_at, b.name_fold, b.tablet_trash_at IS NOT NULL AS trash
                      FROM library_book b WHERE NOT EXISTS
                        (SELECT 1 FROM library_book_removal r WHERE r.book_id = b.book_id AND r.orphan = 0)
                      UNION ALL
                      SELECT t.book_id, t.name, t.size, 'tablet', 'published', 0, '', '', t.created_at,
-                            t.name_fold
+                            t.name_fold, t.trash_at IS NOT NULL
                      FROM tablet_book t WHERE t.stored = 1 AND (t.sha256 IS NULL OR (
                        NOT EXISTS (SELECT 1 FROM library_book b WHERE b.sha256 = t.sha256)
                        AND NOT EXISTS (SELECT 1 FROM tablet_book o WHERE o.stored = 1 AND o.sha256 = t.sha256
@@ -492,12 +496,13 @@ impl Store {
         let fold = fold(&t.name);
         sqlx::query!(
             "INSERT INTO tablet_book (doc_id, book_id, name, size, ext, oss_key, created_at, updated_at, name_fold,
-               stored, hash_tag)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               stored, hash_tag, trash_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(doc_id) DO UPDATE SET book_id = excluded.book_id, name = excluded.name, size = excluded.size,
                ext = excluded.ext, oss_key = excluded.oss_key, created_at = excluded.created_at,
                updated_at = excluded.updated_at, name_fold = excluded.name_fold, stored = excluded.stored,
-               hash_tag = excluded.hash_tag,
+               hash_tag = excluded.hash_tag, trash_at = CASE WHEN excluded.trash_at IS NULL THEN NULL
+                 ELSE COALESCE(tablet_book.trash_at, excluded.trash_at) END,
                sha256 = CASE WHEN tablet_book.oss_key = excluded.oss_key AND excluded.stored = 1
                              THEN tablet_book.sha256 END",
             t.doc_id,
@@ -510,7 +515,8 @@ impl Store {
             t.updated_at,
             fold,
             t.stored,
-            t.hash_tag
+            t.hash_tag,
+            t.trash_at
         )
         .execute(self.pool())
         .await
@@ -576,6 +582,33 @@ impl Store {
         .await
         .map_err(OcError::from)?;
         Ok(())
+    }
+
+    /// The tablet moved a book of libreboox's to its trash (`Some(when)`, Unix ms; an earlier time
+    /// is kept) or restored it from there (`None`).
+    pub async fn set_tablet_trash(&self, book_id: &str, at: Option<i64>) -> Result<(), Error> {
+        sqlx::query!(
+            "UPDATE library_book SET tablet_trash_at = CASE WHEN ?2 IS NULL THEN NULL
+               ELSE COALESCE(tablet_trash_at, ?2) END WHERE book_id = ?1",
+            book_id,
+            at
+        )
+        .execute(self.pool())
+        .await
+        .map_err(OcError::from)?;
+        Ok(())
+    }
+
+    /// The listed books in the tablet's trash (both libreboox's and the tablet's own uploads).
+    pub async fn tablet_trash_count(&self) -> Result<i64, Error> {
+        sqlx::query_scalar!(
+            r#"SELECT (SELECT COUNT(*) FROM library_book b WHERE b.tablet_trash_at IS NOT NULL AND NOT EXISTS
+                      (SELECT 1 FROM library_book_removal r WHERE r.book_id = b.book_id AND r.orphan = 0))
+                    + (SELECT COUNT(*) FROM tablet_book WHERE stored = 1 AND trash_at IS NOT NULL) AS "n!: i64""#
+        )
+        .fetch_one(self.pool())
+        .await
+        .map_err(|e| OcError::from(e).into())
     }
 
     /// Undo: false when no Delete of the owner's waits for that book (the tablet's cannot be
@@ -745,7 +778,7 @@ impl Store {
         sqlx::query_as!(
             TabletBook,
             r#"SELECT doc_id AS "doc_id!", book_id, name, size, ext, oss_key, created_at, updated_at,
-                      stored AS "stored: bool", hash_tag
+                      stored AS "stored: bool", hash_tag, trash_at
                FROM tablet_book WHERE book_id = ? AND stored = 1 LIMIT 1"#,
             book_id
         )
@@ -863,7 +896,7 @@ impl Store {
         sqlx::query_as!(
             TabletBook,
             r#"SELECT doc_id AS "doc_id!", book_id, name, size, ext, oss_key, created_at, updated_at,
-                      stored AS "stored: bool", hash_tag
+                      stored AS "stored: bool", hash_tag, trash_at
                FROM tablet_book WHERE sha256 = ? AND stored = 1 ORDER BY created_at, doc_id LIMIT 1"#,
             sha
         )
@@ -877,7 +910,7 @@ impl Store {
         sqlx::query_as!(
             TabletBook,
             r#"SELECT doc_id AS "doc_id!", book_id, name, size, ext, oss_key, created_at, updated_at,
-                      stored AS "stored: bool", hash_tag
+                      stored AS "stored: bool", hash_tag, trash_at
                FROM tablet_book WHERE hash_tag = ? AND stored = 1 ORDER BY created_at, doc_id LIMIT 1"#,
             tag
         )
@@ -999,12 +1032,14 @@ impl Store {
                       (SELECT COALESCE(MAX(updated_at), 0) FROM tablet_book) AS "e!: i64",
                       (SELECT COUNT(*) FROM tablet_book WHERE sha256 IS NOT NULL) AS "f!: i64",
                       (SELECT COUNT(*) + COALESCE(SUM(claimed), 0) + 2 * COALESCE(SUM(tablet), 0) FROM library_book_removal) AS "g!: i64",
-                      (SELECT COUNT(*) FROM library_hidden) AS "h!: i64""#
+                      (SELECT COUNT(*) FROM library_hidden) AS "h!: i64",
+                      (SELECT COUNT(tablet_trash_at) FROM library_book)
+                        + (SELECT COUNT(trash_at) FROM tablet_book) AS "i!: i64""#
         )
         .fetch_one(self.pool())
         .await
         .map_err(OcError::from)?;
-        Ok(format!("{}.{}.{}.{}.{}.{}.{}.{}", r.a, r.b, r.c, r.d, r.e, r.f, r.g, r.h))
+        Ok(format!("{}.{}.{}.{}.{}.{}.{}.{}.{}", r.a, r.b, r.c, r.d, r.e, r.f, r.g, r.h, r.i))
     }
 }
 
