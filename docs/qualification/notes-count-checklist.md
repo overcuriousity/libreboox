@@ -4,6 +4,8 @@ The **Notes** row of the Integrations overview ([guide](../guide.md) section 15)
 
 **How:** do the action, then note the result: `confirmed`, or `differs:` and a note.
 
+**Status (2026-12-15):** passed: the count matches (2026-12-14). Open: a new notebook, the trash, and the not-synced warning.
+
 ## What the design rests on
 
 Read on 2026-12-14 (tablet a2655c9a), column names and numbers only.

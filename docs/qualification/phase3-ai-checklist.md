@@ -8,6 +8,8 @@ The AI shapes come from static research. Each row below is checked on the tablet
 
 **How:** do the action on the tablet, then look in `<data_dir>/ai-capture/<day>.jsonl` for lines with the route shown (`"route":"…"`; `from_tablet` is the request, `to_tablet` the answer). Result: `confirmed`, or `differs:` and a note.
 
+**Status (2026-12-15):** no row has been checked on the tablet yet; every AI route stays `done, tablet: pending`.
+
 Marks: **inferred** follows from the code's shapes but was never seen; **guess** is libreboox's choice.
 
 ## Chat (`sendMessageWithStream`)
