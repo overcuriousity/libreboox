@@ -447,7 +447,7 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 |---|---|---|
 | AI chat (reader "ask", notes "writing", dictionary "asking") | chat, or the picked tablet model | Answers stream. libreboox sends the tablet a keepalive every 20 s, so a slow model does not time out; 50 s with nothing at all from the endpoint ends the answer with "The AI endpoint did not answer." |
 | Reading assistant | chat; images for a photographed page | Up to 3 follow-up questions. |
-| Translation (provider Volcengine, in the reader and the dictionary) | translation | At most 50 texts per call. |
+| Translation (provider ONYX, in the reader and the dictionary) | translation | At most 50 texts per call. |
 | Book summary | summary | EPUB, PDF, TXT only (no MOBI, AZW3, DJVU, scanned PDFs). See below. |
 | Meeting minutes | minutes (a vision model: it reads the handwritten pages) | Three options: Summary, To-dos, Decisions. |
 | Transcription of recordings | transcription | At most 100 MiB per recording; at most 3 waiting. |

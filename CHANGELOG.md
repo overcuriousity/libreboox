@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Fixed
 
+- Translation: the tablet's ONYX translation never reached libreboox. Before translating, the tablet checks its quota for the engine (`userPowers/useinfo`, tag `FY`, target `feishuFY`); libreboox answered with target `FY`, so the tablet found no quota and stopped without a request. It now answers with target `feishuFY`.
 - Book summary: the settings document the tablet reads (`aliyunAI` in Sync Gateway) now carries its `content` in the tablet's cloud-config format. The tablet decrypts every such `content` before reading it (found in the vendor code), so the plain JSON libreboox wrote made its lookup fail and the summary could never reach libreboox. The format carries its own key: it hides nothing, the tablet just requires it.
 
 ## [2026.12.17] - 2026-12-15
