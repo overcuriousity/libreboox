@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Fixed
+
+- Book summary: the settings document the tablet reads (`aliyunAI` in Sync Gateway) now carries its `content` in the tablet's cloud-config format. The tablet decrypts every such `content` before reading it (found in the vendor code), so the plain JSON libreboox wrote made its lookup fail and the summary could never reach libreboox. The format carries its own key: it hides nothing, the tablet just requires it.
+
 ## [2026.12.17] - 2026-12-15
 
 ### Changed

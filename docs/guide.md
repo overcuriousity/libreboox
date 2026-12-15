@@ -459,7 +459,7 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 **Stays off:** live dictation, text-to-speech and cloud OCR (phase 5: they call third parties directly); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
 
 **Book summary.**
-- The tablet uploads the book to libreboox with its own key, the files key. It is the only secret the tablet gets: libreboox puts it in the `aliyunAI` document in Sync Gateway (channels of your uid, which every enrolled tablet reads). Revoking a device replaces the key.
+- The tablet uploads the book to libreboox with its own key, the files key. It is the only secret the tablet gets: libreboox puts it in the `aliyunAI` document in Sync Gateway (in the format the tablet requires, which carries its own key, so treat it as readable; channels of your uid, which every enrolled tablet reads). Revoking a device replaces the key.
 - Uploads: at most 128 MiB each and 2 GiB in all; when full the tablet gets "libreboox has no room for more books." Old books go after 7 days.
 - The text is read in a separate process limited to 1 GiB of memory and 120 s. A book longer than about 1.9 million characters is refused ("This book is too long to summarise.").
 

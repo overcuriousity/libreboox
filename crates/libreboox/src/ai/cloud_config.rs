@@ -11,9 +11,17 @@
 //! ([`publish_soon`]) and after a device revoke rotates the key ([`rotate_key`]). With the book
 //! summary not set up the document is off: `configStatus` 0, `active` 0, `content` `"{}"`.
 //! Publishing never logs the key, the document or its URL.
+//!
+//! The tablet decrypts every cloud-config `content` before it reads it
+//! (`OnyxEncryptUtils.decryptCloudConfig`, proven from the vendor code): plain JSON there makes
+//! its query fail. So `content` is always [`seal`]ed. The format (Android 7+, AES-256-CBC, no
+//! padding) carries its own key, so it hides nothing: it is only what the tablet reads.
 
 use std::time::Duration;
 
+use aes::Aes256;
+use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
+use rand::RngExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -64,7 +72,71 @@ fn set_up(st: &AppState) -> bool {
     st.settings.current().ai.model_for(Feature::Summary).is_some()
 }
 
-/// The document as it should be now, without times.
+/// `plain` in the tablet's cloud-config format: lowercase hex of a little-endian `u32` tail
+/// length, then chunks of a little-endian `u32` index (from 0) and 32 bytes. The chunks in index
+/// order hold the 32-byte key, the 16-byte IV, the AES-256-CBC ciphertext of `plain` padded with
+/// spaces to whole blocks (JSON ignores them), then `tail` filler bytes up to a whole chunk.
+pub fn seal(plain: &str) -> String {
+    let mut rng = rand::rng();
+    let (mut key, mut iv) = ([0u8; 32], [0u8; 16]);
+    rng.fill(&mut key);
+    rng.fill(&mut iv);
+    let mut data = plain.as_bytes().to_vec();
+    data.resize(data.len().div_ceil(16).max(1) * 16, b' ');
+    let cipher = Aes256::new(&key.into());
+    let mut payload = [key.as_slice(), iv.as_slice()].concat();
+    let mut prev = iv;
+    for chunk in data.as_chunks::<16>().0 {
+        let mut block = aes::Block::from(std::array::from_fn::<u8, 16, _>(|i| chunk[i] ^ prev[i]));
+        cipher.encrypt_block(&mut block);
+        prev.copy_from_slice(&block);
+        payload.extend_from_slice(&block);
+    }
+    let tail = (32 - payload.len() % 32) % 32;
+    let mut filler = vec![0u8; tail];
+    rng.fill(filler.as_mut_slice());
+    payload.extend_from_slice(&filler);
+    let mut out = (tail as u32).to_le_bytes().to_vec();
+    for (i, part) in payload.as_chunks::<32>().0.iter().enumerate() {
+        out.extend_from_slice(&(i as u32).to_le_bytes());
+        out.extend_from_slice(part);
+    }
+    hex::encode(out)
+}
+
+/// What the tablet reads from a [`seal`]ed `content` (trailing spaces removed); `None` when it
+/// is not in that format.
+pub fn open(sealed: &str) -> Option<String> {
+    let raw = hex::decode(sealed).ok()?;
+    let tail = usize::try_from(u32::from_le_bytes(raw.get(..4)?.try_into().ok()?)).ok()?;
+    let chunks = raw.get(4..)?;
+    if chunks.is_empty() || chunks.len() % 36 != 0 {
+        return None;
+    }
+    let mut parts: Vec<(u32, &[u8])> =
+        chunks.as_chunks::<36>().0.iter().map(|c| (u32::from_le_bytes([c[0], c[1], c[2], c[3]]), &c[4..])).collect();
+    parts.sort_by_key(|(i, _)| *i);
+    if parts.iter().enumerate().any(|(n, (i, _))| usize::try_from(*i).ok() != Some(n)) {
+        return None;
+    }
+    let payload: Vec<u8> = parts.iter().flat_map(|(_, p)| p.iter().copied()).collect();
+    let body = payload.len().checked_sub(48 + tail).filter(|n| n % 16 == 0)?;
+    let (key, rest) = payload.split_at(32);
+    let (iv, rest) = rest.split_at(16);
+    let cipher = Aes256::new(&<[u8; 32]>::try_from(key).ok()?.into());
+    let mut prev: [u8; 16] = iv.try_into().ok()?;
+    let mut plain = Vec::with_capacity(body);
+    for chunk in rest[..body].as_chunks::<16>().0 {
+        let mut block = aes::Block::from(*chunk);
+        cipher.decrypt_block(&mut block);
+        plain.extend(block.iter().zip(prev.iter()).map(|(b, p)| b ^ p));
+        prev = *chunk;
+    }
+    let text = String::from_utf8(plain).ok()?;
+    Some(text.trim_end_matches(' ').to_owned())
+}
+
+/// The document as it should be now, without times; `content` still plain.
 async fn document(st: &AppState) -> Result<Value, Error> {
     let uid = st.store.uid().to_owned();
     let lang = crate::boox::cluster::cluster(&st.cfg, &uid, &st.store.bucket())["lang"].clone();
@@ -94,11 +166,20 @@ pub async fn publish(st: &AppState) -> Result<(), Error> {
     let mut doc = document(st).await?;
     let id = doc_id(st.store.uid());
     let old = st.gateway.get_doc(&id).await?;
-    let same =
-        old.as_ref().is_some_and(|o| doc.as_object().is_some_and(|d| d.iter().all(|(k, v)| o.get(k) == Some(v))));
+    // `content` is compared as the tablet reads it: each seal is different.
+    let same = old.as_ref().is_some_and(|o| {
+        doc.as_object().is_some_and(|d| {
+            d.iter().all(|(k, v)| match k.as_str() {
+                "content" => o[k].as_str().and_then(open).as_deref() == v.as_str(),
+                _ => o.get(k) == Some(v),
+            })
+        })
+    });
     if same {
         return Ok(());
     }
+    let sealed = seal(doc["content"].as_str().unwrap_or("{}"));
+    doc["content"] = json!(sealed);
     let now = st.store.now().saturating_mul(1000);
     let created = old.as_ref().and_then(|o| o["createdAt"].as_i64()).unwrap_or(now);
     if let Some(d) = doc.as_object_mut() {
@@ -186,7 +267,25 @@ mod tests {
     }
 
     fn content(doc: &Value) -> Value {
-        serde_json::from_str(doc["content"].as_str().unwrap()).unwrap()
+        serde_json::from_str(&open(doc["content"].as_str().unwrap()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn seal_round_trips_in_the_tablets_format() {
+        for plain in ["{}", "{\"baseUrl\":\"https://x/\"}", &"é".repeat(40), &"a".repeat(64)] {
+            let sealed = seal(plain);
+            assert!(sealed.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+            let raw = hex::decode(&sealed).unwrap();
+            assert_eq!((raw.len() - 4) % 36, 0, "whole chunks");
+            let tail = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
+            let payload = (raw.len() - 4) / 36 * 32;
+            assert_eq!((payload - 48 - tail) % 16, 0, "whole blocks");
+            assert!(payload - 48 - tail >= plain.len());
+            assert_eq!(open(&sealed).as_deref(), Some(plain));
+            assert_ne!(seal(plain), sealed, "a fresh key each time");
+        }
+        assert_eq!(open("{}"), None);
+        assert_eq!(open(""), None);
     }
 
     #[tokio::test]
@@ -228,7 +327,7 @@ mod tests {
         publish(&st).await.unwrap();
         let doc = fake.doc(&doc_id(st.store.uid())).unwrap();
         assert_eq!((doc["configStatus"].clone(), doc["active"].clone()), (json!(0), json!(0)));
-        assert_eq!(doc["content"], "{}");
+        assert_eq!(content(&doc), json!({}));
         assert_eq!(st.store.secret(AI_FILES_KEY).await.unwrap(), None, "no key without the summary");
         // Set up, then off again: the published document follows, keeping its createdAt.
         set_up_summary(&st).await;
@@ -244,7 +343,7 @@ mod tests {
             .unwrap();
         publish(&st).await.unwrap();
         let off = fake.doc(&doc_id(st.store.uid())).unwrap();
-        assert_eq!((off["configStatus"].clone(), off["content"].clone()), (json!(0), json!("{}")));
+        assert_eq!((off["configStatus"].clone(), content(&off)), (json!(0), json!({})));
         assert_eq!(off["createdAt"], doc["createdAt"]);
         assert_eq!(off["_rev"], "3-fake");
     }
