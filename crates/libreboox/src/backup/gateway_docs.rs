@@ -46,6 +46,12 @@ pub async fn export_to(gw: &Client, out: &Path) -> Result<u64, Error> {
 
 /// Imports the documents of `path` in batches; returns how many.
 pub async fn import_from(gw: &Client, path: &Path) -> Result<u64, Error> {
+    import_batched(gw, path, BATCH_DOCS, BATCH_BYTES).await
+}
+
+/// [`import_from`] with its limits given: a batch holds at most `max_docs` documents and, unless it
+/// is one document alone, `max_bytes` of JSON.
+pub async fn import_batched(gw: &Client, path: &Path, max_docs: usize, max_bytes: usize) -> Result<u64, Error> {
     let mut lines = BufReader::new(File::open(path).await.map_err(io("opened"))?).lines();
     let (mut batch, mut bytes, mut count) = (Vec::new(), 0usize, 0u64);
     while let Some(line) = lines.next_line().await.map_err(io("read"))? {
@@ -54,14 +60,14 @@ pub async fn import_from(gw: &Client, path: &Path) -> Result<u64, Error> {
         }
         let doc: Value = serde_json::from_str(&line)
             .map_err(|_| Error::Config("The Gateway documents file holds a line that is not a document.".into()))?;
-        bytes += line.len();
-        batch.push(doc);
-        count += 1;
-        if batch.len() >= BATCH_DOCS || bytes >= BATCH_BYTES {
+        if !batch.is_empty() && (batch.len() >= max_docs || bytes + line.len() > max_bytes) {
             gw.import_docs(&batch).await?;
             batch.clear();
             bytes = 0;
         }
+        bytes += line.len();
+        batch.push(doc);
+        count += 1;
     }
     gw.import_docs(&batch).await?;
     Ok(count)

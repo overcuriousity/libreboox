@@ -144,3 +144,102 @@ async fn replace_with_leaves_exactly_the_imported_documents() {
     assert_eq!(revs(&gw).await, want);
     assert!(target.doc("A").is_none());
 }
+
+#[tokio::test]
+async fn referenced_files_names_each_file_once_and_refuses_paths_that_leave_the_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).await.unwrap();
+    let p = store.pool();
+    for n in ["a.png", "b.png"] {
+        sqlx::query("INSERT INTO template_file (name, file, size, md5, uploaded_at) VALUES (?, 'same', 1, 'm', 1)")
+            .bind(n)
+            .execute(p)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO blob (key, file) VALUES ('k', 'ab/abcdef')").execute(p).await.unwrap();
+    let out = dir.path().join("snap.sqlite");
+    snapshot::snapshot(&store, &out).await.unwrap();
+    let got = snapshot::referenced_files(&out).await.unwrap();
+    assert_eq!(got.iter().filter(|f| f.archive == "files/templates/same").count(), 1);
+    assert!(got.iter().any(|f| f.archive == "files/blobs/ab/abcdef"));
+
+    for bad in ["../../etc/passwd", "/etc/passwd", "a/../../b", ""] {
+        for (table, sql) in [
+            ("blob", "UPDATE blob SET file = ?"),
+            ("template_file", "UPDATE template_file SET file = ?"),
+            ("template_file", "UPDATE template_file SET replaced_file = ?"),
+        ] {
+            let case = tempfile::tempdir().unwrap();
+            let st = Store::open(case.path()).await.unwrap();
+            sqlx::query("INSERT INTO blob (key, file) VALUES ('k', 'ok')").execute(st.pool()).await.unwrap();
+            sqlx::query("INSERT INTO template_file (name, file, size, md5, uploaded_at) VALUES ('t', 'ok', 1, 'm', 1)")
+                .execute(st.pool())
+                .await
+                .unwrap();
+            sqlx::query(sql).bind(bad).execute(st.pool()).await.unwrap();
+            let snap = case.path().join("s.sqlite");
+            snapshot::snapshot(&st, &snap).await.unwrap();
+            let err = snapshot::referenced_files(&snap).await.unwrap_err().to_string();
+            assert!(err.contains(table) && !err.contains("passwd"), "{bad:?} in {sql}: {err}");
+        }
+    }
+    let case = tempfile::tempdir().unwrap();
+    let st = Store::open(case.path()).await.unwrap();
+    sqlx::query("INSERT INTO ai_file (id, name, size, md5, file, created_at) VALUES ('a', 'n', 1, 'm', '../x', 1)")
+        .execute(st.pool())
+        .await
+        .unwrap();
+    let snap = case.path().join("s.sqlite");
+    snapshot::snapshot(&st, &snap).await.unwrap();
+    assert!(snapshot::referenced_files(&snap).await.unwrap_err().to_string().contains("ai_file"));
+}
+
+#[tokio::test]
+async fn a_failed_snapshot_leaves_no_copy_of_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = Owner::new(dir.path(), true).await;
+    let out = dir.path().join("snap.sqlite");
+    // VACUUM INTO makes the full copy; the emptying step then fails on a table that cannot be deleted from.
+    sqlx::query("VACUUM INTO ?").bind(out.to_str().unwrap()).execute(o.st.store.pool()).await.unwrap();
+    let mut c = sqlx::sqlite::SqliteConnectOptions::new().filename(&out);
+    c = c.create_if_missing(false);
+    let pool = sqlx::SqlitePool::connect_with(c).await.unwrap();
+    sqlx::query("CREATE TABLE boom (x)").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO boom VALUES (1)").execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER no_delete BEFORE DELETE ON boom BEGIN SELECT RAISE(ABORT, 'no'); END")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert!(snapshot::empty_or_remove(&out, &["oc_users", "boom"]).await.is_err());
+    assert!(!out.exists());
+}
+
+#[tokio::test]
+async fn import_batches_split_at_the_document_count_and_at_the_byte_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("docs.jsonl");
+    let mut lines = String::new();
+    for i in 0..5 {
+        lines
+            .push_str(&json!({"_id": format!("d{i}"), "_rev": "1-a", "user": "u", "pad": "x".repeat(100)}).to_string());
+        lines.push('\n');
+    }
+    std::fs::write(&file, &lines).unwrap();
+    let bulk = |f: &FakeGateway| f.calls().iter().filter(|c| c.ends_with("_bulk_docs")).count();
+
+    let by_count = FakeGateway::start("neocloud").await;
+    gateway_docs::import_batched(&client(&by_count), &file, 2, usize::MAX).await.unwrap();
+    assert_eq!(bulk(&by_count), 3);
+
+    let line = lines.lines().next().unwrap().len();
+    let by_bytes = FakeGateway::start("neocloud").await;
+    gateway_docs::import_batched(&client(&by_bytes), &file, 100, line * 2 + 1).await.unwrap();
+    assert_eq!(bulk(&by_bytes), 3);
+
+    let alone = FakeGateway::start("neocloud").await;
+    assert_eq!(gateway_docs::import_batched(&client(&alone), &file, 100, 10).await.unwrap(), 5);
+    assert_eq!(bulk(&alone), 5, "an oversized document travels alone");
+    assert!(alone.doc("d4").is_some());
+}
