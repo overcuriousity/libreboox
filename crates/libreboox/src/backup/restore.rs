@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 
 use axum::body::Bytes;
 use axum::http::StatusCode;
@@ -19,6 +20,7 @@ use tokio::io::AsyncWriteExt;
 
 use super::FORMAT;
 use super::archive::{Header, Manifest};
+use super::gateway_docs;
 use crate::app::AppState;
 
 /// The largest backup the upload route takes.
@@ -224,6 +226,80 @@ async fn stage<E: std::fmt::Display>(
     }
     held.armed = false;
     Ok(summary(&header, &manifest))
+}
+
+/// Part 2: replaces the Gateway documents with the staged backup's, marks the restore ready and
+/// asks the process to restart (`main` exits on `restart`). On success the restore lock stays held
+/// until the process exits. A failure puts the previous documents back and changes nothing.
+pub async fn start(st: &AppState, confirm: &str) -> Result<(), RestoreError> {
+    if confirm != "restore" {
+        return Err(refused("Type restore to confirm."));
+    }
+    let data_dir = st.store.data_dir().to_path_buf();
+    if staged(&data_dir).is_none() {
+        return Err(refused("There is no checked backup to restore. Upload it again."));
+    }
+    let guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
+    st.backup.restoring.store(true, Ordering::SeqCst);
+    match swap_gateway(st, &data_dir).await {
+        Ok(()) => {
+            *st.backup.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guard);
+            st.backup.restart.notify_one();
+            Ok(())
+        }
+        Err(e) => {
+            st.backup.restoring.store(false, Ordering::SeqCst);
+            drop(guard);
+            Err(e)
+        }
+    }
+}
+
+/// Steps 2 and 3 of the restore: export, remove the device users, replace, mark `ready`. On an
+/// error the restore directory holds no `ready` and no `previous-gateway.jsonl`.
+async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError> {
+    let root = dir(data_dir);
+    let (previous, ready) = (root.join("previous-gateway.jsonl"), root.join("ready"));
+    let stopped = |e: &dyn std::fmt::Display| {
+        RestoreError::Gateway(format!("Restore stopped while writing the synced documents: {e}. Nothing was changed."))
+    };
+    let prepared = async {
+        gateway_docs::export_to(&st.gateway, &previous).await?;
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM device")
+            .fetch_all(st.store.pool())
+            .await
+            .map_err(|_| crate::error::Error::Config("The devices could not be read.".into()))?;
+        for id in ids {
+            st.gateway.delete_user(&crate::gateway::principal(&id)).await?;
+        }
+        Ok::<_, crate::error::Error>(())
+    }
+    .await;
+    if let Err(e) = prepared {
+        let _ = tokio::fs::remove_file(&previous).await;
+        return Err(stopped(&e));
+    }
+    let replaced = async {
+        gateway_docs::replace_with(&st.gateway, &root.join("staged/gateway/docs.jsonl")).await?;
+        tokio::fs::write(&ready, b"")
+            .await
+            .map_err(|_| crate::error::Error::Config("The restore marker could not be written.".into()))
+    }
+    .await;
+    if let Err(e) = replaced {
+        let _ = tokio::fs::remove_file(&ready).await;
+        return match gateway_docs::replace_with(&st.gateway, &previous).await {
+            Ok(_) => {
+                let _ = tokio::fs::remove_file(&previous).await;
+                Err(stopped(&e))
+            }
+            // The copy stays: it is all that is left of the old documents.
+            Err(back) => Err(RestoreError::Gateway(format!(
+                "Restore stopped while writing the synced documents: {e}. Putting the previous documents back failed too: {back}."
+            ))),
+        };
+    }
+    Ok(())
 }
 
 /// Bytes the server may still write to the data directory's file system; `None` if unknown.

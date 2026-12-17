@@ -1,11 +1,14 @@
 //! The Backup tab: download the whole server as one archive.
 
+use std::sync::atomic::Ordering;
+
 use askama::Template;
+use axum::Form;
 use axum::Router;
 use axum::extract::multipart::MultipartRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, State};
-use axum::http::HeaderMap;
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use oc_kit::ui::{Html, HxAttrs, TypedConfirm};
@@ -22,6 +25,8 @@ pub fn routes() -> Router<AppState> {
         .route("/backup/download", get(download))
         .route(UPLOAD, post(upload).layer(DefaultBodyLimit::disable()))
         .route("/backup/restore/cancel", post(cancel))
+        .route("/backup/restore/start", post(start))
+        .route("/backup/restore/state", get(state))
 }
 
 /// The restore upload route, for the body limit (`app::build`).
@@ -80,13 +85,25 @@ fn staged_block(s: Option<&Summary>) -> Html {
     })
 }
 
+/// What `#restore-staged` holds: the restoring block while a restore runs or waits for the
+/// restart, else the staged backup, if any.
+fn restore_part(st: &AppState) -> Html {
+    let data_dir = st.store.data_dir();
+    if st.backup.restoring.load(Ordering::SeqCst) || data_dir.join("restore/ready").exists() {
+        return Html::render(&Restoring);
+    }
+    staged_block(restore::staged(data_dir).as_ref())
+}
+
+/// The block shown after the restore started: it polls `/backup/restore/state`.
+#[derive(Template)]
+#[template(path = "backup_restoring.html")]
+struct Restoring;
+
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     let (_, blobs) = st.store.blob_totals().await?;
     let db = std::fs::metadata(st.store.data_dir().join("libreboox.sqlite")).map_or(0, |m| m.len() as i64);
-    let body = Html::render(&BackupPage {
-        size: size(blobs + db),
-        staged: staged_block(restore::staged(st.store.data_dir()).as_ref()),
-    });
+    let body = Html::render(&BackupPage { size: size(blobs + db), staged: restore_part(&st) });
     Ok(everyday(&ctx, "/backup", "Backup", body).into_response())
 }
 
@@ -133,4 +150,25 @@ async fn cancel(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Resto
     let _guard = st.backup.running.try_lock().map_err(|_| RestoreError::Busy)?;
     restore::discard(st.store.data_dir());
     Ok(Html::raw("").into_response())
+}
+
+#[derive(serde::Deserialize)]
+struct StartForm {
+    /// The word typed into the confirmation.
+    #[serde(default)]
+    name: String,
+}
+
+async fn start(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<StartForm>) -> Result<Response, RestoreError> {
+    restore::start(&st, &f.name).await?;
+    // Errors land in `#backup-restore-error`; the restoring block takes the place of the staged one.
+    Ok(([("hx-retarget", "#restore-staged"), ("hx-reswap", "innerHTML")], Html::render(&Restoring)).into_response())
+}
+
+/// Polled by the restoring block: it answers the block while the restore runs or waits for the
+/// restart, and the normal page part when there is none.
+async fn state(State(st): State<AppState>, _ctx: Ctx) -> Response {
+    let mut res = restore_part(&st).into_response();
+    res.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
 }

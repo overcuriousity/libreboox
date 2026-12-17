@@ -34,7 +34,7 @@ pub struct FakeState {
     pub docs: BTreeMap<String, Value>,
     /// The sequence of each document's last write (`_changes`).
     pub seqs: BTreeMap<String, u64>,
-    /// `_bulk_docs` answers `503` once this many calls have succeeded (`None`: never).
+    /// `_bulk_docs` answers `503` once, after this many calls have succeeded (`None`: never).
     pub fail_after_imports: Option<usize>,
     imports: usize,
     next: u64,
@@ -298,6 +298,8 @@ async fn bulk_docs(State(st): St, Path(db): Path<String>, Json(body): Json<Value
     }
     let mut s = st.1.lock().unwrap();
     if s.fail_after_imports.is_some_and(|n| s.imports >= n) {
+        // One refusal only: the call that puts the old documents back must get through.
+        s.fail_after_imports = None;
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "fake failure"}))).into_response();
     }
     if body["new_edits"] != json!(false) {

@@ -21,4 +21,7 @@ pub struct BackupState {
     pub restoring: Arc<AtomicBool>,
     /// Woken when a finished restore needs the process to restart.
     pub restart: Arc<tokio::sync::Notify>,
+    /// The lock of a restore that succeeded, kept until the process exits so nothing deletes
+    /// `restore/ready` or `previous-gateway.jsonl` in the restart window.
+    pub kept: Arc<std::sync::Mutex<Option<tokio::sync::OwnedMutexGuard<()>>>>,
 }

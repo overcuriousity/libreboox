@@ -243,7 +243,7 @@ pub fn error_kind(e: &crate::error::Error) -> &'static str {
     use crate::error::Error;
     use oc_kit::OcError;
     match e {
-        Error::Config(_) => "config",
+        Error::Config(_) | Error::Restart => "config",
         Error::Gateway(_) => "gateway",
         Error::Invalid { .. } => "invalid",
         Error::Kit(OcError::Internal(_)) => "store",

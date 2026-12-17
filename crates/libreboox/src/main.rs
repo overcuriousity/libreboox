@@ -1,5 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
@@ -76,6 +78,11 @@ async fn serve_cli(cli: Cli) -> ExitCode {
         .init();
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
+        // A non-zero code, so systemd (`Restart=on-failure`) starts the restored server.
+        Err(e @ Error::Restart) => {
+            eprintln!("{e}");
+            ExitCode::from(75)
+        }
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
@@ -149,10 +156,22 @@ async fn serve(cfg: config::Config) -> Result<(), Error> {
     tracing::info!("Listening on {bind} for {}", st.cfg.base());
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
     spawn_watchdog();
+    let restart = st.backup.restart.clone();
+    let restarting = Arc::new(AtomicBool::new(false));
+    let flag = restarting.clone();
     axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                () = shutdown() => {},
+                () = restart.notified() => {
+                    flag.store(true, Ordering::SeqCst);
+                    let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
+                },
+            }
+        })
         .await
-        .map_err(|e| Error::Kit(oc_kit::OcError::internal(e)))
+        .map_err(|e| Error::Kit(oc_kit::OcError::internal(e)))?;
+    if restarting.load(Ordering::SeqCst) { Err(Error::Restart) } else { Ok(()) }
 }
 
 fn spawn_watchdog() {
