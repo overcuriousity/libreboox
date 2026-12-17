@@ -1,7 +1,5 @@
 //! The Backup tab: download the whole server as one archive.
 
-use std::sync::atomic::Ordering;
-
 use askama::Template;
 use axum::Form;
 use axum::Router;
@@ -89,7 +87,7 @@ fn staged_block(s: Option<&Summary>) -> Html {
 /// restart, else the staged backup, if any.
 fn restore_part(st: &AppState) -> Html {
     let data_dir = st.store.data_dir();
-    if st.backup.restoring.load(Ordering::SeqCst) || data_dir.join("restore/ready").exists() {
+    if st.backup.is_restoring() || data_dir.join("restore/ready").exists() {
         return Html::render(&Restoring);
     }
     staged_block(restore::staged(data_dir).as_ref())
@@ -162,7 +160,12 @@ struct StartForm {
 async fn start(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<StartForm>) -> Result<Response, RestoreError> {
     restore::start(&st, &f.name).await?;
     // Errors land in `#backup-restore-error`; the restoring block takes the place of the staged one.
-    Ok(([("hx-retarget", "#restore-staged"), ("hx-reswap", "innerHTML")], Html::render(&Restoring)).into_response())
+    // The stale error, if an earlier try left one, goes with it.
+    let body = Html::join([
+        Html::render(&Restoring),
+        Html::raw(r#"<div id="backup-restore-error" hx-swap-oob="innerHTML"></div>"#),
+    ]);
+    Ok(([("hx-retarget", "#restore-staged"), ("hx-reswap", "innerHTML")], body).into_response())
 }
 
 /// Polled by the restoring block: it answers the block while the restore runs or waits for the

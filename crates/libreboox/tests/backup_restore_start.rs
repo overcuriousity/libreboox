@@ -96,7 +96,7 @@ async fn a_failed_import_puts_the_previous_gateway_documents_back_and_changes_no
     let res = o.post("/backup/restore/start", "name=restore").await;
     assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = text(res).await;
-    assert!(body.contains("Nothing was changed"), "{body}");
+    assert!(body.contains("are as they were"), "{body}");
     assert_eq!(ids(&fake), ["old"], "the old documents are back");
     let restore = o.data.join("restore");
     assert!(!restore.join("ready").exists());
@@ -173,4 +173,79 @@ async fn the_state_route_shows_the_restoring_block_while_ready_exists() {
     std::fs::write(o.data.join("restore/ready"), b"").unwrap();
     let busy = text(o.get("/backup/restore/state").await).await;
     assert!(busy.contains("Restoring"), "{busy}");
+}
+
+#[tokio::test]
+async fn a_dropped_request_does_not_stop_the_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (o, fake) = staged(dir.path()).await;
+    fake.delay_imports(300);
+    let gone = tokio::time::timeout(Duration::from_millis(50), o.post("/backup/restore/start", "name=restore")).await;
+    assert!(gone.is_err(), "the request was dropped while the import ran");
+    assert!(restart_asked(&o).await, "the swap still finished");
+    assert_eq!(ids(&fake), ["doc1", "doc2"]);
+    assert!(o.data.join("restore/ready").is_file());
+    assert!(o.st.backup.is_restoring());
+}
+
+#[tokio::test]
+async fn a_dropped_request_that_then_fails_still_rolls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (o, fake) = staged(dir.path()).await;
+    fake.delay_imports(300);
+    fake.fail_imports_after(0);
+    let gone = tokio::time::timeout(Duration::from_millis(50), o.post("/backup/restore/start", "name=restore")).await;
+    assert!(gone.is_err());
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(ids(&fake), ["old"]);
+    assert!(!o.st.backup.is_restoring(), "the tablets are let back in");
+    assert!(o.st.backup.running.try_lock().is_ok());
+    assert!(!o.data.join("restore/ready").exists());
+}
+
+#[tokio::test]
+async fn when_the_old_documents_cannot_be_put_back_the_copy_is_kept_and_a_new_restore_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (o, fake) = staged(dir.path()).await;
+    fake.fail_imports_after_times(0, 2);
+    let res = o.post("/backup/restore/start", "name=restore").await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(text(res).await.contains("failed too"));
+    let kept = o.data.join("restore/previous-gateway.jsonl");
+    let before = std::fs::read(&kept).unwrap();
+    assert!(String::from_utf8_lossy(&before).contains("\"old\""));
+    assert!(!o.data.join("restore/ready").exists());
+    // A second try is refused and leaves the copy alone.
+    let res = o.post("/backup/restore/start", "name=restore").await;
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(text(res).await.contains("could not put the synced documents back"));
+    assert_eq!(std::fs::read(&kept).unwrap(), before);
+    // So is cancelling or uploading again.
+    o.fragment("/backup/restore/cancel", "").await;
+    assert_eq!(std::fs::read(&kept).unwrap(), before, "cancel keeps the only copy");
+}
+
+#[tokio::test]
+async fn a_cloud_config_publish_writes_nothing_while_a_restore_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeGateway::start("neocloud").await;
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let o = Owner::with_gateway(dir.path(), &fake.url).await;
+    let before = fake.calls().len();
+    o.st.backup.begin_restore();
+    libreboox::ai::cloud_config::publish(&o.st).await.unwrap();
+    assert_eq!(fake.calls().len(), before, "no call reached the Gateway");
+}
+
+#[tokio::test]
+async fn a_library_pass_does_nothing_while_a_restore_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeGateway::start("neocloud").await;
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let o = Owner::with_gateway(dir.path(), &fake.url).await;
+    let before = fake.calls().len();
+    o.st.backup.begin_restore();
+    let r = libreboox::library::pass(&o.st).await;
+    assert_eq!(r, libreboox::library::PassReport::default());
+    assert_eq!(fake.calls().len(), before);
 }

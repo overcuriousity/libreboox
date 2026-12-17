@@ -9,7 +9,6 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 use axum::body::Bytes;
 use axum::http::StatusCode;
@@ -81,7 +80,9 @@ pub fn discard(data_dir: &Path) {
     let Ok(read) = std::fs::read_dir(dir(data_dir)) else { return };
     for e in read.flatten() {
         let name = e.file_name();
-        if name == "done.json" || name == "failed.txt" {
+        // The result of the last restore, and the only copy of the old documents if putting them
+        // back failed.
+        if name == "done.json" || name == "failed.txt" || name == "previous-gateway.jsonl" {
             continue;
         }
         let p = e.path();
@@ -229,8 +230,10 @@ async fn stage<E: std::fmt::Display>(
 }
 
 /// Part 2: replaces the Gateway documents with the staged backup's, marks the restore ready and
-/// asks the process to restart (`main` exits on `restart`). On success the restore lock stays held
-/// until the process exits. A failure puts the previous documents back and changes nothing.
+/// asks the process to restart (`main` exits on `restart`). The work runs in a task of its own that
+/// holds the restore lock and the library's work lock: a dropped request (reload, proxy timeout)
+/// does not stop it half way. On success both locks stay held until the process exits. A failure
+/// puts the previous documents back and changes nothing.
 pub async fn start(st: &AppState, confirm: &str) -> Result<(), RestoreError> {
     if confirm != "restore" {
         return Err(refused("Type restore to confirm."));
@@ -240,19 +243,32 @@ pub async fn start(st: &AppState, confirm: &str) -> Result<(), RestoreError> {
         return Err(refused("There is no checked backup to restore. Upload it again."));
     }
     let guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
-    st.backup.restoring.store(true, Ordering::SeqCst);
-    match swap_gateway(st, &data_dir).await {
-        Ok(()) => {
-            *st.backup.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(guard);
-            st.backup.restart.notify_one();
-            Ok(())
-        }
-        Err(e) => {
-            st.backup.restoring.store(false, Ordering::SeqCst);
-            drop(guard);
-            Err(e)
-        }
+    // The only copy of the old documents, left by a restore that could not put them back.
+    if dir(&data_dir).join("previous-gateway.jsonl").exists() {
+        return Err(refused(
+            "A previous restore could not put the synced documents back; they are kept in restore/previous-gateway.jsonl. Restart libreboox to retry putting them back.",
+        ));
     }
+    // Tablets are turned away and open tunnels end before the first Gateway call.
+    st.backup.begin_restore();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let st = st.clone();
+    tokio::spawn(async move {
+        let _work = st.library.lock().await;
+        let done = swap_gateway(&st, &data_dir).await;
+        let ok = done.is_ok();
+        if !ok {
+            st.backup.end_restore();
+        }
+        let _ = tx.send(done);
+        if ok {
+            st.backup.restart.notify_one();
+            // Until the process exits, nothing may take either lock.
+            let _kept = guard;
+            std::future::pending::<()>().await;
+        }
+    });
+    rx.await.map_err(|_| RestoreError::Gateway("The restore stopped unexpectedly.".into()))?
 }
 
 /// Steps 2 and 3 of the restore: export, remove the device users, replace, mark `ready`. On an
@@ -261,7 +277,9 @@ async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError
     let root = dir(data_dir);
     let (previous, ready) = (root.join("previous-gateway.jsonl"), root.join("ready"));
     let stopped = |e: &dyn std::fmt::Display| {
-        RestoreError::Gateway(format!("Restore stopped while writing the synced documents: {e}. Nothing was changed."))
+        RestoreError::Gateway(format!(
+            "Restore stopped while writing the synced documents: {e}. The synced documents are as they were; a tablet whose sign-in was removed signs in again by itself."
+        ))
     };
     let prepared = async {
         gateway_docs::export_to(&st.gateway, &previous).await?;

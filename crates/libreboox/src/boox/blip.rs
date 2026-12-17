@@ -198,7 +198,7 @@ async fn open(st: &AppState, mut req: Request) -> Result<Response, StatusCode> {
             }
         }
     };
-    tokio::spawn(tunnel(st.store.clone(), id, client, backend_io));
+    tokio::spawn(tunnel(st.store.clone(), id, st.backup.restore_watch(), client, backend_io));
     let mut res = Response::new(Body::empty());
     *res.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
     *res.headers_mut() = headers;
@@ -332,7 +332,13 @@ async fn connect(
 
 /// Joins the tablet's connection to Sync Gateway's until either side closes or the watchdog stops
 /// it; both are dropped on return.
-async fn tunnel(store: Store, id: String, client: OnUpgrade, backend: Upgraded) {
+async fn tunnel(
+    store: Store,
+    id: String,
+    mut restoring: tokio::sync::watch::Receiver<bool>,
+    client: OnUpgrade,
+    backend: Upgraded,
+) {
     let client = match client.await {
         Ok(c) => c,
         Err(e) => {
@@ -348,6 +354,7 @@ async fn tunnel(store: Store, id: String, client: OnUpgrade, backend: Upgraded) 
                 tracing::debug!(route = "replicate", "replication tunnel ended: {e}");
             }
         }
+        _ = restoring.wait_for(|r| *r) => tracing::info!(route = "replicate", "replication tunnel closed: restore started"),
         () = watch(&store, &id) => tracing::info!(route = "replicate", "replication tunnel closed: session ended"),
     }
 }

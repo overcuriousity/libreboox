@@ -77,6 +77,9 @@ fn wait_reason(e: &Error) -> &'static str {
 /// tick.
 pub async fn run_removals(st: &AppState) -> Result<RemovalReport, Error> {
     let mut r = RemovalReport::default();
+    if st.backup.is_restoring() {
+        return Ok(r);
+    }
     run_folder_removals(st, &mut r).await?;
     if r.waiting.is_some() {
         return Ok(r);

@@ -36,6 +36,10 @@ pub struct FakeState {
     pub seqs: BTreeMap<String, u64>,
     /// `_bulk_docs` answers `503` once, after this many calls have succeeded (`None`: never).
     pub fail_after_imports: Option<usize>,
+    /// How many `_bulk_docs` calls still fail once the threshold is reached.
+    pub fail_times: usize,
+    /// Every `_bulk_docs` call waits this many milliseconds first.
+    pub import_delay_ms: u64,
     imports: usize,
     next: u64,
     seq: u64,
@@ -107,7 +111,18 @@ impl FakeGateway {
 
     /// Answers `503` to `_bulk_docs` after `n` successful calls.
     pub fn fail_imports_after(&self, n: usize) {
-        self.state.lock().unwrap().fail_after_imports = Some(n);
+        self.fail_imports_after_times(n, 1);
+    }
+
+    pub fn delay_imports(&self, ms: u64) {
+        self.state.lock().unwrap().import_delay_ms = ms;
+    }
+
+    /// Answers `503` to `times` `_bulk_docs` calls after `n` successful ones.
+    pub fn fail_imports_after_times(&self, n: usize, times: usize) {
+        let mut s = self.state.lock().unwrap();
+        s.fail_after_imports = Some(n);
+        s.fail_times = times;
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -296,10 +311,16 @@ async fn bulk_docs(State(st): St, Path(db): Path<String>, Json(body): Json<Value
     if let Some(r) = enter(&st, &db, format!("POST /{db}/_bulk_docs")) {
         return r;
     }
+    let delay = st.1.lock().unwrap().import_delay_ms;
+    if delay > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+    }
     let mut s = st.1.lock().unwrap();
     if s.fail_after_imports.is_some_and(|n| s.imports >= n) {
-        // One refusal only: the call that puts the old documents back must get through.
-        s.fail_after_imports = None;
+        s.fail_times = s.fail_times.saturating_sub(1);
+        if s.fail_times == 0 {
+            s.fail_after_imports = None;
+        }
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "fake failure"}))).into_response();
     }
     if body["new_edits"] != json!(false) {

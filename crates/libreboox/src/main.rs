@@ -1,7 +1,5 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use clap::{Parser, Subcommand};
 use tracing_subscriber::EnvFilter;
@@ -156,23 +154,40 @@ async fn serve(cfg: config::Config) -> Result<(), Error> {
     tracing::info!("Listening on {bind} for {}", st.cfg.base());
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
     spawn_watchdog();
+    // `restart` is one permit: a watch lets both the shutdown and the deadline see it.
+    let (asked_tx, asked) = tokio::sync::watch::channel(false);
     let restart = st.backup.restart.clone();
-    let restarting = Arc::new(AtomicBool::new(false));
-    let flag = restarting.clone();
-    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+    tokio::spawn(async move {
+        restart.notified().await;
+        asked_tx.send_replace(true);
+    });
+    let (mut stop, mut deadline) = (asked.clone(), asked.clone());
+    let server = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
         .with_graceful_shutdown(async move {
             tokio::select! {
                 () = shutdown() => {},
-                () = restart.notified() => {
-                    flag.store(true, Ordering::SeqCst);
+                _ = stop.wait_for(|a| *a) => {
                     let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
                 },
             }
-        })
-        .await
-        .map_err(|e| Error::Kit(oc_kit::OcError::internal(e)))?;
-    if restarting.load(Ordering::SeqCst) { Err(Error::Restart) } else { Ok(()) }
+        });
+    // After a restore, a long-lived request (an AI stream) must not keep the tablets out: the
+    // graceful shutdown gets `RESTART_GRACE`, then the process leaves anyway.
+    let ended = tokio::select! {
+        r = server.into_future() => Some(r),
+        _ = async {
+            let _ = deadline.wait_for(|a| *a).await;
+            tokio::time::sleep(RESTART_GRACE).await;
+        } => None,
+    };
+    if let Some(r) = ended {
+        r.map_err(|e| Error::Kit(oc_kit::OcError::internal(e)))?;
+    }
+    if *asked.borrow() { Err(Error::Restart) } else { Ok(()) }
 }
+
+/// How long open requests may take to end once a restore asked for the restart.
+const RESTART_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn spawn_watchdog() {
     let Some(timeout) = sd_notify::watchdog_enabled() else {

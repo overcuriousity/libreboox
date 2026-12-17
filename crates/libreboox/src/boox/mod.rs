@@ -446,7 +446,7 @@ pub async fn dispatch(State(b): State<Boox>, req: Request, next: Next) -> Respon
     match classify(req.method(), req.uri().path(), auth, &b.ids) {
         Route::Unknown => next.run(req).await,
         // The tablet waits while a restore swaps the stores; the owner's pages stay up.
-        _ if b.st.backup.restoring.load(std::sync::atomic::Ordering::SeqCst) => {
+        _ if b.st.backup.is_restoring() => {
             let mut res = (
                 StatusCode::SERVICE_UNAVAILABLE,
                 [(header::RETRY_AFTER, "60")],
