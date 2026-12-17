@@ -71,6 +71,7 @@ impl B {
     async fn start(&self) {
         let res = self.o.post("/backup/restore/start", "name=restore").await;
         assert_eq!(res.status(), StatusCode::OK);
+        self.o.restore_settled().await;
         assert!(self.restore().join("ready").is_file());
     }
 
@@ -407,7 +408,9 @@ async fn the_copy_of_the_documents_appears_only_once_the_export_is_complete() {
     let b = server_b(dir.path()).await;
     b.fake.set_fail(true);
     let res = b.o.post("/backup/restore/start", "name=restore").await;
-    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(res.status(), StatusCode::OK);
+    b.o.restore_settled().await;
+    assert!(b.restore().join("failed.txt").is_file());
     assert!(!b.restore().join("previous-gateway.jsonl").exists());
     assert!(!b.restore().join("previous-gateway.jsonl.tmp").exists());
     b.fake.set_fail(false);
@@ -504,7 +507,7 @@ async fn dismiss_removes_the_result_of_the_last_restore() {
     {
         let _held = o.st.backup.running.try_lock().unwrap();
         let res = o.post("/backup/restore/dismiss", "").await;
-        assert_eq!(res.status(), StatusCode::CONFLICT);
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(o.data.join("restore/failed.txt").exists());
     }
     let res = o.post("/backup/restore/dismiss", "").await;
@@ -512,4 +515,97 @@ async fn dismiss_removes_the_result_of_the_last_restore() {
     assert!(!o.data.join("restore/failed.txt").exists());
     assert_eq!(outcome(&o.data), Applied::None);
     assert!(!o.page("/backup").await.contains("Restore failed"));
+}
+
+#[tokio::test]
+async fn an_upload_cut_short_by_a_restart_is_deleted_at_start_and_the_rest_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    b.stop().await;
+    let root = b.restore();
+    std::fs::write(root.join("upload.tar"), b"secret archive").unwrap();
+    std::fs::create_dir_all(root.join("staging/files")).unwrap();
+    std::fs::write(root.join("staging/libreboox.sqlite"), b"secret copy").unwrap();
+    std::fs::write(root.join("failed.txt.tmp"), b"half").unwrap();
+    std::fs::write(root.join("failed.txt"), b"Restore failed: testing.").unwrap();
+    assert!(matches!(apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap(), Applied::None));
+    for gone in ["upload.tar", "staging", "failed.txt.tmp"] {
+        assert!(!root.join(gone).exists(), "{gone}");
+    }
+    assert!(root.join("staged").is_dir(), "the checked backup waits");
+    assert!(root.join("failed.txt").is_file(), "the last result stays");
+}
+
+#[tokio::test]
+async fn an_upload_is_not_touched_at_start_while_a_restore_is_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    b.start().await;
+    b.stop().await;
+    let root = b.restore();
+    // Not something a real run leaves next to `ready`: it only shows the rule.
+    std::fs::write(root.join("upload.tar"), b"x").unwrap();
+    let Applied::Restored { .. } = apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap() else { panic!() };
+    assert!(root.join("upload.tar").exists());
+}
+
+#[tokio::test]
+async fn triggers_and_views_in_a_restored_database_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    // The staged database, as an uploaded one could be: a trigger on a kept table and a view.
+    {
+        use sqlx::{ConnectOptions, Connection};
+        let mut c = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(b.restore().join("staged/libreboox.sqlite"))
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query("CREATE TRIGGER evil AFTER INSERT ON setting BEGIN UPDATE secret SET value = 'stolen'; END")
+            .execute(&mut c)
+            .await
+            .unwrap();
+        sqlx::query("CREATE VIEW peek AS SELECT * FROM secret").execute(&mut c).await.unwrap();
+        c.close().await.unwrap();
+    }
+    b.start().await;
+    b.stop().await;
+    let Applied::Restored { .. } = apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap() else { panic!() };
+    let st = open_with(b.cfg.clone(), Duration::ZERO).await.unwrap();
+    let left: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')")
+        .fetch_all(st.store.pool())
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[tokio::test]
+async fn a_fresh_database_holds_only_the_triggers_and_views_a_restore_keeps() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = Owner::new(dir.path(), true).await;
+    let mut found: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')")
+        .fetch_all(o.st.store.pool())
+        .await
+        .unwrap();
+    found.sort();
+    assert_eq!(found, libreboox::backup::restore::OWN_TRIGGERS_AND_VIEWS, "add a migration's trigger or view there");
+}
+
+#[tokio::test]
+async fn documents_put_back_at_start_update_the_reason_on_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = left_without_documents(dir.path()).await;
+    std::fs::write(
+        b.restore().join("failed.txt"),
+        "Restore failed: ... They are kept; restart libreboox to put them back.",
+    )
+    .unwrap();
+    assert!(matches!(apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap(), Applied::Failed(_)));
+    let why = std::fs::read_to_string(b.restore().join("failed.txt")).unwrap();
+    assert!(why.starts_with("Restore failed: ... They are kept"), "the reason stays: {why}");
+    assert!(
+        why.ends_with("The synced documents were put back at the next start; the server is as it was before."),
+        "{why}"
+    );
+    assert_eq!(b.ids(), ["old"]);
 }

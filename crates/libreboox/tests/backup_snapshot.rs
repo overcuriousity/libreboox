@@ -243,3 +243,20 @@ async fn import_batches_split_at_the_document_count_and_at_the_byte_limit() {
     assert_eq!(bulk(&alone), 5, "an oversized document travels alone");
     assert!(alone.doc("d4").is_some());
 }
+
+#[tokio::test]
+async fn replace_with_ticks_before_the_purge_and_each_import_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("docs.jsonl");
+    let mut lines = String::new();
+    for i in 0..250 {
+        lines.push_str(&json!({"_id": format!("d{i}"), "_rev": "1-a", "user": "u"}).to_string());
+        lines.push('\n');
+    }
+    std::fs::write(&file, &lines).unwrap();
+    let fake = FakeGateway::start("neocloud").await;
+    let mut ticks = 0;
+    assert_eq!(gateway_docs::replace_with_ticks(&client(&fake), &file, || ticks += 1).await.unwrap(), 250);
+    // The purge, then three batches of at most 100.
+    assert_eq!(ticks, 4);
+}

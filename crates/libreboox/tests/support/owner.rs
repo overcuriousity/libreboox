@@ -81,6 +81,19 @@ impl Owner {
         o
     }
 
+    /// Waits until a restore started from the page has swapped the Gateway documents (`ready`) or
+    /// given up (`restoring` ended): the start answers before that.
+    pub async fn restore_settled(&self) {
+        let ready = self.data.join("restore/ready");
+        for _ in 0..500 {
+            if ready.is_file() || !self.st.backup.is_restoring() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the restore did not settle");
+    }
+
     async fn sign_in(&self, password: &str) -> String {
         let pw: String = url::form_urlencoded::byte_serialize(password.as_bytes()).collect();
         let r = Request::builder()

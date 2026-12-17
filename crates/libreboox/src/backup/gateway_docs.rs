@@ -52,6 +52,17 @@ pub async fn import_from(gw: &Client, path: &Path) -> Result<u64, Error> {
 /// [`import_from`] with its limits given: a batch holds at most `max_docs` documents and, unless it
 /// is one document alone, `max_bytes` of JSON.
 pub async fn import_batched(gw: &Client, path: &Path, max_docs: usize, max_bytes: usize) -> Result<u64, Error> {
+    import_batched_with(gw, path, max_docs, max_bytes, || {}).await
+}
+
+/// [`import_batched`], calling `tick` before each batch: a slow import shows it is still going.
+async fn import_batched_with(
+    gw: &Client,
+    path: &Path,
+    max_docs: usize,
+    max_bytes: usize,
+    mut tick: impl FnMut(),
+) -> Result<u64, Error> {
     let mut lines = BufReader::new(File::open(path).await.map_err(io("opened"))?).lines();
     let (mut batch, mut bytes, mut count) = (Vec::new(), 0usize, 0u64);
     while let Some(line) = lines.next_line().await.map_err(io("read"))? {
@@ -61,6 +72,7 @@ pub async fn import_batched(gw: &Client, path: &Path, max_docs: usize, max_bytes
         let doc: Value = serde_json::from_str(&line)
             .map_err(|_| Error::Config("The Gateway documents file holds a line that is not a document.".into()))?;
         if !batch.is_empty() && (batch.len() >= max_docs || bytes + line.len() > max_bytes) {
+            tick();
             gw.import_docs(&batch).await?;
             batch.clear();
             bytes = 0;
@@ -69,12 +81,20 @@ pub async fn import_batched(gw: &Client, path: &Path, max_docs: usize, max_bytes
         batch.push(doc);
         count += 1;
     }
+    tick();
     gw.import_docs(&batch).await?;
     Ok(count)
 }
 
 /// Purges every document, then imports `path`; returns how many were imported.
 pub async fn replace_with(gw: &Client, path: &Path) -> Result<u64, Error> {
+    replace_with_ticks(gw, path, || {}).await
+}
+
+/// [`replace_with`], calling `tick` before the purge and before each import batch (at start, to
+/// ask systemd for more time as long as the import moves).
+pub async fn replace_with_ticks(gw: &Client, path: &Path, mut tick: impl FnMut()) -> Result<u64, Error> {
+    tick();
     gw.purge_all().await?;
-    import_from(gw, path).await
+    import_batched_with(gw, path, BATCH_DOCS, BATCH_BYTES, tick).await
 }

@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::multipart::MultipartRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use oc_kit::ui::{Html, HxAttrs, TypedConfirm};
@@ -144,6 +144,8 @@ async fn download(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Err
             // The kit's compression layer skips a response that names an encoding: the tar stays as is.
             (CONTENT_ENCODING, "identity".to_owned()),
             (CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            // nginx passes the archive on as it comes instead of keeping a copy in its temp files.
+            (HeaderName::from_static("x-accel-buffering"), "no".to_owned()),
         ],
         body,
     )
@@ -168,14 +170,23 @@ async fn upload(
         if field.name() != Some("file") {
             continue;
         }
-        let summary = restore::receive(&st, field, length).await?;
-        return Ok(staged_block(Some(&summary)).into_response());
+        return match restore::receive(&st, field, length).await {
+            Ok(summary) => Ok(staged_block(Some(&summary)).into_response()),
+            // Nothing was discarded: what the part showed (the staged backup, or the restoring
+            // block that polls) stays, with the sentence above it.
+            Err(e @ RestoreError::Busy) => {
+                let body = Html::join([Html::raw(format!("<p role=\"alert\">{e}</p>")), restore_part(&st)]);
+                Ok((StatusCode::UNPROCESSABLE_ENTITY, body).into_response())
+            }
+            Err(e) => Err(e),
+        };
     }
 }
 
 async fn cancel(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, RestoreError> {
     // While an upload is being checked or a restore runs, its files are not ours to delete.
     let _guard = st.backup.running.try_lock().map_err(|_| RestoreError::Busy)?;
+    restore::refuse_unfinished(st.store.data_dir())?;
     restore::discard(st.store.data_dir());
     Ok(Html::raw("").into_response())
 }
@@ -189,13 +200,10 @@ struct StartForm {
 
 async fn start(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<StartForm>) -> Result<Response, RestoreError> {
     restore::start(&st, &f.name).await?;
-    // Errors land in `#backup-restore-error`; the restoring block takes the place of the staged one.
-    // The stale error, if an earlier try left one, goes with it.
-    let body = Html::join([
-        Html::render(&Restoring),
-        Html::raw(r#"<div id="backup-restore-error" hx-swap-oob="innerHTML"></div>"#),
-    ]);
-    Ok(([("hx-retarget", "#restore-staged"), ("hx-reswap", "innerHTML")], body).into_response())
+    // A refusal lands in the confirmation's `#backup-restore-error`. Once started, the restoring
+    // block takes the place of the staged one (the confirmation and its error with it) and polls
+    // for the result.
+    Ok(([("hx-retarget", "#restore-staged"), ("hx-reswap", "innerHTML")], Html::render(&Restoring)).into_response())
 }
 
 /// Polled by the restoring block: it answers the block while the restore runs or waits for the

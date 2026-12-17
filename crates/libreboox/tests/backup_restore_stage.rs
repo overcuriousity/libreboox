@@ -304,13 +304,27 @@ async fn cancel_deletes_the_staged_backup() {
 }
 
 #[tokio::test]
-async fn an_upload_while_a_backup_runs_answers_409() {
+async fn an_upload_while_a_backup_runs_is_refused_with_a_sentence_the_page_shows() {
     let dir = tempfile::tempdir().unwrap();
     let parts = valid_parts(dir.path()).await;
     let o = fresh(&dir.path().join("dst")).await;
     let _held = o.st.backup.running.try_lock().unwrap();
     let (status, body) = send(&o, &pack(&parts)).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("A backup or a restore is already running."), "{body}");
+}
+
+#[tokio::test]
+async fn an_upload_while_a_restore_runs_keeps_the_restoring_block_polling() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = valid_parts(dir.path()).await;
+    let o = fresh(&dir.path().join("dst")).await;
+    let _held = o.st.backup.running.try_lock().unwrap();
+    o.st.backup.begin_restore();
+    let (status, body) = send(&o, &pack(&parts)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("A backup or a restore is already running."), "{body}");
+    assert!(body.contains("hx-get=\"/backup/restore/state\""), "{body}");
 }
 
 #[tokio::test]
@@ -394,14 +408,14 @@ async fn a_long_file_name_is_accepted() {
 }
 
 #[tokio::test]
-async fn cancel_while_something_runs_answers_409() {
+async fn cancel_while_something_runs_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let parts = valid_parts(dir.path()).await;
     let o = fresh(&dir.path().join("dst")).await;
     assert_eq!(send(&o, &pack(&parts)).await.0, StatusCode::OK);
     let _held = o.st.backup.running.try_lock().unwrap();
     let res = o.post("/backup/restore/cancel", "").await;
-    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(restore_dir(&o).join("staged").exists(), "nothing was deleted");
 }
 
@@ -441,4 +455,37 @@ async fn an_upload_that_cannot_fit_is_refused_before_and_while_it_is_written() {
     let e = receive(None, 100_000).await.unwrap_err().to_string();
     assert!(e.contains("Not enough free disk space"), "{e}");
     assert!(!restore_dir(&o).exists());
+}
+
+#[tokio::test]
+async fn upload_and_cancel_are_refused_while_a_restore_waits_for_the_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = valid_parts(dir.path()).await;
+    let o = fresh(&dir.path().join("dst")).await;
+    assert_eq!(send(&o, &pack(&parts)).await.0, StatusCode::OK);
+    let root = restore_dir(&o);
+    for marker in ["ready", "applied"] {
+        std::fs::write(root.join(marker), b"").unwrap();
+        std::fs::write(root.join("previous-gateway.jsonl"), b"{}\n").unwrap();
+        let (status, body) = send(&o, &pack(&parts)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{marker}: {body}");
+        assert!(body.contains("The last restore is not finished yet. Restart libreboox first."), "{body}");
+        let res = o.post("/backup/restore/cancel", "").await;
+        assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY, "{marker}");
+        for kept in [marker, "staged", "previous-gateway.jsonl"] {
+            assert!(root.join(kept).exists(), "{marker}: {kept} stays");
+        }
+        std::fs::remove_file(root.join(marker)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_staged_page_has_one_error_box_for_the_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = valid_parts(dir.path()).await;
+    let o = fresh(&dir.path().join("dst")).await;
+    assert_eq!(send(&o, &pack(&parts)).await.0, StatusCode::OK);
+    let html = o.page("/backup").await;
+    assert_eq!(html.matches("id=\"backup-restore-error\"").count(), 1, "{html}");
+    assert!(html.contains("hx-target=\"#backup-restore-error\""), "{html}");
 }

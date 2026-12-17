@@ -57,16 +57,14 @@ pub enum RestoreError {
     Refused(String),
     #[error("The server could not store the backup: {0}")]
     Io(#[from] io::Error),
-    #[error("{0}")]
-    Gateway(String),
 }
 
 impl IntoResponse for RestoreError {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::Busy => StatusCode::CONFLICT,
-            Self::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::Io(_) | Self::Gateway(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            // 422, so the page shows the sentence (htmx swaps no other 4xx).
+            Self::Busy | Self::Refused(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (status, self.to_string()).into_response()
     }
@@ -85,9 +83,9 @@ pub fn discard(data_dir: &Path) {
     let Ok(read) = std::fs::read_dir(dir(data_dir)) else { return };
     for e in read.flatten() {
         let name = e.file_name();
-        // The result of the last restore, and the only copy of the old documents if putting them
-        // back failed.
-        if name == "done.json" || name == "failed.txt" || name == COPY {
+        // The result of the last restore, the only copy of the old documents if putting them
+        // back failed, and the markers of a swap the next start finishes.
+        if ["done.json", "failed.txt", COPY, "ready", "applied", "previous"].iter().any(|k| name == *k) {
             continue;
         }
         let p = e.path();
@@ -102,6 +100,21 @@ pub fn discard(data_dir: &Path) {
     }
     // Only an empty directory goes: `done.json` and `failed.txt` stay.
     let _ = std::fs::remove_dir(dir(data_dir));
+}
+
+/// A restore swapped or about to be swapped at the next start (`ready` or `applied`): its files
+/// are not to be touched until then.
+fn unfinished(data_dir: &Path) -> bool {
+    let root = dir(data_dir);
+    root.join("ready").exists() || root.join("applied").exists()
+}
+
+/// Refuses while [`unfinished`]: an upload or a cancel must wait for the restart.
+pub fn refuse_unfinished(data_dir: &Path) -> Result<(), RestoreError> {
+    if unfinished(data_dir) {
+        return Err(refused("The last restore is not finished yet. Restart libreboox first."));
+    }
+    Ok(())
 }
 
 /// The summary of the backup waiting under `restore/staged/`, if there is a complete one.
@@ -163,6 +176,7 @@ pub async fn receive_with_free<E: std::fmt::Display>(
 ) -> Result<Summary, RestoreError> {
     let guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
     let data_dir = st.store.data_dir().to_path_buf();
+    refuse_unfinished(&data_dir)?;
     let held = Held { _guard: guard, data_dir: data_dir.clone(), armed: true };
     discard(&data_dir);
     stage(held, upload, content_length, free).await
@@ -235,59 +249,84 @@ async fn stage<E: std::fmt::Display>(
 }
 
 /// Part 2: replaces the Gateway documents with the staged backup's, marks the restore ready and
-/// asks the process to restart (`main` exits on `restart`). The work runs in a task of its own that
-/// holds the restore lock and the library's work lock: a dropped request (reload, proxy timeout)
-/// does not stop it half way. On success both locks stay held until the process exits. A failure
-/// puts the previous documents back and changes nothing.
+/// asks the process to restart (`main` exits on `restart`). Answers once the restore began: the
+/// work runs in a task of its own that holds the restore lock and the library's work lock, so
+/// neither the request's timeout nor a dropped request stops it half way. On success both locks
+/// stay held until the process exits. A failure puts the previous documents back, changes nothing
+/// else, and leaves its reason in `failed.txt` for the page.
 pub async fn start(st: &AppState, confirm: &str) -> Result<(), RestoreError> {
     if confirm != "restore" {
         return Err(refused("Type restore to confirm."));
     }
+    let guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
     let data_dir = st.store.data_dir().to_path_buf();
+    // Checked under the lock: no upload can swap the staged backup after this.
     if staged(&data_dir).is_none() {
         return Err(refused("There is no checked backup to restore. Upload it again."));
     }
-    let guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
     // The only copy of the old documents, left by a restore that could not put them back.
     if dir(&data_dir).join(COPY).exists() {
         return Err(refused(
             "A previous restore could not put the synced documents back; they are kept in restore/previous-gateway.jsonl. Restart libreboox to retry putting them back.",
         ));
     }
+    // The result of an earlier restore would hide this one's.
+    for old in ["done.json", "failed.txt"] {
+        let _ = std::fs::remove_file(dir(&data_dir).join(old));
+    }
     // Tablets are turned away and open tunnels end before the first Gateway call.
     st.backup.begin_restore();
-    let (tx, rx) = tokio::sync::oneshot::channel();
     let st = st.clone();
     tokio::spawn(async move {
         let _work = st.library.lock().await;
-        let done = swap_gateway(&st, &data_dir).await;
-        let ok = done.is_ok();
-        if !ok {
-            st.backup.end_restore();
-        }
-        let _ = tx.send(done);
-        if ok {
-            st.backup.restart.notify_one();
-            // Until the process exits, nothing may take either lock.
-            let _kept = guard;
-            std::future::pending::<()>().await;
+        match swap_gateway(&st, &data_dir).await {
+            Ok(()) => {
+                st.backup.restart.notify_one();
+                // Until the process exits, nothing may take either lock.
+                let _kept = guard;
+                std::future::pending::<()>().await;
+            }
+            Err(Stopped { step, text }) => {
+                tracing::warn!("Restore failed while {step}");
+                let path = dir(&data_dir).join("failed.txt");
+                let written = tokio::task::spawn_blocking(move || write_atomic(&path, text.as_bytes()))
+                    .await
+                    .map_err(io::Error::other)
+                    .and_then(|r| r);
+                if let Err(e) = written {
+                    tracing::warn!("Restore: could not record the failure ({})", e.kind());
+                }
+                // Only now: the page polls until `restoring` ends, then reads `failed.txt`.
+                st.backup.end_restore();
+            }
         }
     });
-    rx.await.map_err(|_| RestoreError::Gateway("The restore stopped unexpectedly.".into()))?
+    Ok(())
+}
+
+/// Why the Gateway swap stopped: the step for the log, the text for the page.
+struct Stopped {
+    step: &'static str,
+    text: String,
 }
 
 /// Steps 2 and 3 of the restore: export, remove the device users, replace, mark `ready`. On an
-/// error the restore directory holds no `ready` and no `previous-gateway.jsonl`.
-async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError> {
+/// error the restore directory holds no `ready`, and no `previous-gateway.jsonl` unless putting the
+/// previous documents back failed too (then it is their only copy).
+async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), Stopped> {
     let root = dir(data_dir);
     let (previous, ready) = (root.join(COPY), root.join("ready"));
-    let stopped = |e: &dyn std::fmt::Display| {
-        RestoreError::Gateway(format!(
-            "Restore stopped while writing the synced documents: {e}. The synced documents are as they were; a tablet whose sign-in was removed signs in again by itself."
-        ))
+    let stopped = |step, e: &dyn std::fmt::Display| Stopped {
+        step,
+        text: format!(
+            "Restore failed while writing the synced documents: {e}. The server is as it was before; a tablet whose sign-in was removed signs in again by itself."
+        ),
     };
-    let prepared = async {
-        export_copy(&st.gateway, &root).await?;
+    if let Err(e) = export_copy(&st.gateway, &root).await {
+        let _ = tokio::fs::remove_file(&previous).await;
+        return Err(stopped("copying the synced documents", &e));
+    }
+    let removed = async {
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM device")
             .fetch_all(st.store.pool())
             .await
@@ -298,9 +337,9 @@ async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError
         Ok::<_, crate::error::Error>(())
     }
     .await;
-    if let Err(e) = prepared {
+    if let Err(e) = removed {
         let _ = tokio::fs::remove_file(&previous).await;
-        return Err(stopped(&e));
+        return Err(stopped("removing the tablets' Gateway sign-ins", &e));
     }
     let replaced = async {
         gateway_docs::replace_with(&st.gateway, &root.join("staged/gateway/docs.jsonl")).await?;
@@ -317,12 +356,16 @@ async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError
         return match gateway_docs::replace_with(&st.gateway, &previous).await {
             Ok(_) => {
                 let _ = tokio::fs::remove_file(&previous).await;
-                Err(stopped(&e))
+                Err(stopped("replacing the synced documents", &e))
             }
-            // The copy stays: it is all that is left of the old documents.
-            Err(back) => Err(RestoreError::Gateway(format!(
-                "Restore stopped while writing the synced documents: {e}. Putting the previous documents back failed too: {back}."
-            ))),
+            // The copy stays: it is all that is left of the old documents. The next start puts
+            // them back.
+            Err(back) => Err(Stopped {
+                step: "replacing the synced documents, and putting the previous ones back",
+                text: format!(
+                    "Restore failed while writing the synced documents: {e}. Putting the previous documents back failed too: {back}. They are kept; restart libreboox to put them back."
+                ),
+            }),
         };
     }
     Ok(())
@@ -661,6 +704,9 @@ pub async fn apply_pending_with(cfg: &Config, retry: std::time::Duration) -> Res
     let ready = root.join("ready");
     // A copy whose export did not finish is not a copy.
     let _ = std::fs::remove_file(root.join(COPY_TMP));
+    if !ready.exists() {
+        remove_upload_leftovers(&root);
+    }
     // The restore was applied; the start that opens it decides ([`open`]).
     if let Some(done) = applied(&root) {
         return Ok(Applied::Restored { created_at: done.created_at });
@@ -669,7 +715,10 @@ pub async fn apply_pending_with(cfg: &Config, retry: std::time::Duration) -> Res
         if root.join(COPY).exists() {
             return Ok(match put_back_documents(cfg, &root, retry).await {
                 Some(failed) => failed,
-                None => outcome(data_dir),
+                None => {
+                    record_put_back(&root);
+                    outcome(data_dir)
+                }
             });
         }
         return Ok(Applied::None);
@@ -699,6 +748,40 @@ pub async fn apply_pending_with(cfg: &Config, retry: std::time::Duration) -> Res
         Err(why) => {
             put_files_back(data_dir)?;
             Ok(failed(cfg, &root, &why, retry).await)
+        }
+    }
+}
+
+/// Added to `failed.txt` once a start put back the documents an earlier failure left behind: the
+/// reason on record may still say they are missing.
+const PUT_BACK: &str = " The synced documents were put back at the next start; the server is as it was before.";
+
+fn record_put_back(root: &Path) {
+    let path = root.join("failed.txt");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    if text.ends_with(PUT_BACK) {
+        return;
+    }
+    if let Err(e) = write_atomic(&path, format!("{text}{PUT_BACK}").as_bytes()) {
+        tracing::warn!("Restore: could not record the result ({})", e.kind());
+    }
+}
+
+/// At start, without `ready`: an upload that a crash or restart cut short leaves the archive and
+/// its half-checked copy, with every secret in them. Nothing else goes: not the staged backup,
+/// the result, the documents' copy or a swap's leftovers. Failures are logged, never fatal.
+fn remove_upload_leftovers(root: &Path) {
+    let Ok(read) = std::fs::read_dir(root) else { return };
+    for e in read.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name == "upload.tar" || name == "staging" || name.ends_with(".tmp") {
+            match remove_any(&e.path()) {
+                Ok(()) => tracing::info!("Restore: deleted an upload left by an earlier run"),
+                Err(err) => {
+                    tracing::warn!("Restore: could not delete an upload left by an earlier run ({})", err.kind())
+                }
+            }
         }
     }
 }
@@ -804,9 +887,17 @@ async fn swap(cfg: &Config, root: &Path) -> Result<Done, String> {
     let store = crate::store::Store::open(data_dir)
         .await
         .map_err(|e| format!("opening the restored database: {}", step_error(&e, data_dir)))?;
-    let carried = carry_sign_in(store.pool(), &root.join("previous/libreboox.sqlite")).await;
+    let carried = async {
+        drop_foreign_schema(store.pool())
+            .await
+            .map_err(|e| format!("removing the backup's triggers and views: {}", sql_error(&e)))?;
+        carry_sign_in(store.pool(), &root.join("previous/libreboox.sqlite"))
+            .await
+            .map_err(|e| format!("keeping this server's sign-in: {}", sql_error(&e)))
+    }
+    .await;
     store.pool().close().await;
-    carried.map_err(|e| format!("keeping this server's sign-in: {}", sql_error(&e)))?;
+    carried?;
     let changed = url::Url::parse(&header.public_url).map_or(true, |u| u.origin().ascii_serialization() != cfg.base());
     Ok(Done { created_at: header.created_at, public_url_changed: changed })
 }
@@ -913,9 +1004,34 @@ fn sync_dir(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Triggers and views libreboox's and oc-kit's migrations leave in a database. None today: the one
+/// trigger ever created (`reader_note_record_forget`, 20261213000008) is dropped by 20261214000001.
+/// A test checks a fresh database against this list.
+pub const OWN_TRIGGERS_AND_VIEWS: &[&str] = &[];
+
+/// Drops every trigger and view of the restored (uploaded) database that is not in
+/// [`OWN_TRIGGERS_AND_VIEWS`]: they would run on this server's writes, the sign-in included.
+async fn drop_foreign_schema(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let found: Vec<(String, String)> =
+        sqlx::query_as("SELECT type, name FROM main.sqlite_master WHERE type IN ('trigger', 'view')")
+            .fetch_all(&mut *tx)
+            .await?;
+    for (kind, name) in found {
+        if OWN_TRIGGERS_AND_VIEWS.contains(&name.as_str()) {
+            continue;
+        }
+        let what = if kind == "view" { "VIEW" } else { "TRIGGER" };
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP {what} main.\"{}\"", name.replace('"', "\"\""))))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await
+}
+
 /// Copies this server's [`AUTH`](super::snapshot::AUTH) tables from its previous database into
-/// the restored one, replacing what is there. Triggers on them in the restored (uploaded) database
-/// are dropped first: they must not see the sign-in.
+/// the restored one, replacing what is there. The restored database holds no foreign triggers by
+/// now ([`drop_foreign_schema`]), so nothing there sees the sign-in.
 async fn carry_sign_in(pool: &sqlx::SqlitePool, previous: &Path) -> Result<(), sqlx::Error> {
     use sqlx::Connection;
     if !previous.is_file() {
@@ -937,17 +1053,6 @@ async fn carry_sign_in(pool: &sqlx::SqlitePool, previous: &Path) -> Result<(), s
             if let Some(sql) = sql {
                 present.push((*t, sql));
             }
-        }
-        let triggers: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT name FROM main.sqlite_master WHERE type = 'trigger' AND tbl_name IN ({})",
-            tables.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ")
-        )))
-        .fetch_all(&mut *tx)
-        .await?;
-        for name in triggers {
-            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER main.\"{}\"", name.replace('"', "\"\""))))
-                .execute(&mut *tx)
-                .await?;
         }
         for (t, sql) in &present {
             let exists: Option<i64> =
@@ -1040,8 +1145,7 @@ async fn put_back_documents(cfg: &Config, root: &Path, retry: std::time::Duratio
                 if n > 0 {
                     tokio::time::sleep(retry).await;
                 }
-                more_time();
-                match gateway_docs::replace_with(&gw, &copy).await {
+                match gateway_docs::replace_with_ticks(&gw, &copy, more_time).await {
                     Ok(_) => {
                         if let Err(e) = std::fs::remove_file(&copy) {
                             tracing::warn!("Restore: could not delete the old documents' copy ({})", e.kind());

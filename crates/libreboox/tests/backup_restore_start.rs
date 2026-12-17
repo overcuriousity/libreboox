@@ -63,6 +63,7 @@ async fn start_replaces_the_gateway_documents_and_asks_for_a_restart() {
     assert!(html.contains("hx-get=\"/backup/restore/state\""), "{html}");
     assert!(html.contains("hx-trigger=\"every 2s\""), "{html}");
     assert!(html.contains("start it again by hand"), "{html}");
+    o.restore_settled().await;
     assert_eq!(ids(&fake), ["doc1", "doc2"], "exactly the archive's documents");
     let own = format!("q_{}-cloudconfig-aliyunAI", o.st.store.uid());
     assert!(fake.doc(&own).is_none(), "the old server's own documents were purged");
@@ -83,6 +84,7 @@ async fn start_removes_the_gateway_users_of_this_servers_devices() {
     fake.state.lock().unwrap().users.insert("q_aabb".into(), json!({}));
     fake.state.lock().unwrap().users.insert("q_other".into(), json!({}));
     o.fragment("/backup/restore/start", "name=restore").await;
+    o.restore_settled().await;
     assert!(fake.user("q_aabb").is_none());
     assert!(fake.user("q_other").is_some(), "only this server's devices lose their user");
 }
@@ -93,12 +95,20 @@ async fn a_failed_import_puts_the_previous_gateway_documents_back_and_changes_no
     let (o, fake) = staged(dir.path()).await;
     sqlx::query("INSERT INTO device (id, channels) VALUES ('d1', '[]')").execute(o.st.store.pool()).await.unwrap();
     fake.fail_imports_after(0);
+    let logs = support::logs::capture();
     let res = o.post("/backup/restore/start", "name=restore").await;
-    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    let body = text(res).await;
-    assert!(body.contains("are as they were"), "{body}");
+    assert_eq!(res.status(), StatusCode::OK);
+    o.restore_settled().await;
     assert_eq!(ids(&fake), ["old"], "the old documents are back");
     let restore = o.data.join("restore");
+    // The reason is kept for the page and shown by the polled state route.
+    let why = std::fs::read_to_string(restore.join("failed.txt")).unwrap();
+    assert!(why.starts_with("Restore failed while writing the synced documents: "), "{why}");
+    assert!(why.contains("The server is as it was before"), "{why}");
+    let shown = text(o.get("/backup/restore/state").await).await;
+    assert!(shown.contains("Restore failed while writing the synced documents"), "{shown}");
+    assert!(!shown.contains("Restoring"), "{shown}");
+    assert!(logs.text().contains("Restore failed while replacing the synced documents"), "the step is logged");
     assert!(!restore.join("ready").exists());
     assert!(!restore.join("previous-gateway.jsonl").exists());
     assert!(restore.join("staged").exists(), "the staged backup stays for another try");
@@ -153,12 +163,13 @@ async fn start_without_a_staged_backup_is_refused() {
 }
 
 #[tokio::test]
-async fn a_second_restore_while_one_runs_answers_409() {
+async fn a_second_restore_while_one_runs_is_refused_with_a_sentence_the_page_shows() {
     let dir = tempfile::tempdir().unwrap();
     let (o, fake) = staged(dir.path()).await;
     let _held = o.st.backup.running.try_lock().unwrap();
     let res = o.post("/backup/restore/start", "name=restore").await;
-    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert_eq!(res.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(text(res).await.contains("A backup or a restore is already running."));
     assert_eq!(ids(&fake), ["old"]);
 }
 
@@ -176,27 +187,32 @@ async fn the_state_route_shows_the_restoring_block_while_ready_exists() {
 }
 
 #[tokio::test]
-async fn a_dropped_request_does_not_stop_the_swap() {
+async fn start_answers_the_polling_block_before_the_swap_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let (o, fake) = staged(dir.path()).await;
     fake.delay_imports(300);
-    let gone = tokio::time::timeout(Duration::from_millis(50), o.post("/backup/restore/start", "name=restore")).await;
-    assert!(gone.is_err(), "the request was dropped while the import ran");
-    assert!(restart_asked(&o).await, "the swap still finished");
+    let res = tokio::time::timeout(Duration::from_millis(200), o.post("/backup/restore/start", "name=restore"))
+        .await
+        .expect("the answer does not wait for the import");
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(text(res).await.contains("hx-get=\"/backup/restore/state\""));
+    assert!(!o.data.join("restore/ready").exists(), "the swap is still running");
+    assert!(text(o.get("/backup/restore/state").await).await.contains("Restoring"));
+    assert!(restart_asked(&o).await, "the swap finished after the answer");
     assert_eq!(ids(&fake), ["doc1", "doc2"]);
     assert!(o.data.join("restore/ready").is_file());
     assert!(o.st.backup.is_restoring());
 }
 
 #[tokio::test]
-async fn a_dropped_request_that_then_fails_still_rolls_back() {
+async fn a_swap_that_fails_after_the_answer_still_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
     let (o, fake) = staged(dir.path()).await;
     fake.delay_imports(300);
     fake.fail_imports_after(0);
-    let gone = tokio::time::timeout(Duration::from_millis(50), o.post("/backup/restore/start", "name=restore")).await;
-    assert!(gone.is_err());
-    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let res = o.post("/backup/restore/start", "name=restore").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    o.restore_settled().await;
     assert_eq!(ids(&fake), ["old"]);
     assert!(!o.st.backup.is_restoring(), "the tablets are let back in");
     assert!(o.st.backup.running.try_lock().is_ok());
@@ -209,8 +225,11 @@ async fn when_the_old_documents_cannot_be_put_back_the_copy_is_kept_and_a_new_re
     let (o, fake) = staged(dir.path()).await;
     fake.fail_imports_after_times(0, 2);
     let res = o.post("/backup/restore/start", "name=restore").await;
-    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(text(res).await.contains("failed too"));
+    assert_eq!(res.status(), StatusCode::OK);
+    o.restore_settled().await;
+    let why = std::fs::read_to_string(o.data.join("restore/failed.txt")).unwrap();
+    assert!(why.contains("failed too"), "{why}");
+    assert!(text(o.get("/backup/restore/state").await).await.contains("failed too"));
     let kept = o.data.join("restore/previous-gateway.jsonl");
     let before = std::fs::read(&kept).unwrap();
     assert!(String::from_utf8_lossy(&before).contains("\"old\""));

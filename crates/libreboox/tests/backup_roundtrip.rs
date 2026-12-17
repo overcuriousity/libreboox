@@ -153,6 +153,7 @@ async fn restored(dir: &Path) -> (A, AppState, axum::Router, FakeGateway) {
     assert_eq!(res.status(), StatusCode::OK);
     let res = b.post("/backup/restore/start", "name=restore").await;
     assert_eq!(res.status(), StatusCode::OK);
+    b.restore_settled().await;
     b.st.store.pool().close().await;
 
     let cfg = libreboox::config::load(&config_with(&root, &fake.url)).unwrap();
