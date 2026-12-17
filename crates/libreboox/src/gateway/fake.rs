@@ -34,6 +34,9 @@ pub struct FakeState {
     pub docs: BTreeMap<String, Value>,
     /// The sequence of each document's last write (`_changes`).
     pub seqs: BTreeMap<String, u64>,
+    /// `_bulk_docs` answers `503` once this many calls have succeeded (`None`: never).
+    pub fail_after_imports: Option<usize>,
+    imports: usize,
     next: u64,
     seq: u64,
 }
@@ -55,11 +58,13 @@ impl FakeGateway {
         let app = Router::new()
             .route("/", get(root))
             .route("/{db}/_config", get(config))
-            .route("/{db}/_user/{name}", get(get_user).put(put_user))
+            .route("/{db}/_user/{name}", get(get_user).put(put_user).delete(delete_user))
             .route("/{db}/_user/{name}/_session", delete(delete_user_sessions))
             .route("/{db}/_session", post(create_session))
             .route("/{db}/_session/{id}", delete(delete_session))
             .route("/{db}/_changes", get(changes))
+            .route("/{db}/_bulk_docs", post(bulk_docs))
+            .route("/{db}/_purge", post(purge))
             .route("/{db}/{id}", get(get_doc).put(put_doc))
             .with_state((db.to_owned(), state.clone()));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -98,6 +103,11 @@ impl FakeGateway {
         s.seq += 1;
         let seq = s.seq;
         s.seqs.insert(id.to_owned(), seq);
+    }
+
+    /// Answers `503` to `_bulk_docs` after `n` successful calls.
+    pub fn fail_imports_after(&self, n: usize) {
+        self.state.lock().unwrap().fail_after_imports = Some(n);
     }
 
     pub fn calls(&self) -> Vec<String> {
@@ -167,6 +177,18 @@ async fn put_user(State(st): St, Path((db, name)): Path<(String, String)>, Json(
     if created { StatusCode::CREATED } else { StatusCode::OK }.into_response()
 }
 
+async fn delete_user(State(st): St, Path((db, name)): Path<(String, String)>) -> Response {
+    if let Some(r) = enter(&st, &db, format!("DELETE /{db}/_user/{name}")) {
+        return r;
+    }
+    let mut s = st.1.lock().unwrap();
+    if s.users.remove(&name).is_none() {
+        return (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response();
+    }
+    s.sessions.retain(|_, u| *u != name);
+    StatusCode::OK.into_response()
+}
+
 async fn create_session(State(st): St, Path(db): Path<String>, Json(body): Json<Value>) -> Response {
     if let Some(r) = enter(&st, &db, format!("POST /{db}/_session")) {
         return r;
@@ -208,9 +230,33 @@ async fn delete_user_sessions(State(st): St, Path((db, name)): Path<(String, Str
     StatusCode::OK.into_response()
 }
 
-async fn get_doc(State(st): St, Path((db, id)): Path<(String, String)>) -> Response {
-    if let Some(r) = enter(&st, &db, format!("GET /{db}/{id}")) {
+async fn get_doc(
+    State(st): St,
+    Path((db, id)): Path<(String, String)>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
+) -> Response {
+    let mut query: Vec<_> = q.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    query.sort();
+    let call = if query.is_empty() { format!("GET /{db}/{id}") } else { format!("GET /{db}/{id}?{}", query.join("&")) };
+    if let Some(r) = enter(&st, &db, call) {
         return r;
+    }
+    if let Some(rev) = q.get("rev") {
+        // An export: the stored revision, deleted or not, with its history as stored (or just itself).
+        return match st.1.lock().unwrap().docs.get(&id) {
+            Some(d) if d["_rev"].as_str() == Some(rev) => {
+                let mut d = d.clone();
+                if q.get("revs").map(String::as_str) == Some("true")
+                    && let Some(o) = d.as_object_mut()
+                {
+                    let start = rev.split('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1);
+                    let hash = rev.split_once('-').map_or(rev.as_str(), |(_, h)| h);
+                    o.entry("_revisions").or_insert_with(|| json!({"start": start, "ids": [hash]}));
+                }
+                Json(d).into_response()
+            }
+            _ => (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"}))).into_response(),
+        };
     }
     match st.1.lock().unwrap().docs.get(&id) {
         // As Sync Gateway: a deleted document answers 404 (only the changes feed shows it).
@@ -244,6 +290,52 @@ async fn put_doc(State(st): St, Path((db, id)): Path<(String, String)>, Json(bod
     (StatusCode::CREATED, Json(json!({"id": id, "ok": true, "rev": rev}))).into_response()
 }
 
+/// `POST /{db}/_bulk_docs` with `new_edits: false`: stores each document as given (`_id`, `_rev`,
+/// `_revisions`, `_attachments` kept); one without `_id` or `_rev` is reported as an error entry.
+async fn bulk_docs(State(st): St, Path(db): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Some(r) = enter(&st, &db, format!("POST /{db}/_bulk_docs")) {
+        return r;
+    }
+    let mut s = st.1.lock().unwrap();
+    if s.fail_after_imports.is_some_and(|n| s.imports >= n) {
+        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "fake failure"}))).into_response();
+    }
+    if body["new_edits"] != json!(false) {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
+    }
+    s.imports += 1;
+    let mut out = Vec::new();
+    for doc in body["docs"].as_array().cloned().unwrap_or_default() {
+        let (Some(id), Some(rev)) = (doc["_id"].as_str().map(str::to_owned), doc["_rev"].as_str().map(str::to_owned))
+        else {
+            out.push(json!({"id": doc["_id"], "error": "bad_request", "reason": "missing _id or _rev", "status": 400}));
+            continue;
+        };
+        s.docs.insert(id.clone(), doc);
+        s.seq += 1;
+        let seq = s.seq;
+        s.seqs.insert(id.clone(), seq);
+        out.push(json!({"id": id, "rev": rev}));
+    }
+    Json(out).into_response()
+}
+
+/// `POST /{db}/_purge` with `{"<id>": ["*"]}`: removes the documents; answers those that existed.
+async fn purge(State(st): St, Path(db): Path<String>, Json(body): Json<Value>) -> Response {
+    if let Some(r) = enter(&st, &db, format!("POST /{db}/_purge")) {
+        return r;
+    }
+    let mut s = st.1.lock().unwrap();
+    let mut purged = serde_json::Map::new();
+    for id in body.as_object().map(|o| o.keys().cloned().collect::<Vec<_>>()).unwrap_or_default() {
+        if s.docs.remove(&id).is_some() {
+            s.seqs.remove(&id);
+            purged.insert(id, json!(["*"]));
+        }
+    }
+    Json(json!({"purged": purged})).into_response()
+}
+
 /// `GET /{db}/_changes?filter=sync_gateway/bychannel&channels=<c>&include_docs=true&since=&limit=`:
 /// the documents whose `dbId` or `user` is the channel, written after `since`, in sequence order.
 /// Sequences are numbers; `last_seq` is the last one answered, else `since` (0 when empty).
@@ -256,6 +348,9 @@ async fn changes(
     query.sort();
     if let Some(r) = enter(&st, &db, format!("GET /{db}/_changes?{}", query.join("&"))) {
         return r;
+    }
+    if !q.contains_key("filter") {
+        return all_changes(&st, &q);
     }
     if q.get("filter").map(String::as_str) != Some("sync_gateway/bychannel") {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
@@ -283,6 +378,37 @@ async fn changes(
         let mut r = json!({"seq": n, "id": id, "changes": [{"rev": doc["_rev"]}]});
         if docs {
             r["doc"] = doc.clone();
+        }
+        results.push(r);
+        last = n;
+    }
+    Json(json!({"results": results, "last_seq": last})).into_response()
+}
+
+/// The unfiltered feed (`style=all_docs&active_only=false`): every document, deleted ones flagged,
+/// after `since`, at most `limit`; `last_seq` as in the filtered feed. Without `style` and
+/// `active_only` it is a bad request, so a caller that forgets them is noticed.
+fn all_changes(st: &(String, Arc<Mutex<FakeState>>), q: &std::collections::HashMap<String, String>) -> Response {
+    if q.get("style").map(String::as_str) != Some("all_docs")
+        || q.get("active_only").map(String::as_str) != Some("false")
+    {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
+    }
+    let since = q.get("since").cloned().unwrap_or_default();
+    let Ok(from) = (if since.is_empty() { Ok(0) } else { since.parse::<u64>() }) else {
+        return (StatusCode::BAD_REQUEST, Json(json!({"error": "bad_request"}))).into_response();
+    };
+    let limit = q.get("limit").and_then(|l| l.parse::<usize>().ok()).unwrap_or(usize::MAX);
+    let s = st.1.lock().unwrap();
+    let mut rows: Vec<(u64, &String)> = s.seqs.iter().map(|(id, n)| (*n, id)).filter(|(n, _)| *n > from).collect();
+    rows.sort();
+    let mut results = Vec::new();
+    let mut last = from;
+    for (n, id) in rows.into_iter().take(limit) {
+        let doc = &s.docs[id];
+        let mut r = json!({"seq": n, "id": id, "changes": [{"rev": doc["_rev"]}]});
+        if doc["_deleted"].as_bool() == Some(true) {
+            r["deleted"] = json!(true);
         }
         results.push(r);
         last = n;
