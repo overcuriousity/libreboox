@@ -48,6 +48,7 @@ tower-sessions = "0.15"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 pdf-extract = "0.12"
 rlimit = "0.12"
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -2,32 +2,90 @@
 
 use askama::Template;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::multipart::MultipartRejection;
+use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use oc_kit::ui::Html;
+use axum::routing::{get, post};
+use oc_kit::ui::{Html, HxAttrs, TypedConfirm};
 
 use super::status::size;
-use super::{Ctx, everyday};
+use super::{Ctx, everyday, when};
 use crate::app::AppState;
+use crate::backup::restore::{self, RestoreError, Summary};
 use crate::error::Error;
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/backup", get(page)).route("/backup/download", get(download))
+    Router::new()
+        .route("/backup", get(page))
+        .route("/backup/download", get(download))
+        .route(UPLOAD, post(upload).layer(DefaultBodyLimit::disable()))
+        .route("/backup/restore/cancel", post(cancel))
 }
+
+/// The restore upload route, for the body limit (`app::build`).
+pub const UPLOAD: &str = "/backup/restore/upload";
 
 #[derive(Template)]
 #[template(path = "backup.html")]
 struct BackupPage {
     /// "3.2 GiB": the stored files plus the database.
     size: String,
+    /// The checked backup that waits for the owner's confirmation (`#restore-staged`).
+    staged: Html,
+}
+
+/// The summary of a staged backup, the typed confirmation and the cancel button.
+#[derive(Template)]
+#[template(path = "backup_staged.html")]
+struct Staged {
+    text: String,
+    confirm: TypedConfirm,
+}
+
+/// "Backup of 2026-12-17 09:30 UTC from boox.example.org, libreboox 0.9.0: 3 books, ...".
+fn describe(s: &Summary) -> String {
+    let host = url::Url::parse(&s.public_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| s.public_url.clone());
+    format!(
+        "Backup of {} UTC from {host}, libreboox {}: {} books, {} templates, {} synced documents, {}.",
+        when(Some(s.created_at)),
+        s.libreboox_version,
+        s.books,
+        s.templates,
+        s.documents,
+        size(i64::try_from(s.bytes).unwrap_or(i64::MAX)),
+    )
+}
+
+fn staged_block(s: Option<&Summary>) -> Html {
+    let Some(s) = s else { return Html::raw("") };
+    Html::render(&Staged {
+        text: describe(s),
+        confirm: TypedConfirm {
+            id: "backup-restore".into(),
+            title: "Restore this backup".into(),
+            text: "Replaces everything on this server with the backup. Tablets set up with this server must be set up again afterwards."
+                .into(),
+            name_to_type: "restore".into(),
+            action_label: "Restore".into(),
+            post: HxAttrs::post("/backup/restore/start")
+                .target("#backup-restore-error")
+                .swap("innerHTML")
+                .with("hx-disabled-elt", "find button[type=submit]"),
+        },
+    })
 }
 
 async fn page(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Error> {
     let (_, blobs) = st.store.blob_totals().await?;
     let db = std::fs::metadata(st.store.data_dir().join("libreboox.sqlite")).map_or(0, |m| m.len() as i64);
-    let body = Html::render(&BackupPage { size: size(blobs + db) });
+    let body = Html::render(&BackupPage {
+        size: size(blobs + db),
+        staged: staged_block(restore::staged(st.store.data_dir()).as_ref()),
+    });
     Ok(everyday(&ctx, "/backup", "Backup", body).into_response())
 }
 
@@ -44,4 +102,30 @@ async fn download(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Err
         body,
     )
         .into_response())
+}
+
+/// Takes the backup file, checks it and answers the summary with the confirmation.
+async fn upload(
+    State(st): State<AppState>,
+    _ctx: Ctx,
+    mp: Result<Multipart, MultipartRejection>,
+) -> Result<Response, RestoreError> {
+    let mut mp = mp.map_err(|_| RestoreError::Refused("The upload could not be read.".into()))?;
+    loop {
+        let field = mp
+            .next_field()
+            .await
+            .map_err(|_| RestoreError::Refused("The upload broke off. Try again.".into()))?
+            .ok_or_else(|| RestoreError::Refused("Choose the backup file to upload.".into()))?;
+        if field.name() != Some("file") {
+            continue;
+        }
+        let summary = restore::receive(&st, field).await?;
+        return Ok(staged_block(Some(&summary)).into_response());
+    }
+}
+
+async fn cancel(State(st): State<AppState>, _ctx: Ctx) -> Response {
+    restore::discard(st.store.data_dir());
+    Html::raw("").into_response()
 }

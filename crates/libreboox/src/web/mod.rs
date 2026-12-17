@@ -31,6 +31,7 @@ use time::OffsetDateTime;
 use crate::app::{AppState, BRANDING};
 use crate::error::Error;
 
+pub use backup::UPLOAD as RESTORE_UPLOAD;
 pub(crate) use integrations::NO_PASSWORD;
 pub use integrations::{Accounts, BOOK_BATCH, BOOK_UPLOAD, Health};
 pub use templates::MAX_BATCH as TEMPLATE_BATCH;

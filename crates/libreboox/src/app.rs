@@ -195,11 +195,18 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
         timeout: std::time::Duration::from_secs(3 * 3600),
         overrides: Vec::new(),
     };
+    // A restore upload is a whole server: a day's disk, not a minute's.
+    let restore = Limits {
+        body_bytes: crate::backup::restore::RESTORE_MAX,
+        timeout: std::time::Duration::from_secs(3 * 3600),
+        overrides: Vec::new(),
+    };
     let limits = Limits {
         overrides: vec![
             ("/integrations/templates/upload", uploads),
             (crate::web::BOOK_UPLOAD, books),
             ("/backup/download", backup),
+            (crate::web::RESTORE_UPLOAD, restore),
         ],
         ..Limits::default()
     };

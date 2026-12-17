@@ -2157,6 +2157,7 @@ dependencies = [
  "rlimit",
  "roxmltree",
  "rust-embed",
+ "rustix",
  "sd-notify",
  "serde",
  "serde_json",
