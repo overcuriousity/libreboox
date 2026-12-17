@@ -1,9 +1,12 @@
-//! Restore, part 1: take an uploaded backup, check it as hostile input, and stage it under
-//! `<data_dir>/restore/staged/`. Nothing of the running server is touched here.
+//! Restore. Part 1: take an uploaded backup, check it as hostile input, and stage it under
+//! `<data_dir>/restore/staged/`; nothing of the running server is touched. Part 2 ([`start`]):
+//! replace the Gateway documents and restart. Part 3 ([`apply_pending`], at start): swap the
+//! database and files, keep this server's sign-in, or put everything back.
 //!
 //! Layout of `<data_dir>/restore/`: `upload.tar` while the upload is checked; `staged/` once it
-//! passed; later steps add `previous-gateway.jsonl`, `previous/`, `ready`, `done.json` and
-//! `failed.txt`.
+//! passed; later steps add `previous-gateway.jsonl`, `ready`, `previous/` (the server's own
+//! database and files during the swap), `applied` (the swap worked, cleanup pending), and the
+//! result for the page: `done.json` or `failed.txt`.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -21,6 +24,8 @@ use super::FORMAT;
 use super::archive::{Header, Manifest};
 use super::gateway_docs;
 use crate::app::AppState;
+use crate::config::Config;
+use crate::error::Error;
 
 /// The largest backup the upload route takes.
 pub const RESTORE_MAX: usize = 64 << 30;
@@ -568,4 +573,393 @@ fn clash(e: io::Error) -> RestoreError {
         }
         _ => e.into(),
     }
+}
+
+// ---- Part 3: at start, the staged backup takes the place of the database and files ----
+
+/// What the last restore came to, for the Backup page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    None,
+    Restored {
+        created_at: i64,
+    },
+    /// The text the page shows.
+    Failed(String),
+}
+
+/// `restore/done.json`, and `restore/applied` before it.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Done {
+    created_at: i64,
+    public_url_changed: bool,
+}
+
+/// What a restore swaps, relative to the data directory, with its place under `staged/` (the
+/// database's `-wal` and `-shm` have none).
+const SWAPPED: [(&str, Option<&str>); 6] = [
+    ("libreboox.sqlite", Some("libreboox.sqlite")),
+    ("libreboox.sqlite-wal", None),
+    ("libreboox.sqlite-shm", None),
+    ("blobs", Some("files/blobs")),
+    ("templates", Some("files/templates")),
+    ("ai-files", Some("files/ai-files")),
+];
+
+/// In `previous/` once everything of the server was moved there: from then on, what is in the
+/// data directory came from the backup.
+const MOVED_ASIDE: &str = ".complete";
+
+/// Tries of a Gateway call while finishing a restore: the Gateway may start after libreboox.
+const GATEWAY_TRIES: u32 = 10;
+const GATEWAY_RETRY: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Finishes a restore marked `ready` (call it before the store opens), and puts back Gateway
+/// documents a failed restore could not put back. A failed restore is an `Ok(Failed)` and leaves
+/// the server as it was. `Err` means the previous files could not be put back: the server must not
+/// start (a missing database would be created empty); the next start tries again.
+pub async fn apply_pending(cfg: &Config) -> Result<Applied, Error> {
+    apply_pending_with(cfg, GATEWAY_RETRY).await
+}
+
+/// [`apply_pending`] with the pause between Gateway tries given.
+#[doc(hidden)]
+pub async fn apply_pending_with(cfg: &Config, retry: std::time::Duration) -> Result<Applied, Error> {
+    let data_dir = cfg.data_dir.as_path();
+    let root = dir(data_dir);
+    let ready = root.join("ready");
+    // The restore was applied; only the cleanup was cut short.
+    if root.join("applied").exists() {
+        return Ok(finish(&root));
+    }
+    if !ready.exists() {
+        if root.join("previous-gateway.jsonl").exists() {
+            return Ok(match put_back_documents(cfg, &root, retry).await {
+                Some(failed) => failed,
+                None => outcome(data_dir),
+            });
+        }
+        return Ok(Applied::None);
+    }
+    // A start that stopped while swapping the files.
+    if root.join("previous").exists() {
+        put_files_back(data_dir)?;
+        return Ok(failed(cfg, &root, "an earlier start stopped while swapping the files", retry).await);
+    }
+    // The result of an earlier restore goes.
+    for old in ["done.json", "failed.txt"] {
+        let _ = std::fs::remove_file(root.join(old));
+    }
+    match swap(cfg, &root).await {
+        Ok(done) => {
+            let written = serde_json::to_vec(&done)
+                .map_err(io::Error::other)
+                .and_then(|json| write_atomic(&root.join("applied"), &json));
+            match written {
+                Ok(()) => Ok(finish(&root)),
+                Err(e) => {
+                    put_files_back(data_dir)?;
+                    Ok(failed(cfg, &root, &format!("recording the result: {}", e.kind()), retry).await)
+                }
+            }
+        }
+        Err(why) => {
+            put_files_back(data_dir)?;
+            Ok(failed(cfg, &root, &why, retry).await)
+        }
+    }
+}
+
+/// Reads the result of the last restore: `done.json` or `failed.txt`.
+pub fn outcome(data_dir: &Path) -> Applied {
+    let root = dir(data_dir);
+    if let Some(done) = std::fs::read(root.join("done.json")).ok().and_then(|b| serde_json::from_slice::<Done>(&b).ok())
+    {
+        return Applied::Restored { created_at: done.created_at };
+    }
+    match std::fs::read_to_string(root.join("failed.txt")) {
+        Ok(text) => Applied::Failed(text),
+        Err(_) => Applied::None,
+    }
+}
+
+/// Deletes the result of the last restore.
+pub fn dismiss(data_dir: &Path) {
+    let root = dir(data_dir);
+    for f in ["done.json", "failed.txt"] {
+        let _ = std::fs::remove_file(root.join(f));
+    }
+    // Only an empty directory goes.
+    let _ = std::fs::remove_dir(&root);
+}
+
+/// Asks systemd for more start-up time before a slow step (a no-op without systemd).
+fn more_time() {
+    let _ = sd_notify::notify(&[sd_notify::NotifyState::ExtendTimeoutUsec(120_000_000)]);
+}
+
+/// Steps 1–3: the files swapped, the restored database opened (and migrated forward), this
+/// server's sign-in carried into it. `Err` names the step; the caller puts the files back.
+async fn swap(cfg: &Config, root: &Path) -> Result<Done, String> {
+    let data_dir = cfg.data_dir.as_path();
+    let staged = root.join("staged");
+    let header: Header = std::fs::read(staged.join("header.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("reading the backup: its description is missing")?;
+    if !staged.join("libreboox.sqlite").is_file() {
+        return Err("reading the backup: its database is missing".into());
+    }
+    more_time();
+    move_files(data_dir, root).map_err(|e| format!("moving the files: {}", e.kind()))?;
+    more_time();
+    let store = crate::store::Store::open(data_dir)
+        .await
+        .map_err(|e| format!("opening the restored database: {}", step_error(&e, data_dir)))?;
+    let carried = carry_sign_in(store.pool(), &root.join("previous/libreboox.sqlite")).await;
+    store.pool().close().await;
+    carried.map_err(|e| format!("keeping this server's sign-in: {}", sql_error(&e)))?;
+    let changed = url::Url::parse(&header.public_url).map_or(true, |u| u.origin().ascii_serialization() != cfg.base());
+    Ok(Done { created_at: header.created_at, public_url_changed: changed })
+}
+
+/// An error's text, the data directory's path left out.
+fn step_error(e: &Error, data_dir: &Path) -> String {
+    let text = match e {
+        Error::Kit(oc_kit::OcError::Internal(s)) => s.clone(),
+        e => e.to_string(),
+    };
+    text.replace(&data_dir.display().to_string(), "the data directory")
+}
+
+fn sql_error(e: &sqlx::Error) -> String {
+    match e {
+        sqlx::Error::Database(d) => d.message().to_owned(),
+        sqlx::Error::Migrate(_) => "a database migration failed".into(),
+        _ => "a database error".into(),
+    }
+}
+
+/// Moves the server's database and file dirs into `previous/`, marks that done, then moves the
+/// staged ones in. Renames only: the data directory is one file system.
+fn move_files(data_dir: &Path, root: &Path) -> io::Result<()> {
+    let previous = root.join("previous");
+    std::fs::create_dir(&previous)?;
+    for (name, _) in SWAPPED {
+        match std::fs::rename(data_dir.join(name), previous.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    write_atomic(&previous.join(MOVED_ASIDE), b"")?;
+    for (name, staged) in SWAPPED {
+        let Some(staged) = staged else { continue };
+        match std::fs::rename(root.join("staged").join(staged), data_dir.join(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Undoes [`move_files`], however far it got: what came from the backup goes, what is in
+/// `previous/` comes back. Safe to repeat after a crash.
+fn put_files_back(data_dir: &Path) -> Result<(), Error> {
+    let previous = dir(data_dir).join("previous");
+    if !previous.exists() {
+        return Ok(());
+    }
+    let back = || -> io::Result<()> {
+        if previous.join(MOVED_ASIDE).exists() {
+            for (name, _) in SWAPPED {
+                remove_any(&data_dir.join(name))?;
+            }
+            std::fs::remove_file(previous.join(MOVED_ASIDE))?;
+        }
+        for (name, _) in SWAPPED {
+            match std::fs::rename(previous.join(name), data_dir.join(name)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        std::fs::remove_dir_all(&previous)
+    };
+    back().map_err(|e| {
+        Error::Config(format!(
+            "A restore failed and the previous database and files could not be put back ({}). They are in the restore folder of the data directory; start libreboox again to retry.",
+            e.kind()
+        ))
+    })
+}
+
+/// Removes a file or a directory; one that is not there is fine.
+fn remove_any(path: &Path) -> io::Result<()> {
+    let r = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) => Err(e),
+    };
+    match r {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        r => r,
+    }
+}
+
+/// Writes `path` whole or not at all.
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut f = File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)
+}
+
+/// Copies this server's [`AUTH`](super::snapshot::AUTH) tables from its previous database into
+/// the restored one, replacing what is there. Triggers on them in the restored (uploaded) database
+/// are dropped first: they must not see the sign-in.
+async fn carry_sign_in(pool: &sqlx::SqlitePool, previous: &Path) -> Result<(), sqlx::Error> {
+    use sqlx::Connection;
+    if !previous.is_file() {
+        return Ok(());
+    }
+    let path = previous.to_str().ok_or_else(|| sqlx::Error::Protocol("path".into()))?;
+    let mut conn = pool.acquire().await?;
+    sqlx::query("ATTACH DATABASE ? AS prev").bind(path).execute(&mut *conn).await?;
+    let copied = async {
+        let mut tx = conn.begin().await?;
+        let tables = super::snapshot::AUTH;
+        let mut present = Vec::new();
+        for t in tables {
+            let sql: Option<String> =
+                sqlx::query_scalar("SELECT sql FROM prev.sqlite_master WHERE type = 'table' AND name = ?")
+                    .bind(t)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if let Some(sql) = sql {
+                present.push((*t, sql));
+            }
+        }
+        let triggers: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT name FROM main.sqlite_master WHERE type = 'trigger' AND tbl_name IN ({})",
+            tables.iter().map(|t| format!("'{t}'")).collect::<Vec<_>>().join(", ")
+        )))
+        .fetch_all(&mut *tx)
+        .await?;
+        for name in triggers {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TRIGGER main.\"{}\"", name.replace('"', "\"\""))))
+                .execute(&mut *tx)
+                .await?;
+        }
+        for (t, sql) in &present {
+            let exists: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ?")
+                    .bind(t)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            if exists.is_none() {
+                sqlx::query(sqlx::AssertSqlSafe(sql.clone())).execute(&mut *tx).await?;
+            }
+        }
+        // The others refer to `oc_users`: emptied last to first, filled first to last.
+        for (t, _) in present.iter().rev() {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM main.\"{t}\""))).execute(&mut *tx).await?;
+        }
+        for (t, _) in &present {
+            sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO main.\"{t}\" SELECT * FROM prev.\"{t}\"")))
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await
+    }
+    .await;
+    let detached = sqlx::query("DETACH DATABASE prev").execute(&mut *conn).await.map(|_| ());
+    copied.and(detached)
+}
+
+/// Step 4: the restore is applied (`applied` holds its result). Removes what the restore left and
+/// turns `applied` into `done.json`. The old Gateway documents' copy goes first: without `ready`
+/// and `applied`, a copy left behind would be put back at the next start.
+fn finish(root: &Path) -> Applied {
+    let done: Option<Done> = std::fs::read(root.join("applied")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let created_at = done.map_or(0, |d| d.created_at);
+    let removed = remove_any(&root.join("previous-gateway.jsonl")).and_then(|()| remove_any(&root.join("ready")));
+    if let Err(e) = removed {
+        // `applied` stays: the next start finishes.
+        tracing::warn!("Restore: could not clean up after the restore ({}); the next start tries again", e.kind());
+        return Applied::Restored { created_at };
+    }
+    for leftover in ["previous", "staged"] {
+        if let Err(e) = remove_any(&root.join(leftover)) {
+            tracing::warn!("Restore: could not delete a leftover of the restore ({})", e.kind());
+        }
+    }
+    if let Err(e) = std::fs::rename(root.join("applied"), root.join("done.json")) {
+        tracing::warn!("Restore: could not record the result ({})", e.kind());
+    }
+    Applied::Restored { created_at }
+}
+
+/// After the files were put back: records the failure, drops the staged backup, and puts the
+/// previous Gateway documents back.
+async fn failed(cfg: &Config, root: &Path, why: &str, retry: std::time::Duration) -> Applied {
+    let text = format!("Restore failed: {why}. The server is as it was before.");
+    if let Err(e) = std::fs::write(root.join("failed.txt"), &text) {
+        tracing::warn!("Restore: could not record the failure ({})", e.kind());
+    }
+    // From here on, `previous-gateway.jsonl` without `ready` says what is left to do.
+    if let Err(e) = remove_any(&root.join("ready")) {
+        tracing::warn!("Restore: could not remove the restore marker ({})", e.kind());
+    }
+    if let Err(e) = remove_any(&root.join("staged")) {
+        tracing::warn!("Restore: could not delete the staged backup ({})", e.kind());
+    }
+    match put_back_documents(cfg, root, retry).await {
+        Some(worse) => worse,
+        None => Applied::Failed(text),
+    }
+}
+
+/// Replaces the Gateway's documents with `previous-gateway.jsonl`, trying [`GATEWAY_TRIES`] times;
+/// deletes the copy when that worked. `Some(Failed)` when it did not: the copy stays for the next
+/// start and `failed.txt` says so.
+async fn put_back_documents(cfg: &Config, root: &Path, retry: std::time::Duration) -> Option<Applied> {
+    let copy = root.join("previous-gateway.jsonl");
+    // Without the copy a purge would only empty the Gateway.
+    if !copy.is_file() {
+        tracing::warn!("Restore: the old documents' copy is missing; the synced documents stay as they are");
+        return None;
+    }
+    // The uid only names a device user's channels; purge and import do not use it.
+    let last = match crate::gateway::Client::new(&cfg.gateway, "") {
+        Err(e) => e,
+        Ok(gw) => {
+            let mut last = None;
+            for n in 0..GATEWAY_TRIES {
+                if n > 0 {
+                    tokio::time::sleep(retry).await;
+                }
+                more_time();
+                match gateway_docs::replace_with(&gw, &copy).await {
+                    Ok(_) => {
+                        if let Err(e) = std::fs::remove_file(&copy) {
+                            tracing::warn!("Restore: could not delete the old documents' copy ({})", e.kind());
+                        }
+                        return None;
+                    }
+                    Err(e) => last = Some(e),
+                }
+            }
+            last.unwrap_or_else(|| Error::Gateway("Sync Gateway did not answer.".into()))
+        }
+    };
+    let text = format!(
+        "Restore failed: putting the synced documents back: {last}. They are kept; restart libreboox to try again."
+    );
+    tracing::warn!("{text}");
+    if let Err(e) = std::fs::write(root.join("failed.txt"), &text) {
+        tracing::warn!("Restore: could not record the failure ({})", e.kind());
+    }
+    Some(Applied::Failed(text))
 }

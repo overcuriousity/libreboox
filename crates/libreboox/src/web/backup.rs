@@ -1,4 +1,5 @@
-//! The Backup tab: download the whole server as one archive.
+//! The Backup tab: download the whole server as one archive, restore one, and see how the last
+//! restore went.
 
 use askama::Template;
 use axum::Form;
@@ -14,7 +15,7 @@ use oc_kit::ui::{Html, HxAttrs, TypedConfirm};
 use super::status::size;
 use super::{Ctx, everyday, when};
 use crate::app::AppState;
-use crate::backup::restore::{self, RestoreError, Summary};
+use crate::backup::restore::{self, Applied, RestoreError, Summary};
 use crate::error::Error;
 
 pub fn routes() -> Router<AppState> {
@@ -25,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/backup/restore/cancel", post(cancel))
         .route("/backup/restore/start", post(start))
         .route("/backup/restore/state", get(state))
+        .route("/backup/restore/dismiss", post(dismiss))
 }
 
 /// The restore upload route, for the body limit (`app::build`).
@@ -84,13 +86,41 @@ fn staged_block(s: Option<&Summary>) -> Html {
 }
 
 /// What `#restore-staged` holds: the restoring block while a restore runs or waits for the
-/// restart, else the staged backup, if any.
+/// restart, else the result of the last restore and the staged backup, if any.
 fn restore_part(st: &AppState) -> Html {
     let data_dir = st.store.data_dir();
     if st.backup.is_restoring() || data_dir.join("restore/ready").exists() {
         return Html::render(&Restoring);
     }
-    staged_block(restore::staged(data_dir).as_ref())
+    Html::join([outcome_block(&restore::outcome(data_dir)), staged_block(restore::staged(data_dir).as_ref())])
+}
+
+/// The result of the last restore, with "Dismiss".
+#[derive(Template)]
+#[template(path = "backup_outcome.html")]
+struct Outcome {
+    ok: bool,
+    text: String,
+}
+
+fn outcome_block(a: &Applied) -> Html {
+    match a {
+        Applied::None => Html::raw(""),
+        Applied::Restored { created_at } => Html::render(&Outcome {
+            ok: true,
+            text: format!(
+                "Restored the backup of {} UTC. On the tablet, open the libreboox app and press Unenroll, then set it up again: Devices, Set up tablet.",
+                when(Some(*created_at))
+            ),
+        }),
+        Applied::Failed(text) => Html::render(&Outcome { ok: false, text: text.clone() }),
+    }
+}
+
+async fn dismiss(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, RestoreError> {
+    let _guard = st.backup.running.try_lock().map_err(|_| RestoreError::Busy)?;
+    restore::dismiss(st.store.data_dir());
+    Ok(Html::raw("").into_response())
 }
 
 /// The block shown after the restore started: it polls `/backup/restore/state`.
