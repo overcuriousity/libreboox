@@ -740,10 +740,15 @@ pub async fn open_with(cfg: Config, retry: std::time::Duration) -> Result<AppSta
             if !root.join(COPY).is_file() || !root.join("previous").is_dir() {
                 return Err(e);
             }
+            // `applied` goes first: from then on a start that stops anywhere finds `ready` and
+            // `previous/`, and undoes the swap. While it stays, nothing is undone.
+            remove_any(&root.join("applied")).and_then(|()| sync_dir(&root.join("applied"))).map_err(|err| {
+                Error::Config(format!(
+                    "The restored data could not be opened ({why}), and the restore could not be undone ({}). Start libreboox again to retry.",
+                    err.kind()
+                ))
+            })?;
             put_files_back(&cfg.data_dir)?;
-            if let Err(err) = remove_any(&root.join("applied")) {
-                tracing::warn!("Restore: could not remove the restore record ({})", err.kind());
-            }
             let failed = failed(&cfg, &root, &why, retry).await;
             if let Applied::Failed(text) = failed {
                 tracing::warn!("{text}");
@@ -974,7 +979,9 @@ async fn carry_sign_in(pool: &sqlx::SqlitePool, previous: &Path) -> Result<(), s
 /// turns `applied` into `done.json`. The old Gateway documents' copy goes first: without `ready`
 /// and `applied`, a copy left behind would be put back at the next start.
 fn finish(root: &Path) {
-    let removed = remove_any(&root.join(COPY)).and_then(|()| remove_any(&root.join("ready")));
+    let removed = remove_any(&root.join(COPY))
+        .and_then(|()| remove_any(&root.join("ready")))
+        .and_then(|()| sync_dir(&root.join("ready")));
     if let Err(e) = removed {
         // `applied` stays: the next start finishes.
         tracing::warn!("Restore: could not clean up after the restore ({}); the next start tries again", e.kind());
@@ -985,7 +992,9 @@ fn finish(root: &Path) {
             tracing::warn!("Restore: could not delete a leftover of the restore ({})", e.kind());
         }
     }
-    if let Err(e) = std::fs::rename(root.join("applied"), root.join("done.json")) {
+    let renamed =
+        std::fs::rename(root.join("applied"), root.join("done.json")).and_then(|()| sync_dir(&root.join("done.json")));
+    if let Err(e) = renamed {
         tracing::warn!("Restore: could not record the result ({})", e.kind());
     }
 }
@@ -999,7 +1008,7 @@ async fn failed(cfg: &Config, root: &Path, why: &str, retry: std::time::Duration
     }
     // From here on, `previous-gateway.jsonl` without `ready` says what is left to do. While
     // `ready` stays, the next start swaps again: the Gateway must keep the backup's documents.
-    if let Err(e) = remove_any(&root.join("ready")) {
+    if let Err(e) = remove_any(&root.join("ready")).and_then(|()| sync_dir(&root.join("ready"))) {
         tracing::warn!("Restore: could not remove the restore marker ({}); the next start tries again", e.kind());
         return Applied::Failed(text);
     }

@@ -351,6 +351,42 @@ async fn restored_data_that_does_not_open_is_undone_and_the_old_state_opens() {
 }
 
 #[tokio::test]
+async fn an_undo_that_stops_half_way_is_finished_at_the_next_start_and_never_taken_for_a_restore() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    let uid_b = b.o.st.store.uid().to_owned();
+    b.start().await;
+    b.stop().await;
+    let blobs = b.restore().join("staged/files/blobs");
+    std::fs::remove_dir_all(&blobs).unwrap();
+    std::fs::write(&blobs, b"not a folder").unwrap();
+    assert!(matches!(apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap(), Applied::Restored { .. }));
+    // Putting the files back fails: `previous/` cannot be changed.
+    let previous = b.restore().join("previous");
+    std::fs::set_permissions(&previous, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let opened = open_with(b.cfg.clone(), Duration::ZERO).await;
+    std::fs::set_permissions(&previous, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(opened.is_err(), "no server on half-undone data");
+    let restore = b.restore();
+    assert!(!restore.join("applied").exists(), "the restore was no longer final before files moved");
+    for kept in ["ready", "previous", "previous-gateway.jsonl"] {
+        assert!(restore.join(kept).exists(), "{kept}");
+    }
+    assert!(!restore.join("done.json").exists());
+
+    // The next start undoes the swap: the old state and documents, never a "restored" server.
+    let st = open_with(b.cfg.clone(), Duration::ZERO).await.unwrap();
+    assert_eq!(st.store.uid(), uid_b);
+    assert_eq!(std::fs::read(b.o.data.join("blobs/b1")).unwrap(), b"bytes of b");
+    assert_eq!(b.ids(), ["old"]);
+    assert!(matches!(outcome(&b.o.data), Applied::Failed(_)));
+    for gone in ["applied", "ready", "previous", "previous-gateway.jsonl"] {
+        assert!(!restore.join(gone).exists(), "{gone}");
+    }
+}
+
+#[tokio::test]
 async fn a_partial_copy_of_the_documents_is_never_put_back() {
     let dir = tempfile::tempdir().unwrap();
     let b = server_b(dir.path()).await;
