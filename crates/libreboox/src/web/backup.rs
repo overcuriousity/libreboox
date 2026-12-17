@@ -4,7 +4,8 @@ use askama::Template;
 use axum::Router;
 use axum::extract::multipart::MultipartRejection;
 use axum::extract::{DefaultBodyLimit, Multipart, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_TYPE};
+use axum::http::HeaderMap;
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use oc_kit::ui::{Html, HxAttrs, TypedConfirm};
@@ -108,8 +109,10 @@ async fn download(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Err
 async fn upload(
     State(st): State<AppState>,
     _ctx: Ctx,
+    headers: HeaderMap,
     mp: Result<Multipart, MultipartRejection>,
 ) -> Result<Response, RestoreError> {
+    let length = headers.get(CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
     let mut mp = mp.map_err(|_| RestoreError::Refused("The upload could not be read.".into()))?;
     loop {
         let field = mp
@@ -120,12 +123,14 @@ async fn upload(
         if field.name() != Some("file") {
             continue;
         }
-        let summary = restore::receive(&st, field).await?;
+        let summary = restore::receive(&st, field, length).await?;
         return Ok(staged_block(Some(&summary)).into_response());
     }
 }
 
-async fn cancel(State(st): State<AppState>, _ctx: Ctx) -> Response {
+async fn cancel(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, RestoreError> {
+    // While an upload is being checked or a restore runs, its files are not ours to delete.
+    let _guard = st.backup.running.try_lock().map_err(|_| RestoreError::Busy)?;
     restore::discard(st.store.data_dir());
-    Html::raw("").into_response()
+    Ok(Html::raw("").into_response())
 }

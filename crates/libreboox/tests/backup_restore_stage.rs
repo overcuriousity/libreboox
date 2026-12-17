@@ -76,6 +76,16 @@ fn raw(name: &[u8], kind: u8, link: &[u8], data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Only a header: a tar entry that claims `size` bytes it does not have.
+fn claim(name: &[u8], kind: u8, size: u64) -> Vec<u8> {
+    let mut h = tar::Header::new_gnu();
+    h.set_size(size);
+    h.set_entry_type(tar::EntryType::new(kind));
+    h.as_old_mut().name[..name.len()].copy_from_slice(name);
+    h.set_cksum();
+    h.as_bytes().to_vec()
+}
+
 fn pack(parts: &Parts) -> Vec<u8> {
     let mut out = Vec::new();
     for (n, d) in parts {
@@ -164,9 +174,9 @@ async fn an_absolute_path_a_symlink_or_a_hardlink_is_refused() {
     let head = raw(parts[0].0.as_bytes(), b'0', b"", &parts[0].1);
     for (name, kind, link, says) in [
         (&b"/etc/cron.d/x"[..], b'0', &b""[..], "unsafe"),
-        (b"files/blobs/link", b'2', b"/etc/passwd", "other than plain files"),
-        (b"files/blobs/hard", b'1', b"libreboox.sqlite", "other than plain files"),
-        (b"files/blobs/dir/", b'5', b"", "other than plain files"),
+        (b"files/blobs/link", b'2', b"/etc/passwd", "incomplete or not a libreboox backup"),
+        (b"files/blobs/hard", b'1', b"libreboox.sqlite", "incomplete or not a libreboox backup"),
+        (b"files/blobs/dir/", b'5', b"", "incomplete or not a libreboox backup"),
     ] {
         let o = fresh(&dir.path().join(format!("dst{kind}"))).await;
         let mut tar = head.clone();
@@ -244,12 +254,9 @@ async fn an_archive_that_does_not_start_with_its_header_is_refused() {
     refused(parts, "incomplete or not a libreboox backup").await;
 }
 
-#[tokio::test]
-async fn a_snapshot_that_is_not_a_database_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut parts = valid_parts(dir.path()).await;
-    // The manifest is rebuilt so only the snapshot is wrong.
-    let junk = b"not sqlite".to_vec();
+/// Swaps the snapshot for `bytes` and rebuilds the manifest, so only the snapshot is wrong.
+fn replace_snapshot(parts: &mut Parts, junk: Vec<u8>) {
+    use sha2::Digest;
     let mut m: serde_json::Value = serde_json::from_slice(&parts.last().unwrap().1).unwrap();
     for e in m["entries"].as_array_mut().unwrap() {
         if e["path"] == "libreboox.sqlite" {
@@ -257,9 +264,15 @@ async fn a_snapshot_that_is_not_a_database_is_refused() {
             e["sha256"] = hex::encode(sha2::Sha256::digest(&junk)).into();
         }
     }
-    use sha2::Digest;
     parts.last_mut().unwrap().1 = serde_json::to_vec(&m).unwrap();
     parts.iter_mut().find(|(n, _)| n == "libreboox.sqlite").unwrap().1 = junk;
+}
+
+#[tokio::test]
+async fn a_snapshot_that_is_not_a_database_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = valid_parts(dir.path()).await;
+    replace_snapshot(&mut parts, b"not sqlite".to_vec());
     refused(parts, "incomplete or not a libreboox backup").await;
 }
 
@@ -309,4 +322,123 @@ async fn a_second_upload_replaces_the_first() {
     std::fs::write(restore_dir(&o).join("staged/stale"), b"x").unwrap();
     assert_eq!(send(&o, &pack(&parts)).await.0, StatusCode::OK);
     assert!(!restore_dir(&o).join("staged/stale").exists());
+}
+
+#[tokio::test]
+async fn a_snapshot_whose_identity_is_a_view_is_refused() {
+    use sqlx::ConnectOptions;
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = valid_parts(dir.path()).await;
+    let db = dir.path().join("view.sqlite");
+    let mut c =
+        sqlx::sqlite::SqliteConnectOptions::new().filename(&db).create_if_missing(true).connect().await.unwrap();
+    sqlx::raw_sql("CREATE TABLE other (a); CREATE VIEW identity AS SELECT 1 AS a").execute(&mut c).await.unwrap();
+    sqlx::Connection::close(c).await.unwrap();
+    replace_snapshot(&mut parts, std::fs::read(&db).unwrap());
+    refused(parts, "incomplete or not a libreboox backup").await;
+}
+
+#[tokio::test]
+async fn an_oversized_long_name_entry_is_refused_without_reading_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = valid_parts(dir.path()).await;
+    let o = fresh(&dir.path().join("dst")).await;
+    let mut tar = raw(parts[0].0.as_bytes(), b'0', b"", &parts[0].1);
+    tar.extend(claim(b"././@LongLink", b'L', 1 << 30));
+    tar.extend(vec![0u8; 1024]);
+    let (status, body) = send(&o, &tar).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("incomplete or not a libreboox backup"), "{body}");
+    assert!(!restore_dir(&o).exists());
+}
+
+#[tokio::test]
+async fn pax_long_link_and_sparse_entries_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = valid_parts(dir.path()).await;
+    let o = fresh(&dir.path().join("dst")).await;
+    for kind in *b"xgKS" {
+        let mut tar = raw(parts[0].0.as_bytes(), b'0', b"", &parts[0].1);
+        tar.extend(raw(b"pax", kind, b"", b"18 path=a/b/c/d\n"));
+        tar.extend(vec![0u8; 1024]);
+        let (status, body) = send(&o, &tar).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{}: {body}", kind as char);
+        assert!(!restore_dir(&o).exists());
+    }
+}
+
+#[tokio::test]
+async fn a_long_file_name_is_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = valid_parts(dir.path()).await;
+    let long = format!("files/blobs/{}", "n".repeat(150));
+    let mut m: serde_json::Value = serde_json::from_slice(&parts.last().unwrap().1).unwrap();
+    use sha2::Digest;
+    m["entries"].as_array_mut().unwrap().push(serde_json::json!({
+        "path": long, "size": 3, "sha256": hex::encode(sha2::Sha256::digest(b"abc"))
+    }));
+    parts.last_mut().unwrap().1 = serde_json::to_vec(&m).unwrap();
+    let last = parts.pop().unwrap();
+    // The tar crate writes the GNU long-name entry itself.
+    let mut b = tar::Builder::new(Vec::new());
+    for (n, d) in parts.iter().chain([&(long.clone(), b"abc".to_vec()), &last]) {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(d.len() as u64);
+        h.set_mode(0o600);
+        b.append_data(&mut h, n, &d[..]).unwrap();
+    }
+    let o = fresh(&dir.path().join("dst")).await;
+    let (status, body) = send(&o, &b.into_inner().unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(std::fs::read(restore_dir(&o).join("staged").join(&long)).unwrap(), b"abc");
+}
+
+#[tokio::test]
+async fn cancel_while_something_runs_answers_409() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = valid_parts(dir.path()).await;
+    let o = fresh(&dir.path().join("dst")).await;
+    assert_eq!(send(&o, &pack(&parts)).await.0, StatusCode::OK);
+    let _held = o.st.backup.running.try_lock().unwrap();
+    let res = o.post("/backup/restore/cancel", "").await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    assert!(restore_dir(&o).join("staged").exists(), "nothing was deleted");
+}
+
+#[tokio::test]
+async fn a_dropped_upload_leaves_no_archive_and_frees_the_lock() {
+    use futures_util::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let o = fresh(dir.path()).await;
+    let chunks = futures_util::stream::iter([Ok::<_, String>(axum::body::Bytes::from(vec![7u8; 100_000]))])
+        .chain(futures_util::stream::pending());
+    let r = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        libreboox::backup::restore::receive(&o.st, chunks, None),
+    )
+    .await;
+    assert!(r.is_err(), "the upload was still waiting");
+    assert!(!restore_dir(&o).exists(), "no upload.tar stays");
+    assert!(o.st.backup.running.try_lock().is_ok());
+}
+
+#[tokio::test]
+async fn an_upload_that_cannot_fit_is_refused_before_and_while_it_is_written() {
+    use futures_util::StreamExt;
+    let dir = tempfile::tempdir().unwrap();
+    let o = fresh(dir.path()).await;
+    let chunk = || axum::body::Bytes::from(vec![7u8; 60_000]);
+    let receive = |len, free| {
+        let s = futures_util::stream::iter([Ok::<_, String>(chunk()), Ok(chunk())]).boxed();
+        let st = o.st.clone();
+        async move { libreboox::backup::restore::receive_with_free(&st, s, len, Some(free)).await }
+    };
+    // The request says it is 120 000 bytes: three times that needs more than 300 000 free.
+    let e = receive(Some(120_000), 300_000).await.unwrap_err().to_string();
+    assert!(e.contains("Not enough free disk space: the restore needs about"), "{e}");
+    assert!(!restore_dir(&o).exists());
+    // No length given: the stream stops once it passes the free space less 5 %.
+    let e = receive(None, 100_000).await.unwrap_err().to_string();
+    assert!(e.contains("Not enough free disk space"), "{e}");
+    assert!(!restore_dir(&o).exists());
 }

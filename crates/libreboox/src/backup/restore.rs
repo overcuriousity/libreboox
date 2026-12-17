@@ -116,27 +116,70 @@ fn summary(header: &Header, manifest: &Manifest) -> Summary {
     }
 }
 
+/// The restore lock, plus the duty to delete `restore/` when it is let go without a staged
+/// backup: after a refusal, a failure or a dropped request. The cleanup runs before the lock is
+/// released, and the lock travels into the blocking extraction, so no thread still writes into
+/// `restore/` once somebody else holds the lock.
+struct Held {
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+    data_dir: PathBuf,
+    armed: bool,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        if self.armed {
+            discard(&self.data_dir);
+        }
+    }
+}
+
 /// Takes the upload, checks it and stages it. Fails with `Busy` while a backup or restore runs.
-/// A refusal or failure leaves nothing of the upload behind.
+/// A refusal, a failure or a dropped request leaves nothing of the upload behind. `content_length`
+/// is the request's, if it sent one.
 pub async fn receive<E: std::fmt::Display>(
     st: &AppState,
     upload: impl Stream<Item = Result<Bytes, E>>,
+    content_length: Option<u64>,
 ) -> Result<Summary, RestoreError> {
-    let _guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
+    receive_with_free(st, upload, content_length, free_space(st.store.data_dir())).await
+}
+
+/// [`receive`] with the free disk space given, so a test need not fill a disk.
+#[doc(hidden)]
+pub async fn receive_with_free<E: std::fmt::Display>(
+    st: &AppState,
+    upload: impl Stream<Item = Result<Bytes, E>>,
+    content_length: Option<u64>,
+    free: Option<u64>,
+) -> Result<Summary, RestoreError> {
+    let guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
     let data_dir = st.store.data_dir().to_path_buf();
+    let held = Held { _guard: guard, data_dir: data_dir.clone(), armed: true };
     discard(&data_dir);
-    let result = stage(&data_dir, upload).await;
-    if result.is_err() {
-        discard(&data_dir);
-    }
-    result
+    stage(held, upload, content_length, free).await
+}
+
+fn no_space(need: u64) -> RestoreError {
+    RestoreError::Refused(format!("Not enough free disk space: the restore needs about {}.", human(need)))
 }
 
 async fn stage<E: std::fmt::Display>(
-    data_dir: &Path,
+    held: Held,
     upload: impl Stream<Item = Result<Bytes, E>>,
+    content_length: Option<u64>,
+    free: Option<u64>,
 ) -> Result<Summary, RestoreError> {
-    let root = dir(data_dir);
+    let data_dir = held.data_dir.clone();
+    // The upload, its staged copy and the export of what is on the server now.
+    if let (Some(len), Some(free)) = (content_length, free)
+        && free < len.saturating_mul(3)
+    {
+        return Err(no_space(len.saturating_mul(3)));
+    }
+    // While streaming, stop before the disk is full: a margin of 5 %, at most 1 GiB, stays free.
+    let limit = free.map(|f| f - (f / 20).min(1 << 30));
+    let root = dir(&data_dir);
     tokio::fs::create_dir_all(&root).await?;
     let tar_path = root.join("upload.tar");
     let mut out = tokio::io::BufWriter::new(tokio::fs::File::create(&tar_path).await?);
@@ -146,6 +189,9 @@ async fn stage<E: std::fmt::Display>(
         // The message names no detail of the stream: it could echo the request.
         let chunk = chunk.map_err(|_| refused("The upload broke off. Try again."))?;
         size += chunk.len() as u64;
+        if limit.is_some_and(|l| size > l) {
+            return Err(no_space(size.saturating_mul(3)));
+        }
         out.write_all(&chunk).await?;
     }
     out.flush().await?;
@@ -155,22 +201,28 @@ async fn stage<E: std::fmt::Display>(
     }
     // The staged copy and the export of what is on the server now, as an estimate.
     let need = size.saturating_mul(2);
-    if let Some(free) = free_space(data_dir)
+    if let Some(free) = free_space(&data_dir)
         && free < need
     {
-        return Err(refused(&format!("Not enough free disk space: the restore needs about {}.", human(need))));
+        return Err(no_space(need));
     }
 
     let (src, staging) = (tar_path.clone(), root.join("staging"));
-    let (header, manifest) = tokio::task::spawn_blocking(move || extract(&src, &staging))
-        .await
-        .map_err(|e| RestoreError::Io(io::Error::other(e)))??;
+    // The lock goes into the thread and comes back with the result.
+    let (mut held, extracted) = tokio::task::spawn_blocking(move || {
+        let r = extract(&src, &staging);
+        (held, r)
+    })
+    .await
+    .map_err(|e| RestoreError::Io(io::Error::other(e)))?;
+    let (header, manifest) = extracted?;
     check_snapshot(&root.join("staging/libreboox.sqlite")).await?;
     // Staged in one step: a `staged/` that exists has passed every check.
     tokio::fs::rename(root.join("staging"), root.join("staged")).await?;
     if let Err(e) = tokio::fs::remove_file(&tar_path).await {
         tracing::warn!("Could not delete the uploaded archive: {e}");
     }
+    held.armed = false;
     Ok(summary(&header, &manifest))
 }
 
@@ -194,7 +246,8 @@ fn human(bytes: u64) -> String {
     format!("{v:.1} {}", UNITS[unit])
 }
 
-/// The snapshot opens as SQLite and has one `identity` row.
+/// The snapshot opens as SQLite and has one `identity` row. The file is untrusted: views and
+/// triggers in it must not run, so `identity` has to be a plain table before it is read.
 async fn check_snapshot(path: &Path) -> Result<(), RestoreError> {
     use sqlx::{ConnectOptions, Connection};
     let bad = || refused(INCOMPLETE);
@@ -205,9 +258,20 @@ async fn check_snapshot(path: &Path) -> Result<(), RestoreError> {
         .connect()
         .await
         .map_err(|_| bad())?;
-    let rows: Result<i64, _> = sqlx::query_scalar("SELECT COUNT(*) FROM identity").fetch_one(&mut conn).await;
+    let checked = async {
+        sqlx::query("PRAGMA trusted_schema = OFF").execute(&mut conn).await?;
+        let kind: Option<String> = sqlx::query_scalar("SELECT type FROM sqlite_schema WHERE name = 'identity'")
+            .fetch_optional(&mut conn)
+            .await?;
+        if kind.as_deref() != Some("table") {
+            return Ok(false);
+        }
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM identity").fetch_one(&mut conn).await?;
+        Ok::<_, sqlx::Error>(rows == 1)
+    }
+    .await;
     let _ = conn.close().await;
-    if rows.map_err(|_| bad())? == 1 { Ok(()) } else { Err(bad()) }
+    if checked.map_err(|_| bad())? { Ok(()) } else { Err(bad()) }
 }
 
 /// Dotted integers, each part's leading digits: "0.12.3-rc1" is [0, 12, 3].
@@ -281,10 +345,45 @@ fn read_small(entry: impl Read, max: u64) -> Result<Vec<u8>, RestoreError> {
     Ok(v)
 }
 
+/// The largest GNU long-name entry accepted: a path is at most a few hundred bytes.
+const LONG_NAME_MAX: u64 = 4096;
+
+/// Blocking. Reads only the 512-byte headers of the archive and refuses any entry the tar reader
+/// would load whole into memory (PAX, long links) or that is not a plain file: the reader reads a
+/// GNU long-name or PAX entry fully before any check of ours, whatever size it claims.
+fn prescan(tar_path: &Path) -> Result<(), RestoreError> {
+    use std::io::{Seek, SeekFrom};
+    let incomplete = || refused(INCOMPLETE);
+    let mut f = File::open(tar_path)?;
+    let len = f.metadata()?.len();
+    let mut at = 0u64;
+    let mut block = [0u8; 512];
+    while at < len {
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut block).map_err(|_| incomplete())?;
+        if block.iter().all(|b| *b == 0) {
+            return Ok(());
+        }
+        // A size in base-256 (high bit set) is for sizes no backup has: refused with the rest.
+        let size = std::str::from_utf8(&block[124..136])
+            .ok()
+            .and_then(|s| u64::from_str_radix(s.trim_matches(|c| c == '\0' || c == ' '), 8).ok())
+            .ok_or_else(incomplete)?;
+        match block[156] {
+            b'0' | 0 => {}
+            b'L' if size <= LONG_NAME_MAX => {}
+            _ => return Err(incomplete()),
+        }
+        at = at.saturating_add(512).saturating_add(size.div_ceil(512).saturating_mul(512));
+    }
+    Ok(())
+}
+
 /// Blocking. Unpacks `tar_path` into the new directory `staging`, refusing anything outside the
 /// layout, then checks the manifest against what was written.
 fn extract(tar_path: &Path, staging: &Path) -> Result<(Header, Manifest), RestoreError> {
     let incomplete = || refused(INCOMPLETE);
+    prescan(tar_path)?;
     std::fs::create_dir(staging)?;
     let mut archive = tar::Archive::new(io::BufReader::new(File::open(tar_path)?));
     let entries = archive.entries().map_err(|_| incomplete())?;
