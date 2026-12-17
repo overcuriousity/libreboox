@@ -409,7 +409,51 @@ libreboox answers the firmware's update check with 404, so the tablet never upda
 
 ## 12. Backup and restore
 
-libreboox's data (`/var/lib/libreboox`: SQLite database and note blobs) and Sync Gateway's data (`/var/lib/sync-gateway/rosmar`) belong together: copy both, with both services stopped. Both units use a dynamic user, so the real directories are under `/var/lib/private/`.
+Open **Backup** in the owner pages. **Download backup** gives one .tar file. **Restore** takes such a file and replaces everything on the server with it.
+
+### What is in the backup
+
+- Books, notes, templates, reading progress, AI answers and the synced documents (everything Sync Gateway holds).
+- Settings, including the AI keys and the WebDAV passwords, and the server's identity.
+
+Not in the backup:
+
+- Your sign-in: owner account, password, passkeys, API tokens and sessions.
+- The tablets' pairing: devices, their grants and Sync Gateway's tablet sign-ins. Set the tablet up again after a restore.
+- The AI capture folder, the templates cache, the APKs, temporary files and `/etc/libreboox/config.toml`.
+
+The file holds every note, the AI keys and the WebDAV passwords. Keep it as private as the server.
+
+A backup made by a newer libreboox is refused: update the server first. An older one is migrated forward.
+
+### Restore on a fresh install
+
+1. Install libreboox (section 1) and sign in with the new password (section 5).
+2. Open **Backup**, then upload the file under **Restore a backup**. libreboox checks it first and shows what it holds (date, host, version, books, templates, synced documents). Nothing changes yet. **Cancel** drops the file.
+3. Check the summary, press **Restore…**, type `restore` and press **Restore**.
+4. Wait. The page says "Restoring…" and updates by itself while libreboox restarts. Under systemd it starts again alone. Without systemd, start libreboox again by hand.
+5. The page then shows the result. **Dismiss** removes it.
+6. On the tablet, open the libreboox app and press **Unenroll**. Then on the server: Devices, **Set up tablet**.
+
+Restore replaces and never merges. Your own sign-in stays as it is: you sign in as before.
+
+Free space: the server needs about three times the backup's size on the disk that holds `/var/lib/libreboox`. The upload is refused when there is less.
+
+### While it runs
+
+The tablet is paused while the synced documents are replaced: it gets 503 and tries again later, and open sync connections end. The owner pages stay up. Do not run a backup and a restore at the same time; the second is refused.
+
+If a restore fails, the server is as it was before and the Backup page says so with the reason. The tablets sign in again by themselves.
+
+### Gaps
+
+- Work done on the tablet after the last backup may miss pages or pictures. Back up regularly.
+- A book or note deleted before the backup is not removed from a tablet that is paired afterwards: Sync Gateway sends a deletion only to accounts that existed when it was written.
+- A new address: not yet confirmed for data the tablet itself wrote (notes, annotations, covers). libreboox's own documents hold no address and the tablet's settings are made again at setup. See `docs/research/2026-12-16-stored-host-urls.md`.
+
+### By hand
+
+If the web app does not start, copy the directories. libreboox's data (`/var/lib/libreboox`: SQLite database and note blobs) and Sync Gateway's data (`/var/lib/sync-gateway/rosmar`) belong together: copy both, with both services stopped. Both units use a dynamic user, so the real directories are under `/var/lib/private/`.
 
 ```sh
 systemctl stop libreboox sync-gateway
@@ -418,9 +462,9 @@ tar -C /etc -czf /root/libreboox-etc-$(date -u +%Y%m%dT%H%M%SZ).tar.gz libreboox
 systemctl start sync-gateway libreboox
 ```
 
-To restore, stop both, replace both directories under `/var/lib/private/` from the same archive, and start both. The archive holds every note and the device credentials; keep it as private as the server.
+To restore, stop both, replace both directories under `/var/lib/private/` from the same archive, and start both. This archive holds the sign-in and the device credentials too; keep it as private as the server.
 
-`install.sh` backs up only libreboox's directory on an update, because an update does not touch Sync Gateway.
+`install.sh` backs up only libreboox's directory on an update, because an update does not touch Sync Gateway. Use **Download backup** before an update if you want both.
 
 ## 13. AI
 
