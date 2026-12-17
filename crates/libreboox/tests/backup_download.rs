@@ -188,3 +188,31 @@ async fn leftover_backup_tmp_dirs_are_removed_at_start() {
     let _o = Owner::new(dir.path(), true).await;
     assert!(!data.join("backup-tmp-old").exists());
 }
+
+#[tokio::test]
+async fn the_download_asks_the_proxy_not_to_buffer_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeGateway::start("neocloud").await;
+    let o = Owner::with_gateway(dir.path(), &fake.url).await;
+    let res = o.get("/backup/download").await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.headers()["x-accel-buffering"], "no");
+}
+
+#[tokio::test]
+async fn a_gateway_failure_after_the_headers_ends_the_body_with_an_error_and_frees_the_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeGateway::start("neocloud").await;
+    let o = Owner::with_gateway(dir.path(), &fake.url).await;
+    seed(&o, &fake).await;
+    fake.set_fail(true);
+    // The headers go out before the export: the failure can only end the body.
+    let err = download(&o).await.unwrap_err();
+    assert!(!err.is_empty());
+    assert!(o.st.backup.running.try_lock().is_ok());
+    let left = std::fs::read_dir(&o.data)
+        .unwrap()
+        .flatten()
+        .any(|e| e.file_name().to_string_lossy().starts_with("backup-tmp-"));
+    assert!(!left, "the temporary directory went with the failure");
+}

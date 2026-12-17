@@ -204,9 +204,11 @@ async fn counts(snapshot: &Path) -> Result<(u64, u64), Error> {
     Ok((books as u64, templates as u64))
 }
 
-/// Starts a backup: exports the Gateway documents, then snapshots the database (spec 5.5), then
-/// streams the archive. Returns the file name and the body. Fails with 409 while another backup
-/// runs. The temporary files and the lock go when the stream ends, either way.
+/// Starts a backup and returns the file name and the body at once: the headers go out before
+/// the slow part, so no proxy's read timeout runs out while the Gateway documents are exported and
+/// the database is copied (spec 5.5: in that order); then the archive streams. Fails with 409 while
+/// another backup runs; a later failure ends the body with an error. The temporary files and the
+/// lock go when the stream ends, either way.
 pub async fn download(st: &AppState) -> Result<(String, Body), Error> {
     let guard = st
         .backup
@@ -214,6 +216,28 @@ pub async fn download(st: &AppState) -> Result<(String, Body), Error> {
         .clone()
         .try_lock_owned()
         .map_err(|_| Error::Kit(oc_kit::OcError::Conflict("A backup is already running.".into())))?;
+    let created_at = st.store.now();
+    let name = format!("libreboox-backup-{}.tar", stamp(created_at));
+    let (tx, mut rx) = mpsc::channel::<Item>(8);
+    let st = st.clone();
+    tokio::spawn(async move {
+        if let Err(e) = produce(&st, guard, created_at, tx.clone()).await {
+            tracing::warn!("A backup download failed: {e}");
+            let _ = tx.send(Err(io::Error::other(e.to_string()))).await;
+        }
+    });
+    let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
+    Ok((name, Body::from_stream(stream)))
+}
+
+/// Exports, snapshots and writes the archive into `tx`. Holds `guard` until the archive is written
+/// or the work stopped.
+async fn produce(
+    st: &AppState,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+    created_at: i64,
+    tx: mpsc::Sender<Item>,
+) -> Result<(), Error> {
     let data_dir = st.store.data_dir().to_path_buf();
     let dir = data_dir.join(format!("backup-tmp-{}", crate::store::token()));
     std::fs::create_dir(&dir).map_err(|e| step("creating its temporary directory", e))?;
@@ -225,7 +249,6 @@ pub async fn download(st: &AppState) -> Result<(String, Body), Error> {
     let files = snapshot::referenced_files(&db).await?;
     let (books, templates) = counts(&db).await?;
 
-    let created_at = st.store.now();
     let header = Header {
         format: FORMAT,
         libreboox_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -233,20 +256,15 @@ pub async fn download(st: &AppState) -> Result<(String, Body), Error> {
         uid: st.store.uid().to_owned(),
         public_url: st.cfg.public_url.to_string(),
     };
-    let name = format!("libreboox-backup-{}.tar", stamp(created_at));
-
-    let (tx, mut rx) = mpsc::channel::<Item>(8);
-    tokio::task::spawn_blocking(move || {
-        let out = Chunks { tx: tx.clone(), buf: Vec::with_capacity(CHUNK) };
+    let written = tokio::task::spawn_blocking(move || {
+        let out = Chunks { tx, buf: Vec::with_capacity(CHUNK) };
         let result = write(out, &header, &tmp.0, &data_dir, &files, (documents, books, templates));
         // Gone before the stream ends, so a finished download leaves nothing behind.
         drop(tmp);
         drop(guard);
-        if let Err(e) = result {
-            tracing::warn!("A backup download failed: {e}");
-            let _ = tx.blocking_send(Err(e));
-        }
-    });
-    let stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
-    Ok((name, Body::from_stream(stream)))
+        result
+    })
+    .await
+    .map_err(|e| step("writing the archive", e))?;
+    written.map_err(|e| step("writing the archive", e))
 }
