@@ -51,6 +51,8 @@ pub struct AppState {
     pub library: crate::library::Mirror,
     /// The last read of the notes count from Sync Gateway.
     pub notes: crate::notes::Notes,
+    /// Backup and restore: one at a time.
+    pub backup: crate::backup::BackupState,
 }
 
 impl AppState {
@@ -104,6 +106,7 @@ impl AppState {
             ai,
             library,
             notes: crate::notes::Notes::default(),
+            backup: crate::backup::BackupState::default(),
         })
     }
 }
@@ -171,8 +174,18 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
         timeout: std::time::Duration::from_secs(3600),
         overrides: Vec::new(),
     };
+    // A backup streams for as long as the disk takes.
+    let backup = Limits {
+        body_bytes: Limits::default().body_bytes,
+        timeout: std::time::Duration::from_secs(3 * 3600),
+        overrides: Vec::new(),
+    };
     let limits = Limits {
-        overrides: vec![("/integrations/templates/upload", uploads), (crate::web::BOOK_UPLOAD, books)],
+        overrides: vec![
+            ("/integrations/templates/upload", uploads),
+            (crate::web::BOOK_UPLOAD, books),
+            ("/backup/download", backup),
+        ],
         ..Limits::default()
     };
     let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, limits);

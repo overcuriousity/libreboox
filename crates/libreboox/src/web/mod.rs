@@ -3,6 +3,7 @@
 
 mod account;
 mod ai;
+mod backup;
 mod blocklist;
 mod devices;
 mod integrations;
@@ -133,6 +134,7 @@ pub fn routes() -> Router<AppState> {
         .merge(blocklist::routes())
         .merge(requests::routes())
         .merge(status::routes())
+        .merge(backup::routes())
         .merge(account::routes())
 }
 
@@ -164,11 +166,12 @@ impl FromRequestParts<AppState> for Ctx {
 }
 
 /// The kit's vocabulary has no tablet or pulse icon; these are the nearest meanings.
-const NAV: [(&str, Icon, &str); 5] = [
+const NAV: [(&str, Icon, &str); 6] = [
     ("/integrations", Icon::Link, "Integrations"),
     ("/devices", Icon::Notes, "Devices"),
     ("/requests", Icon::Timeline, "Requests"),
     ("/status", Icon::Info, "Status"),
+    ("/backup", Icon::Archive, "Backup"),
     ("/account", Icon::Account, "Account"),
 ];
 
