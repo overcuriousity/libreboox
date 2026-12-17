@@ -336,3 +336,48 @@ async fn delete_user_removes_the_user_and_a_missing_one_is_fine() {
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     gw.delete_user(&p).await.unwrap();
 }
+
+/// A restore imports the archive's documents on a server with another uid: the tombstone keeps the
+/// archive's owner and channel, so a user granted that channel still sees it.
+#[tokio::test]
+async fn a_tombstone_imported_on_another_server_stays_in_its_owners_channel() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let (gw_a, uid_a) = admin_client();
+    let (gw_b, _) = admin_client();
+    let id = format!("libreboox-real-{}", hex(12));
+    gw_a.put_doc(&id, &doc_of(&uid_a, 1)).await.unwrap();
+    let rev = gw_a.get_doc(&id).await.unwrap().unwrap()["_rev"].as_str().unwrap().to_owned();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    http.delete(format!("{ADMIN}/neocloud/{id}?rev={rev}")).send().await.unwrap();
+    let exported = gw_a.export_doc(&rev_of(&gw_a, &id).await).await.unwrap();
+    gw_a.purge_all().await.unwrap();
+
+    // The grant exists before the import: Sync Gateway does not backfill a tombstone to a later grant.
+    let p = principal(&hex(32));
+    gw_a.ensure_user(&p, &[]).await.unwrap();
+    let (session, _) = gw_a.create_session(&p, Duration::from_secs(3600)).await.unwrap();
+    gw_b.import_docs(&[exported]).await.unwrap();
+
+    let feed = http
+        .get(format!("{ADMIN}/neocloud/_changes?filter=sync_gateway/bychannel&channels={uid_a}&style=all_docs"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(feed.contains(&id) && feed.contains("\"deleted\":true"), "{feed}");
+    let seen = http
+        .get(format!("{PUBLIC}/neocloud/_changes?style=all_docs"))
+        .header("Cookie", format!("{COOKIE_NAME}={session}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(seen.contains(&id), "{seen}");
+}

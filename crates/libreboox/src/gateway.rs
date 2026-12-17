@@ -38,6 +38,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// The status page's limit per check, so it never hangs on a stuck Gateway.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_MAX: usize = 1 << 20;
+/// Per-request timeout of an export or an import batch (documents up to [`DOC_MAX`]).
+const BULK_TIMEOUT: Duration = Duration::from_secs(300);
 /// One page of the changes feed, documents included.
 const CHANGES_MAX: usize = 16 << 20;
 /// The largest document a backup reads (attachments inline).
@@ -358,7 +360,8 @@ impl Client {
         if !since.is_empty() {
             query.push(("since", since));
         }
-        let (status, body) = self.call_with(Method::GET, &["_changes"], &query, None, CHANGES_MAX, WHAT).await?;
+        let (status, body) =
+            self.call_with(Method::GET, &["_changes"], &query, None, Limits::reply(CHANGES_MAX), WHAT).await?;
         let invalid = || Error::Gateway("Sync Gateway answered an unreadable changes feed.".into());
         let body = body.ok_or_else(invalid)?;
         if !status.is_success() {
@@ -378,42 +381,45 @@ impl Client {
     }
 
     /// The document at revision `r.rev` with its revision history (`_revisions`) and attachments
-    /// inline, as `import_docs` takes it back. Over [`DOC_MAX`] is an error.
+    /// inline, as `import_docs` takes it back. A tombstone has no body, which the sync function
+    /// refuses on import (it needs an owner and a scope), so one without gets this installation's
+    /// uid as `user` and `<uid>-` as `dbId` (the exporting server owns the document); Sync Gateway
+    /// drops the body of a tombstone again, but keeps its channel. Over [`DOC_MAX`] is an error.
     pub async fn export_doc(&self, r: &DocRev) -> Result<Value, Error> {
         const WHAT: &str = "exporting a document";
         let query = [("rev", r.rev.as_str()), ("revs", "true"), ("attachments", "true")];
-        let (status, body) = self.call_with(Method::GET, &[&r.id], &query, None, DOC_MAX, WHAT).await?;
+        let (status, body) = self
+            .call_with(Method::GET, &[&r.id], &query, None, Limits { reply_max: DOC_MAX, timeout: BULK_TIMEOUT }, WHAT)
+            .await?;
         let Some(body) = body else {
             return Err(Error::Gateway("A Sync Gateway document is larger than 64 MiB; the backup stopped.".into()));
         };
         if !status.is_success() {
             return Err(unexpected(WHAT, status));
         }
-        serde_json::from_slice(&body)
-            .map_err(|_| Error::Gateway("Sync Gateway answered an unreadable document.".into()))
+        let mut doc: Value = serde_json::from_slice(&body)
+            .map_err(|_| Error::Gateway("Sync Gateway answered an unreadable document.".into()))?;
+        if let Some(o) = doc.as_object_mut()
+            && o.get("_deleted").and_then(Value::as_bool) == Some(true)
+        {
+            o.entry("user").or_insert_with(|| json!(self.uid.to_string()));
+            o.entry("dbId").or_insert_with(|| json!(format!("{}-", self.uid)));
+        }
+        Ok(doc)
     }
 
     /// Writes exported documents as they are: `_rev` and `_revisions` kept, no new revision made
-    /// (`new_edits: false`). A tombstone has no body, which the sync function refuses (it needs an
-    /// owner and a scope), so one without gets this installation's uid and scope `<uid>-`; Sync
-    /// Gateway drops the body of a tombstone, only its revision stays. Any document Sync Gateway
-    /// refuses makes the call an error.
+    /// (`new_edits: false`); documents are sent as given, so a tombstone without an owner fails. Any
+    /// document Sync Gateway refuses makes the call an error.
     pub async fn import_docs(&self, docs: &[Value]) -> Result<(), Error> {
         if docs.is_empty() {
             return Ok(());
         }
         const WHAT: &str = "importing documents";
-        let mut docs = docs.to_vec();
-        for d in &mut docs {
-            if let Some(o) = d.as_object_mut()
-                && o.get("_deleted").and_then(Value::as_bool) == Some(true)
-            {
-                o.entry("user").or_insert_with(|| json!(self.uid.to_string()));
-                o.entry("dbId").or_insert_with(|| json!(format!("{}-", self.uid)));
-            }
-        }
         let body = json!({"new_edits": false, "docs": docs});
-        let (status, reply) = self.call(Method::POST, &["_bulk_docs"], Some(&body), WHAT).await?;
+        let limits = Limits { reply_max: REPLY_MAX, timeout: BULK_TIMEOUT };
+        let (status, reply) = self.call_with(Method::POST, &["_bulk_docs"], &[], Some(&body), limits, WHAT).await?;
+        let reply = reply.ok_or_else(|| Error::Gateway(format!("Sync Gateway's reply to {WHAT} is too large.")))?;
         if !status.is_success() {
             return Err(unexpected(WHAT, status));
         }
@@ -493,7 +499,8 @@ impl Client {
             query.push(("since", since));
         }
         query.push(("limit", limit.as_str()));
-        let (status, body) = self.call_with(Method::GET, &["_changes"], &query, None, CHANGES_MAX, WHAT).await?;
+        let (status, body) =
+            self.call_with(Method::GET, &["_changes"], &query, None, Limits::reply(CHANGES_MAX), WHAT).await?;
         let Some(body) = body else {
             return Ok(None);
         };
@@ -513,19 +520,19 @@ impl Client {
         body: Option<&Value>,
         what: &str,
     ) -> Result<(StatusCode, Vec<u8>), Error> {
-        let (status, body) = self.call_with(method, segments, &[], body, REPLY_MAX, what).await?;
+        let (status, body) = self.call_with(method, segments, &[], body, Limits::reply(REPLY_MAX), what).await?;
         let body = body.ok_or_else(|| Error::Gateway(format!("Sync Gateway's reply to {what} is too large.")))?;
         Ok((status, body))
     }
 
-    /// [`Self::call`] with a query string and a reply limit; `None` for a reply over `reply_max`.
+    /// [`Self::call`] with a query string and [`Limits`]; `None` for a reply over `limits.reply_max`.
     async fn call_with(
         &self,
         method: Method,
         segments: &[&str],
         query: &[(&str, &str)],
         body: Option<&Value>,
-        reply_max: usize,
+        limits: Limits,
         what: &str,
     ) -> Result<(StatusCode, Option<Vec<u8>>), Error> {
         let mut url = self.admin.clone();
@@ -538,7 +545,8 @@ impl Client {
             url.query_pairs_mut().extend_pairs(query);
         }
         // Without it a document read with attachments comes back as multipart.
-        let mut req = self.http.request(method, url).header(reqwest::header::ACCEPT, "application/json");
+        let mut req =
+            self.http.request(method, url).timeout(limits.timeout).header(reqwest::header::ACCEPT, "application/json");
         if let Some((user, pass)) = &self.auth {
             req = req.basic_auth(user, Some(pass));
         }
@@ -551,12 +559,25 @@ impl Client {
         let status = res.status();
         let mut out = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(unreachable)? {
-            if out.len() + chunk.len() > reply_max {
+            if out.len() + chunk.len() > limits.reply_max {
                 return Ok((status, None));
             }
             out.extend_from_slice(&chunk);
         }
         Ok((status, Some(out)))
+    }
+}
+
+/// What one admin call may take: reply size and time.
+#[derive(Clone, Copy)]
+struct Limits {
+    reply_max: usize,
+    timeout: Duration,
+}
+
+impl Limits {
+    fn reply(reply_max: usize) -> Self {
+        Self { reply_max, timeout: TIMEOUT }
     }
 }
 
@@ -746,12 +767,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tombstone_is_imported_with_an_owner_and_scope() {
+    async fn an_exported_tombstone_names_its_owner_and_scope() {
         let (fake, gw) = client().await;
-        gw.import_docs(&[json!({"_id": "t", "_rev": "2-abc", "_deleted": true})]).await.unwrap();
-        let d = fake.doc("t").unwrap();
+        fake.put_raw("t", json!({"_deleted": true}));
+        let rev = DocRev { id: "t".into(), rev: "1-fake".into(), deleted: true };
+        let d = gw.export_doc(&rev).await.unwrap();
         assert_eq!((d["user"].as_str(), d["dbId"].as_str()), (Some(UID), Some(format!("{UID}-").as_str())));
-        assert_eq!(d["_rev"], "2-abc");
+        assert_eq!(d["_rev"], "1-fake");
     }
 
     #[tokio::test]

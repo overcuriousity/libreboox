@@ -1,7 +1,7 @@
 # Sync Gateway 3.2.2 on rosmar: export, import, purge (backup)
 
 Date: 2026-12-16. Fixture: `scripts/gateway-fixture.sh up`; tests: `tests/gateway_real.rs`
-(`LIBREBOOX_TEST_GATEWAY=1 cargo test -p libreboox --test gateway_real`, 7 passed).
+(`LIBREBOOX_TEST_GATEWAY=1 cargo test -p libreboox --test gateway_real`, 8 passed).
 
 What `gateway::Client` does, and what the real Gateway showed:
 
@@ -16,9 +16,15 @@ What `gateway::Client` does, and what the real Gateway showed:
   inline attachment data (a 5 MB one, SHA-256 equal after the round trip) is accepted, so no per-document
   `PUT ?new_edits=false` fallback is needed. The reply is one entry per document; a failed one has `error`.
 - **Tombstones need an owner**: the sync function runs on an imported tombstone, which has no body and (after a
-  purge) no old document, so it answers `403 outside native library`. `import_docs` adds `user` = the uid and
-  `dbId` = `<uid>-` to a tombstone that lacks them; the Gateway drops the body again, the revision is the
-  exported one (checked: `_changes` lists it deleted with the same rev, `GET` answers 404).
+  purge) no old document, so it answers `403 outside native library`. `export_doc` adds `user` = the exporting
+  server's uid and `dbId` = `<uid>-` to a tombstone that lacks them (the exporting server owns the document);
+  `import_docs` sends documents as given. The Gateway drops the body again but keeps the channel: a tombstone
+  exported with uid A and imported through a Client for uid B is in channel A in the admin
+  `_changes?filter=sync_gateway/bychannel&channels=A` and in the public feed of a user granted A
+  (`a_tombstone_imported_on_another_server_stays_in_its_owners_channel`). The grant must exist before the
+  import: Sync Gateway does not backfill a tombstone to a user granted its channel later (also true for a tombstone
+  written normally).
+- **Time**: `export_doc` and the `_bulk_docs` call have a 5 minute request timeout (the client's is 20 s).
 - **Purge**: `POST /{db}/_purge {"<id>": ["*"]}` removes documents, tombstones too; the reply is
   `{"purged": {"<id>": ["*"]}}`. `purge_all` pages `_changes` by `since` (not from the start: `_user/` entries
   are never purged) in batches of 200.
