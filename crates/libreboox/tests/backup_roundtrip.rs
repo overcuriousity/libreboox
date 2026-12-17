@@ -16,7 +16,7 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libreboox::app::{AppState, build};
-use libreboox::backup::restore::{Applied, apply_pending_with};
+use libreboox::backup::restore::{Applied, apply_pending_with, open_with};
 use libreboox::boox::oss;
 use libreboox::library::book::{MARKER, metadata_doc, native_key};
 use libreboox::library::catalog;
@@ -170,7 +170,7 @@ async fn restored(dir: &Path) -> (A, AppState, axum::Router, FakeGateway) {
     assert_eq!(docs["gone"]["_deleted"], json!(true));
     assert_eq!(docs["with-attachment"]["_attachments"]["page.png"]["digest"], "sha1-abc");
 
-    let st = AppState::open(cfg).await.unwrap();
+    let st = open_with(cfg, Duration::ZERO).await.unwrap();
     let app = build(st.clone()).await.unwrap().layer(MockConnectInfo(SocketAddr::from(([127, 0, 0, 1], 5000))));
     (a, st, app, fake)
 }

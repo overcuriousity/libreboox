@@ -131,13 +131,9 @@ async fn run(cli: Cli) -> Result<(), Error> {
 
 async fn serve(cfg: config::Config) -> Result<(), Error> {
     let bind = cfg.bind;
-    // A restore marked ready replaces the database and files before they are opened.
-    match libreboox::backup::restore::apply_pending(&cfg).await? {
-        libreboox::backup::restore::Applied::None => {}
-        libreboox::backup::restore::Applied::Restored { .. } => tracing::info!("Restored a backup"),
-        libreboox::backup::restore::Applied::Failed(why) => tracing::warn!("{why}"),
-    }
-    let st = app::AppState::open(cfg).await?;
+    // A restore marked ready replaces the database and files before they are opened; it is final
+    // once they opened.
+    let st = libreboox::backup::restore::open(cfg).await?;
     if let Some(file) = libreboox::web::ensure_owner_to_file(st.store.pool(), &st.cfg.data_dir).await? {
         tracing::warn!("Created user {}; its first password is in {}", libreboox::web::OWNER, file.display());
     }

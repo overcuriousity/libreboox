@@ -14,9 +14,8 @@ use axum::extract::connect_info::MockConnectInfo;
 use axum::http::StatusCode;
 use http_body_util::BodyExt;
 use libreboox::app::{AppState, build};
-use libreboox::backup::restore::{Applied, apply_pending_with, outcome};
+use libreboox::backup::restore::{Applied, apply_pending_with, open_with, outcome};
 use libreboox::config::Config;
-use libreboox::store::Store;
 use serde_json::json;
 use support::owner::{Owner, config_with, text};
 
@@ -113,6 +112,12 @@ async fn apply_pending_swaps_in_the_backup_and_keeps_this_servers_sign_in() {
     let applied = apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap();
     let Applied::Restored { created_at } = applied else { panic!("{applied:?}") };
     assert!(created_at > 0);
+    // Not final until the restored data opened: the way back is kept.
+    for kept in ["applied", "ready", "previous", "previous-gateway.jsonl"] {
+        assert!(b.restore().join(kept).exists(), "{kept}");
+    }
+    let st = open_with(b.cfg.clone(), Duration::ZERO).await.unwrap();
+    assert_eq!(st.store.uid(), b.uid_a);
 
     let r = b.reopen().await;
     assert_eq!(r.st.store.uid(), b.uid_a, "the backup's identity");
@@ -190,9 +195,9 @@ async fn an_older_backup_is_migrated_forward() {
     std::fs::write(o.data.join("restore/ready"), b"").unwrap();
     let cfg = libreboox::config::load(&config_with(&dir.path().join("b"), &fake.url)).unwrap();
 
-    let applied = apply_pending_with(&cfg, Duration::ZERO).await.unwrap();
-    assert_eq!(applied, Applied::Restored { created_at: 1_700_000_000 });
-    let store = Store::open(&o.data).await.unwrap();
+    let st = open_with(cfg, Duration::ZERO).await.unwrap();
+    assert_eq!(outcome(&o.data), Applied::Restored { created_at: 1_700_000_000 });
+    let store = st.store;
     assert_eq!(store.uid(), "q_older");
     let version: i64 = newest.split('_').next().unwrap().parse().unwrap();
     let ran: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM _sqlx_migrations WHERE version = ?")
@@ -301,22 +306,97 @@ async fn a_restore_whose_cleanup_was_cut_short_finishes_without_touching_the_gat
     b.stop().await;
     let restore = b.restore();
     let copy = std::fs::read(restore.join("previous-gateway.jsonl")).unwrap();
-    assert!(matches!(apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap(), Applied::Restored { .. }));
+    open_with(b.cfg.clone(), Duration::ZERO).await.unwrap();
     // As if the process had stopped right after the swap: the result recorded, nothing cleaned.
     std::fs::rename(restore.join("done.json"), restore.join("applied")).unwrap();
     std::fs::write(restore.join("previous-gateway.jsonl"), copy).unwrap();
     std::fs::write(restore.join("ready"), b"").unwrap();
     let calls = b.fake.calls().len();
 
-    let applied = apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap();
-    assert!(matches!(applied, Applied::Restored { .. }), "{applied:?}");
-    assert_eq!(b.fake.calls().len(), calls, "the Gateway was left alone");
+    let st = open_with(b.cfg.clone(), Duration::ZERO).await.unwrap();
+    assert_eq!(st.store.uid(), b.uid_a);
+    assert!(
+        b.fake.calls()[calls..].iter().all(|c| !c.contains("_purge") && !c.contains("_bulk_docs")),
+        "the Gateway was left alone"
+    );
     assert_eq!(b.ids(), ["doc1"]);
     for gone in ["ready", "previous-gateway.jsonl", "applied"] {
         assert!(!restore.join(gone).exists(), "{gone}");
     }
     assert!(restore.join("done.json").is_file());
-    assert_eq!(Store::open(&b.o.data).await.unwrap().uid(), b.uid_a);
+}
+
+#[tokio::test]
+async fn restored_data_that_does_not_open_is_undone_and_the_old_state_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    let uid_b = b.o.st.store.uid().to_owned();
+    b.start().await;
+    b.stop().await;
+    // The database opens, but the app cannot use the restored blob store: a file, not a folder.
+    let blobs = b.restore().join("staged/files/blobs");
+    std::fs::remove_dir_all(&blobs).unwrap();
+    std::fs::write(&blobs, b"not a folder").unwrap();
+
+    let st = open_with(b.cfg.clone(), Duration::ZERO).await.unwrap();
+    assert_eq!(st.store.uid(), uid_b, "the old state opened");
+    assert_eq!(std::fs::read(b.o.data.join("blobs/b1")).unwrap(), b"bytes of b");
+    assert_eq!(b.ids(), ["old"], "the old Gateway documents are back");
+    let Applied::Failed(why) = outcome(&b.o.data) else { panic!("no failure recorded") };
+    assert!(why.starts_with("Restore failed: starting with the restored data: "), "{why}");
+    assert!(!why.contains(b.o.data.to_str().unwrap()), "no path: {why}");
+    for gone in ["applied", "ready", "staged", "previous", "previous-gateway.jsonl"] {
+        assert!(!b.restore().join(gone).exists(), "{gone}");
+    }
+}
+
+#[tokio::test]
+async fn a_partial_copy_of_the_documents_is_never_put_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    b.stop().await;
+    // An export that was cut short: only the temporary name exists.
+    let tmp = b.restore().join("previous-gateway.jsonl.tmp");
+    std::fs::write(&tmp, b"{\"_id\":\"half\",\"_rev\":\"1-a\"}\n").unwrap();
+    let calls = b.fake.calls().len();
+    assert_eq!(apply_pending_with(&b.cfg, Duration::ZERO).await.unwrap(), Applied::None);
+    assert!(b.fake.calls()[calls..].iter().all(|c| !c.contains("_purge") && !c.contains("_bulk_docs")));
+    assert_eq!(b.ids(), ["old"]);
+    assert!(!tmp.exists(), "the leftover is deleted");
+}
+
+#[tokio::test]
+async fn the_copy_of_the_documents_appears_only_once_the_export_is_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    b.fake.set_fail(true);
+    let res = b.o.post("/backup/restore/start", "name=restore").await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!b.restore().join("previous-gateway.jsonl").exists());
+    assert!(!b.restore().join("previous-gateway.jsonl.tmp").exists());
+    b.fake.set_fail(false);
+    b.start().await;
+    assert!(b.restore().join("previous-gateway.jsonl").is_file());
+    assert!(!b.restore().join("previous-gateway.jsonl.tmp").exists());
+}
+
+#[tokio::test]
+async fn when_the_restore_marker_cannot_be_removed_the_gateway_keeps_the_backups_documents() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let b = server_b(dir.path()).await;
+    b.start().await;
+    b.stop().await;
+    let restore = b.restore();
+    // Nothing can be added to or removed from the restore folder: the swap fails at once, and
+    // `ready` stays.
+    std::fs::set_permissions(&restore, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let applied = apply_pending_with(&b.cfg, Duration::ZERO).await;
+    std::fs::set_permissions(&restore, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(applied.unwrap(), Applied::Failed(_)));
+    assert!(restore.join("ready").exists());
+    assert!(restore.join("previous-gateway.jsonl").exists(), "the copy is kept");
+    assert_eq!(b.ids(), ["doc1"], "matches the staged backup the next start swaps in again");
 }
 
 #[tokio::test]

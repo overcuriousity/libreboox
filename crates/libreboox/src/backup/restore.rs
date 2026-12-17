@@ -87,7 +87,7 @@ pub fn discard(data_dir: &Path) {
         let name = e.file_name();
         // The result of the last restore, and the only copy of the old documents if putting them
         // back failed.
-        if name == "done.json" || name == "failed.txt" || name == "previous-gateway.jsonl" {
+        if name == "done.json" || name == "failed.txt" || name == COPY {
             continue;
         }
         let p = e.path();
@@ -249,7 +249,7 @@ pub async fn start(st: &AppState, confirm: &str) -> Result<(), RestoreError> {
     }
     let guard = st.backup.running.clone().try_lock_owned().map_err(|_| RestoreError::Busy)?;
     // The only copy of the old documents, left by a restore that could not put them back.
-    if dir(&data_dir).join("previous-gateway.jsonl").exists() {
+    if dir(&data_dir).join(COPY).exists() {
         return Err(refused(
             "A previous restore could not put the synced documents back; they are kept in restore/previous-gateway.jsonl. Restart libreboox to retry putting them back.",
         ));
@@ -280,14 +280,14 @@ pub async fn start(st: &AppState, confirm: &str) -> Result<(), RestoreError> {
 /// error the restore directory holds no `ready` and no `previous-gateway.jsonl`.
 async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError> {
     let root = dir(data_dir);
-    let (previous, ready) = (root.join("previous-gateway.jsonl"), root.join("ready"));
+    let (previous, ready) = (root.join(COPY), root.join("ready"));
     let stopped = |e: &dyn std::fmt::Display| {
         RestoreError::Gateway(format!(
             "Restore stopped while writing the synced documents: {e}. The synced documents are as they were; a tablet whose sign-in was removed signs in again by itself."
         ))
     };
     let prepared = async {
-        gateway_docs::export_to(&st.gateway, &previous).await?;
+        export_copy(&st.gateway, &root).await?;
         let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM device")
             .fetch_all(st.store.pool())
             .await
@@ -304,8 +304,11 @@ async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError
     }
     let replaced = async {
         gateway_docs::replace_with(&st.gateway, &root.join("staged/gateway/docs.jsonl")).await?;
-        tokio::fs::write(&ready, b"")
+        let marker = ready.clone();
+        tokio::task::spawn_blocking(move || write_atomic(&marker, b""))
             .await
+            .map_err(io::Error::other)
+            .and_then(|r| r)
             .map_err(|_| crate::error::Error::Config("The restore marker could not be written.".into()))
     }
     .await;
@@ -324,6 +327,34 @@ async fn swap_gateway(st: &AppState, data_dir: &Path) -> Result<(), RestoreError
     }
     Ok(())
 }
+
+/// Exports the Gateway's documents to `previous-gateway.jsonl`. The name appears only once the
+/// export is complete and on disk: a copy under that name is always whole.
+async fn export_copy(gw: &crate::gateway::Client, root: &Path) -> Result<(), Error> {
+    let (tmp, copy) = (root.join(COPY_TMP), root.join(COPY));
+    let exported = gateway_docs::export_to(gw, &tmp).await;
+    let committed = match exported {
+        Ok(_) => tokio::task::spawn_blocking(move || {
+            File::open(&tmp)?.sync_all()?;
+            std::fs::rename(&tmp, &copy)?;
+            sync_dir(&copy)
+        })
+        .await
+        .map_err(io::Error::other)
+        .and_then(|r| r)
+        .map_err(|_| Error::Config("The copy of the synced documents could not be written.".into())),
+        Err(e) => Err(e),
+    };
+    if committed.is_err() {
+        let _ = std::fs::remove_file(root.join(COPY_TMP));
+    }
+    committed
+}
+
+/// The previous Gateway documents, kept until a restore is finished or undone.
+const COPY: &str = "previous-gateway.jsonl";
+/// [`COPY`] while it is written; never acted on.
+const COPY_TMP: &str = "previous-gateway.jsonl.tmp";
 
 /// Bytes the server may still write to the data directory's file system; `None` if unknown.
 fn free_space(data_dir: &Path) -> Option<u64> {
@@ -628,12 +659,14 @@ pub async fn apply_pending_with(cfg: &Config, retry: std::time::Duration) -> Res
     let data_dir = cfg.data_dir.as_path();
     let root = dir(data_dir);
     let ready = root.join("ready");
-    // The restore was applied; only the cleanup was cut short.
-    if root.join("applied").exists() {
-        return Ok(finish(&root));
+    // A copy whose export did not finish is not a copy.
+    let _ = std::fs::remove_file(root.join(COPY_TMP));
+    // The restore was applied; the start that opens it decides ([`open`]).
+    if let Some(done) = applied(&root) {
+        return Ok(Applied::Restored { created_at: done.created_at });
     }
     if !ready.exists() {
-        if root.join("previous-gateway.jsonl").exists() {
+        if root.join(COPY).exists() {
             return Ok(match put_back_documents(cfg, &root, retry).await {
                 Some(failed) => failed,
                 None => outcome(data_dir),
@@ -656,7 +689,7 @@ pub async fn apply_pending_with(cfg: &Config, retry: std::time::Duration) -> Res
                 .map_err(io::Error::other)
                 .and_then(|json| write_atomic(&root.join("applied"), &json));
             match written {
-                Ok(()) => Ok(finish(&root)),
+                Ok(()) => Ok(Applied::Restored { created_at: done.created_at }),
                 Err(e) => {
                     put_files_back(data_dir)?;
                     Ok(failed(cfg, &root, &format!("recording the result: {}", e.kind()), retry).await)
@@ -666,6 +699,56 @@ pub async fn apply_pending_with(cfg: &Config, retry: std::time::Duration) -> Res
         Err(why) => {
             put_files_back(data_dir)?;
             Ok(failed(cfg, &root, &why, retry).await)
+        }
+    }
+}
+
+/// The result of a swap that worked and waits for its first start (`restore/applied`).
+fn applied(root: &Path) -> Option<Done> {
+    std::fs::read(root.join("applied")).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// Opens the server: finishes a pending restore ([`apply_pending`]), then [`AppState::open`].
+/// A restore is final only once the restored data opened; if it does not, the restore is undone
+/// (files and Gateway documents) and the previous state is opened instead.
+pub async fn open(cfg: Config) -> Result<AppState, Error> {
+    open_with(cfg, GATEWAY_RETRY).await
+}
+
+/// [`open`] with the pause between Gateway tries given.
+#[doc(hidden)]
+pub async fn open_with(cfg: Config, retry: std::time::Duration) -> Result<AppState, Error> {
+    match apply_pending_with(&cfg, retry).await? {
+        Applied::None => {}
+        Applied::Restored { .. } => tracing::info!("Restore: opening the restored data"),
+        Applied::Failed(why) => tracing::warn!("{why}"),
+    }
+    let root = dir(&cfg.data_dir);
+    let opened = AppState::open(cfg.clone()).await;
+    if applied(&root).is_none() {
+        return opened;
+    }
+    match opened {
+        Ok(st) => {
+            finish(&root);
+            tracing::info!("Restored a backup");
+            Ok(st)
+        }
+        Err(e) => {
+            let why = format!("starting with the restored data: {}", step_error(&e, &cfg.data_dir));
+            // Without the old documents' copy the restore cannot be undone in step: it stays.
+            if !root.join(COPY).is_file() || !root.join("previous").is_dir() {
+                return Err(e);
+            }
+            put_files_back(&cfg.data_dir)?;
+            if let Err(err) = remove_any(&root.join("applied")) {
+                tracing::warn!("Restore: could not remove the restore record ({})", err.kind());
+            }
+            let failed = failed(&cfg, &root, &why, retry).await;
+            if let Applied::Failed(text) = failed {
+                tracing::warn!("{text}");
+            }
+            AppState::open(cfg).await
         }
     }
 }
@@ -813,7 +896,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut f = File::create(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    std::fs::rename(&tmp, path)?;
+    sync_dir(path)
+}
+
+/// Makes a rename or a new file in `path`'s directory durable.
+fn sync_dir(path: &Path) -> io::Result<()> {
+    match path.parent() {
+        Some(parent) => File::open(parent)?.sync_all(),
+        None => Ok(()),
+    }
 }
 
 /// Copies this server's [`AUTH`](super::snapshot::AUTH) tables from its previous database into
@@ -878,17 +970,15 @@ async fn carry_sign_in(pool: &sqlx::SqlitePool, previous: &Path) -> Result<(), s
     copied.and(detached)
 }
 
-/// Step 4: the restore is applied (`applied` holds its result). Removes what the restore left and
+/// Step 4, once the restored data opened ([`open`]): the restore is final. Removes what it left and
 /// turns `applied` into `done.json`. The old Gateway documents' copy goes first: without `ready`
 /// and `applied`, a copy left behind would be put back at the next start.
-fn finish(root: &Path) -> Applied {
-    let done: Option<Done> = std::fs::read(root.join("applied")).ok().and_then(|b| serde_json::from_slice(&b).ok());
-    let created_at = done.map_or(0, |d| d.created_at);
-    let removed = remove_any(&root.join("previous-gateway.jsonl")).and_then(|()| remove_any(&root.join("ready")));
+fn finish(root: &Path) {
+    let removed = remove_any(&root.join(COPY)).and_then(|()| remove_any(&root.join("ready")));
     if let Err(e) = removed {
         // `applied` stays: the next start finishes.
         tracing::warn!("Restore: could not clean up after the restore ({}); the next start tries again", e.kind());
-        return Applied::Restored { created_at };
+        return;
     }
     for leftover in ["previous", "staged"] {
         if let Err(e) = remove_any(&root.join(leftover)) {
@@ -898,7 +988,6 @@ fn finish(root: &Path) -> Applied {
     if let Err(e) = std::fs::rename(root.join("applied"), root.join("done.json")) {
         tracing::warn!("Restore: could not record the result ({})", e.kind());
     }
-    Applied::Restored { created_at }
 }
 
 /// After the files were put back: records the failure, drops the staged backup, and puts the
@@ -908,9 +997,11 @@ async fn failed(cfg: &Config, root: &Path, why: &str, retry: std::time::Duration
     if let Err(e) = std::fs::write(root.join("failed.txt"), &text) {
         tracing::warn!("Restore: could not record the failure ({})", e.kind());
     }
-    // From here on, `previous-gateway.jsonl` without `ready` says what is left to do.
+    // From here on, `previous-gateway.jsonl` without `ready` says what is left to do. While
+    // `ready` stays, the next start swaps again: the Gateway must keep the backup's documents.
     if let Err(e) = remove_any(&root.join("ready")) {
-        tracing::warn!("Restore: could not remove the restore marker ({})", e.kind());
+        tracing::warn!("Restore: could not remove the restore marker ({}); the next start tries again", e.kind());
+        return Applied::Failed(text);
     }
     if let Err(e) = remove_any(&root.join("staged")) {
         tracing::warn!("Restore: could not delete the staged backup ({})", e.kind());
@@ -925,7 +1016,7 @@ async fn failed(cfg: &Config, root: &Path, why: &str, retry: std::time::Duration
 /// deletes the copy when that worked. `Some(Failed)` when it did not: the copy stays for the next
 /// start and `failed.txt` says so.
 async fn put_back_documents(cfg: &Config, root: &Path, retry: std::time::Duration) -> Option<Applied> {
-    let copy = root.join("previous-gateway.jsonl");
+    let copy = root.join(COPY);
     // Without the copy a purge would only empty the Gateway.
     if !copy.is_file() {
         tracing::warn!("Restore: the old documents' copy is missing; the synced documents stay as they are");
