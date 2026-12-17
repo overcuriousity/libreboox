@@ -3,7 +3,7 @@
 use askama::Template;
 use axum::Router;
 use axum::extract::State;
-use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_ENCODING, CONTENT_TYPE};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use oc_kit::ui::Html;
@@ -37,6 +37,8 @@ async fn download(State(st): State<AppState>, _ctx: Ctx) -> Result<Response, Err
         [
             (CONTENT_TYPE, "application/x-tar".to_owned()),
             (CACHE_CONTROL, "no-store".to_owned()),
+            // The kit's compression layer skips a response that names an encoding: the tar stays as is.
+            (CONTENT_ENCODING, "identity".to_owned()),
             (CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
         ],
         body,

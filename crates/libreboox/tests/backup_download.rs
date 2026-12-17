@@ -156,3 +156,35 @@ async fn signed_out_the_download_redirects_to_sign_in() {
     assert!(res.status().is_redirection(), "{}", res.status());
     assert!(res.headers()[header::LOCATION].to_str().unwrap().starts_with("/auth/sign-in"));
 }
+
+#[tokio::test]
+async fn the_download_is_not_compressed_even_when_the_browser_accepts_it() {
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    use tower::ServiceExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeGateway::start("neocloud").await;
+    let o = Owner::with_gateway(dir.path(), &fake.url).await;
+    let r = o
+        .req(Method::GET, "/backup/download")
+        .header(header::ACCEPT_ENCODING, "gzip, br")
+        .body(Body::empty())
+        .map(|r: Request<Body>| r)
+        .unwrap();
+    let res = o.app.clone().oneshot(r).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let enc = res.headers().get(header::CONTENT_ENCODING).map(|v| v.to_str().unwrap().to_owned());
+    assert!(matches!(enc.as_deref(), None | Some("identity")), "{enc:?}");
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(tar::Archive::new(&bytes[..]).entries().unwrap().count(), 4);
+}
+
+#[tokio::test]
+async fn leftover_backup_tmp_dirs_are_removed_at_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(data.join("backup-tmp-old")).unwrap();
+    std::fs::write(data.join("backup-tmp-old/libreboox.sqlite"), b"x").unwrap();
+    let _o = Owner::new(dir.path(), true).await;
+    assert!(!data.join("backup-tmp-old").exists());
+}

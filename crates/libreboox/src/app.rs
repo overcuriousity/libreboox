@@ -85,6 +85,7 @@ impl AppState {
         let templates = crate::boox::template_store::TemplateStore::open(&store).await?;
         // The template source settings' caches (before 2026.12.9): uploads replaced them.
         remove_old_template_cache(&cfg.data_dir);
+        remove_backup_leftovers(&cfg.data_dir);
         crate::tablet_apps::remove_uploaded(&cfg.data_dir);
         // Inspected now so the log says what setup will install; again whenever the file changes.
         let companion_apk = crate::bundled::BundledCompanion::new(cfg.companion_apk.clone());
@@ -108,6 +109,20 @@ impl AppState {
             notes: crate::notes::Notes::default(),
             backup: crate::backup::BackupState::default(),
         })
+    }
+}
+
+/// Deletes `<data_dir>/backup-tmp-*`: a download that was killed left a database copy there, with
+/// the AI keys and WebDAV passwords in it. Failures are logged, never fatal.
+fn remove_backup_leftovers(data_dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with("backup-tmp-") {
+            match std::fs::remove_dir_all(e.path()) {
+                Ok(()) => tracing::info!("Deleted a leftover backup directory"),
+                Err(err) => tracing::warn!("Could not delete a leftover backup directory: {err}"),
+            }
+        }
     }
 }
 
