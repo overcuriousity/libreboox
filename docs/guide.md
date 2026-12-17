@@ -201,9 +201,12 @@ What the template does:
 - one TLS server for that host name; port 80 serves `/.well-known/acme-challenge/` from `/var/www/acme` and redirects everything else to 443;
 - no body size limit and no request buffering, because note blobs (OSS PUT) are tens of MB and may go to any path; libreboox limits every other body itself;
 - `/replicate` as a WebSocket upgrade with 1 h read and send timeouts and no buffering;
+- `/backup/` (backup download and restore upload) with 3 h read and send timeouts and no buffering either way: a download starts only once the synced documents and the database are copied, an upload is checked after its last byte, and both hold every secret, so nginx keeps no copy in its temporary files;
 - `X-Forwarded-For` set to the connecting address, never passed through from the client; libreboox trusts it only from loopback (`trusted_proxies`).
 
 libreboox sets HSTS and the other security headers itself; nginx adds none.
+
+**Updating an existing install:** the installer ships the template but never changes nginx's configuration. A configuration from before the Backup tab lacks the `location /backup/` block: copy it from the template (`/usr/local/share/libreboox/nginx.conf`) into your server block, then `nginx -t && systemctl reload nginx`. Without it a large backup or restore stops after 60 seconds with 504.
 
 ## 4. Check
 
@@ -420,7 +423,7 @@ Not in the backup:
 
 - Your sign-in: owner account, password, passkeys, API tokens and sessions.
 - The tablets' pairing: devices, their grants and Sync Gateway's tablet sign-ins. Set the tablet up again after a restore.
-- The AI capture folder, the templates cache, the APKs, temporary files and `/etc/libreboox/config.toml`.
+- The AI capture folder, the templates download cache (`templates-cache/`; your templates are in the backup), the APKs, temporary files and `/etc/libreboox/config.toml`.
 
 The file holds every note, the AI keys and the WebDAV passwords. Keep it as private as the server.
 
@@ -444,6 +447,8 @@ Free space: the server needs about three times the backup's size on the disk tha
 The tablet is paused while the synced documents are replaced: it gets 503 and tries again later, and open sync connections end. The owner pages stay up. Do not run a backup and a restore at the same time; the second is refused.
 
 If a restore fails, the server is as it was before and the Backup page says so with the reason. The tablets sign in again by themselves.
+
+Behind nginx, the `location /backup/` block of section 3 must be in place; an older configuration cuts a large backup or restore after 60 seconds.
 
 ### Gaps
 

@@ -6,7 +6,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
-- Backup and restore from the web interface: **Backup** offers **Download backup**, one .tar file with the books, notes, templates, settings (AI keys and WebDAV passwords included) and the synced documents, and **Restore**, which checks an uploaded backup, shows what it holds and, once `restore` is typed, replaces the server's data and restarts libreboox. The sign-in and the tablets' pairing are not part of it: set the tablet up again afterwards. The tablet gets 503 while the synced documents are replaced; a failed restore leaves the server as it was. Guide section 12.
+- Backup and restore from the web interface: **Backup** offers **Download backup**, one .tar file with the books, notes, templates, settings (AI keys and WebDAV passwords included) and the synced documents, and **Restore**, which checks an uploaded backup, shows what it holds and, once `restore` is typed, replaces the server's data and restarts libreboox. The sign-in and the tablets' pairing are not part of it: set the tablet up again afterwards. The tablet gets 503 while the synced documents are replaced; a failed restore leaves the server as it was and the Backup page shows why. Guide section 12.
+- nginx template: a `location /backup/` block with 3 h timeouts and no buffering, for the backup download and the restore upload. **Existing installs:** the installer does not change nginx's configuration; copy the block from the updated template (`/usr/local/share/libreboox/nginx.conf`) into your server block and reload nginx (guide section 3). Without it a large backup or restore stops after 60 seconds.
 
 ## [2026.12.19] - 2026-12-15
 
