@@ -286,7 +286,7 @@ async fn overview_lists_four_areas_with_status() {
     assert!(!page.contains("Time server"), "{page}");
     // Forms live on the sub-pages now.
     let main = &page[page.find("id=\"integrations\"").unwrap()..];
-    assert!(!main.contains("tab-ntp"), "{main}");
+    assert!(!main.contains("<form") && !main.contains("tab-ntp"), "{main}");
 
     // With a folder: the folder count and the last check.
     let id = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
