@@ -3,8 +3,9 @@
 Date: 2026-12-16. Question: after a restore onto a server with a different address, do the restored
 Sync Gateway documents still point at the old address, so that something breaks?
 
-**Status: partly answered. The tablet was not connected, so the part that needs it is not checked.**
-No rewrite code was written (spec §5.8: only if a stored document holds the host).
+**Status: answered (tablet checked 2026-12-18). No synced document holds the server's address, so a
+restore onto a new address needs no rewrite.** No rewrite code was written (spec §5.8: only if a
+stored document holds the host).
 
 ## What is known
 
@@ -17,21 +18,26 @@ No rewrite code was written (spec §5.8: only if a stored document holds the hos
   read from a synced document. After **Unenroll** and **Set up tablet** that entry names the new
   address.
 
-## What is not yet confirmed
+## What the tablet holds (checked 2026-12-18)
 
-Whether documents the tablet itself wrote (notes, annotations, covers, reading data) store an
-absolute URL of the own store, `https://<host>/...` or `https://<bucket>.<host>/...`. If they do,
-those links point at the old address after a restore onto a new one. The guide therefore says an
-address change is "not yet confirmed" for data the tablet wrote.
+The BOOX apps keep their synced Couchbase Lite databases on shared storage, in
+`/storage/emulated/0/.ksync/couch/<uid>-<scope>.cblite2/db.sqlite3` (readable over adb without root).
+All of them were pulled (26 databases, about 14 000 documents: notes and their per-notebook
+databases, NOTE_TREE, READER_LIBRARY, MESSAGE, CALENDAR_TREE, APP_DATA) and every document body
+(`kv_default.body`, Fleece, strings stored as plain bytes) was searched with SQLite `instr`:
 
-## How to check
+| Searched for | Documents that hold it |
+|---|---|
+| `http` (any URL) | 0 |
+| the libreboox host name | 1, inside a local file path of a third-party sync app (`nativeAbsolutePath` of a book), not a URL |
+| `libreboox` | MESSAGE and a few NOTE_TREE / READER_LIBRARY records: libreboox's own marker and ids, no address |
 
-The plan's Task 7, Step 1, with the tablet connected (adb at `~/Android/Sdk/platform-tools/adb`):
+So documents the tablet writes (notes, annotations, reading data, library records) refer to objects
+by key and to files by local path, never by a URL of the server. The pulled copy was deleted after the
+search; no contents are recorded here.
 
-1. Pull the notes and reader Couchbase Lite databases the BOOX apps keep, or read the Gateway
-   documents of the owner's notes (admin port, `_changes` with `include_docs`), and search them for
-   the libreboox host name and for `https://`. Take the host name from the companion's cluster entry.
-2. Search the server's Gateway documents the same way.
-3. Record what holds a host and in which field, with document types only: no contents, no personal data.
-4. If some do, add a rewrite after the restore (new revisions, other hosts left alone, same port rule
-   as `oss::own_key`). If none do, write that here and say in the guide that an address change is supported.
+## Result
+
+An address change is supported: libreboox's own documents hold no address, the cloud-config document
+is republished with the current address at start, and the tablet's documents hold none. After
+**Unenroll** and **Set up tablet** the tablet uses the new address.

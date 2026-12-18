@@ -454,7 +454,7 @@ Behind nginx, the `location /backup/` block of section 3 must be in place; an ol
 
 - Work done on the tablet after the last backup may miss pages or pictures. Back up regularly.
 - A book or note deleted before the backup is not removed from a tablet that is paired afterwards: Sync Gateway sends a deletion only to accounts that existed when it was written.
-- A new address: not yet confirmed for data the tablet itself wrote (notes, annotations, covers). libreboox's own documents hold no address and the tablet's settings are made again at setup. See `docs/research/2026-12-16-stored-host-urls.md`.
+- A new address works: no synced document holds the server's address (libreboox's own documents and the tablet's were checked), and the tablet's settings are made again at setup. See `docs/research/2026-12-16-stored-host-urls.md`.
 
 ### By hand
 
