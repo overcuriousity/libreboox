@@ -1,0 +1,6 @@
+<div class="oc-notice oc-notice--{% if ok %}success{% else %}danger{% endif %}" id="restore-outcome" role="status">
+  <div class="oc-notice__text oc-stack">
+    <p>{{ text }}</p>
+    <div class="oc-row"><button type="button" class="oc-btn" hx-post="/backup/restore/dismiss" hx-target="#restore-outcome" hx-swap="outerHTML" hx-disabled-elt="this">Dismiss</button></div>
+  </div>
+</div>

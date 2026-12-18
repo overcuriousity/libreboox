@@ -112,6 +112,7 @@ fn status_of(head: &str) -> u16 {
 struct Server {
     app: axum::Router,
     store: Store,
+    backup: libreboox::backup::BackupState,
     addr: String,
 }
 
@@ -131,6 +132,7 @@ async fn server(dir: &std::path::Path, admin: &str, public: &str) -> Server {
     std::fs::write(&path, toml).unwrap();
     let st = AppState::open(libreboox::config::load(&path).unwrap()).await.unwrap();
     let store = st.store.clone();
+    let backup = st.backup.clone();
     let app = build(st).await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
@@ -138,7 +140,7 @@ async fn server(dir: &std::path::Path, admin: &str, public: &str) -> Server {
     tokio::spawn(async move {
         axum::serve(listener, serving.into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap();
     });
-    Server { app, store, addr }
+    Server { app, store, backup, addr }
 }
 
 async fn call(
@@ -538,4 +540,23 @@ async fn real_gateway_upgrade_returns_101() {
 
     let (_, head) = upgrade(&s.addr, "/replicate/_blipsync", Some("QSGwrong")).await;
     assert_eq!(status_of(&head), 401, "{head}");
+}
+
+#[tokio::test]
+async fn an_open_tunnel_closes_when_a_restore_begins_and_new_ones_are_refused() {
+    let fake = FakeGateway::start("neocloud").await;
+    let up = Upstream::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = server(dir.path(), &fake.url, &up.addr).await;
+    let a = device(&s, "3f2b8c1e-0d4a-4b6e-9a57-1c2d3e4f5a6b").await;
+    let (mut t, head) = upgrade(&s.addr, "/replicate/_blipsync", Some(&a.front)).await;
+    assert_eq!(status_of(&head), 101, "{head}");
+    assert_eq!(roundtrip(&mut t, b"ping").await, b"ping");
+    s.backup.begin_restore();
+    assert!(closed_within(&mut t, Duration::from_secs(2)).await, "the tunnel stayed open during a restore");
+    let (_, head) = upgrade(&s.addr, "/replicate/_blipsync", Some(&a.front)).await;
+    assert_eq!(status_of(&head), 503, "{head}");
+    s.backup.end_restore();
+    let (_, head) = upgrade(&s.addr, "/replicate/_blipsync", Some(&a.front)).await;
+    assert_eq!(status_of(&head), 101, "{head}");
 }

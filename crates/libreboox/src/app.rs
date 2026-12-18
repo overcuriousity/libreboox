@@ -51,6 +51,8 @@ pub struct AppState {
     pub library: crate::library::Mirror,
     /// The last read of the notes count from Sync Gateway.
     pub notes: crate::notes::Notes,
+    /// Backup and restore: one at a time.
+    pub backup: crate::backup::BackupState,
 }
 
 impl AppState {
@@ -83,6 +85,7 @@ impl AppState {
         let templates = crate::boox::template_store::TemplateStore::open(&store).await?;
         // The template source settings' caches (before 2026.12.9): uploads replaced them.
         remove_old_template_cache(&cfg.data_dir);
+        remove_backup_leftovers(&cfg.data_dir);
         crate::tablet_apps::remove_uploaded(&cfg.data_dir);
         // Inspected now so the log says what setup will install; again whenever the file changes.
         let companion_apk = crate::bundled::BundledCompanion::new(cfg.companion_apk.clone());
@@ -104,7 +107,22 @@ impl AppState {
             ai,
             library,
             notes: crate::notes::Notes::default(),
+            backup: crate::backup::BackupState::default(),
         })
+    }
+}
+
+/// Deletes `<data_dir>/backup-tmp-*`: a download that was killed left a database copy there, with
+/// the AI keys and WebDAV passwords in it. Failures are logged, never fatal.
+fn remove_backup_leftovers(data_dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir) else { return };
+    for e in entries.flatten() {
+        if e.file_name().to_string_lossy().starts_with("backup-tmp-") {
+            match std::fs::remove_dir_all(e.path()) {
+                Ok(()) => tracing::info!("Deleted a leftover backup directory"),
+                Err(err) => tracing::warn!("Could not delete a leftover backup directory: {err}"),
+            }
+        }
     }
 }
 
@@ -171,8 +189,25 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
         timeout: std::time::Duration::from_secs(3600),
         overrides: Vec::new(),
     };
+    // A backup streams for as long as the disk takes.
+    let backup = Limits {
+        body_bytes: Limits::default().body_bytes,
+        timeout: std::time::Duration::from_secs(3 * 3600),
+        overrides: Vec::new(),
+    };
+    // A restore upload is a whole server: a day's disk, not a minute's.
+    let restore = Limits {
+        body_bytes: crate::backup::restore::RESTORE_MAX,
+        timeout: std::time::Duration::from_secs(3 * 3600),
+        overrides: Vec::new(),
+    };
     let limits = Limits {
-        overrides: vec![("/integrations/templates/upload", uploads), (crate::web::BOOK_UPLOAD, books)],
+        overrides: vec![
+            ("/integrations/templates/upload", uploads),
+            (crate::web::BOOK_UPLOAD, books),
+            ("/backup/download", backup),
+            (crate::web::RESTORE_UPLOAD, restore),
+        ],
         ..Limits::default()
     };
     let ui = secure(ui, &dep, &st.cfg.kit.trusted_proxies, limits);

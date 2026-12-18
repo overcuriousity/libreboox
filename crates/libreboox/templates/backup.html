@@ -1,0 +1,18 @@
+<div class="oc-columns oc-stack">
+  <div class="oc-page-head"><h1 class="oc-text-page">Backup</h1></div>
+  <section class="oc-stack" aria-labelledby="download-head">
+    <h2 class="oc-text-section" id="download-head">Download a backup</h2>
+    <p>Holds books, notes, templates, AI and library settings, including AI keys and WebDAV passwords. Keep it as private as the server. Not included: your sign-in and the tablets' pairing — set the tablet up again after a restore.</p>
+    <div class="oc-row"><a class="oc-btn" href="/backup/download">Download backup</a><span class="oc-secondary">about {{ size }}</span></div>
+  </section>
+  <section class="oc-stack" aria-labelledby="restore-head">
+    <h2 class="oc-text-section" id="restore-head">Restore a backup</h2>
+    <p>Upload a backup made by libreboox. It is checked first; nothing on this server changes until you confirm.</p>
+    <form class="lb-drop" hx-post="/backup/restore/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-target="#restore-staged" hx-swap="innerHTML" data-lb-progress="restore-progress">
+      <label class="lb-drop__zone" for="restore-file"><span>Drop a backup here or</span> <span class="oc-btn oc-btn--primary">{{ oc_kit::ui::Icon::New }}<span>Upload backup</span></span><span class="oc-secondary">A .tar file from Download backup.</span></label>
+      <input class="lb-drop__input" id="restore-file" type="file" name="file" accept=".tar,application/x-tar">
+    </form>
+    {%- let progress = "restore-progress" %}{% include "upload_progress.html" %}
+    <div id="restore-staged" aria-live="polite">{{ staged }}</div>
+  </section>
+</div>

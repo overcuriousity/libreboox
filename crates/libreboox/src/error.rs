@@ -17,6 +17,9 @@ pub enum Error {
     Invalid { field: crate::settings::Field, msg: String },
     #[error(transparent)]
     Kit(#[from] OcError),
+    /// Not a failure: a restore is ready and the process leaves so that it is started again.
+    #[error("Restarting to finish the restore.")]
+    Restart,
 }
 
 impl Error {
@@ -26,6 +29,7 @@ impl Error {
             Self::Gateway(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::Invalid { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Kit(e) => e.status(),
+            Self::Restart => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }

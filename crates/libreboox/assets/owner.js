@@ -104,8 +104,11 @@ if (typeof document !== "undefined") {
       u.input.value = "";
     } else {
       part(u.box, "bar").hidden = true;
-      part(u.box, "text").textContent = "";
-      part(u.box, "failed").hidden = false;
+      // A refusal that says why (409, 422: a restore upload) shows its sentence instead.
+      const xhr = e.detail.xhr;
+      const why = [409, 422].includes(xhr?.status) && xhr.responseText.length < 300 ? xhr.responseText : "";
+      part(u.box, "text").textContent = why;
+      part(u.box, "failed").hidden = why !== "";
     }
   });
 

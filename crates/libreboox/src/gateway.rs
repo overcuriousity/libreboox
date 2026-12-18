@@ -38,8 +38,14 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// The status page's limit per check, so it never hangs on a stuck Gateway.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLY_MAX: usize = 1 << 20;
+/// Per-request timeout of an export or an import batch (documents up to [`DOC_MAX`]).
+const BULK_TIMEOUT: Duration = Duration::from_secs(300);
 /// One page of the changes feed, documents included.
 const CHANGES_MAX: usize = 16 << 20;
+/// The largest document a backup reads (attachments inline).
+pub const DOC_MAX: usize = 64 << 20;
+/// Documents per `_purge` call.
+const PURGE_BATCH: u32 = 200;
 
 /// Every document names its owner (`user`, the installation uid) and a scope (`dbId`) inside the
 /// owner's namespace; only a user granted the owner's channel may write it. From `manage.go`.
@@ -342,6 +348,124 @@ impl Client {
         Ok(true)
     }
 
+    /// One page of every document in the database, tombstones included, regardless of channel: each
+    /// one's winning revision, at most `limit` changes after `since` (`""`: from the start), and the
+    /// sequence to continue from (equal to `since` when nothing is left). `_local/` documents and
+    /// `_user/` entries are not documents and are skipped.
+    pub async fn doc_revs(&self, since: &str, limit: u32) -> Result<(Vec<DocRev>, String), Error> {
+        const WHAT: &str = "listing the documents";
+        let limit = limit.to_string();
+        let mut query =
+            vec![("style", "all_docs"), ("active_only", "false"), ("include_docs", "false"), ("limit", limit.as_str())];
+        if !since.is_empty() {
+            query.push(("since", since));
+        }
+        let (status, body) =
+            self.call_with(Method::GET, &["_changes"], &query, None, Limits::reply(CHANGES_MAX), WHAT).await?;
+        let invalid = || Error::Gateway("Sync Gateway answered an unreadable changes feed.".into());
+        let body = body.ok_or_else(invalid)?;
+        if !status.is_success() {
+            return Err(unexpected(WHAT, status));
+        }
+        let reply: Value = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let mut out = Vec::new();
+        for r in reply["results"].as_array().ok_or_else(invalid)? {
+            let id = r["id"].as_str().ok_or_else(invalid)?;
+            if id.starts_with("_local/") || id.starts_with("_user/") {
+                continue;
+            }
+            let rev = r["changes"][0]["rev"].as_str().ok_or_else(invalid)?;
+            out.push(DocRev { id: id.to_owned(), rev: rev.to_owned(), deleted: r["deleted"].as_bool() == Some(true) });
+        }
+        Ok((out, last_seq(&reply)?))
+    }
+
+    /// The document at revision `r.rev` with its revision history (`_revisions`) and attachments
+    /// inline, as `import_docs` takes it back. A tombstone has no body, which the sync function
+    /// refuses on import (it needs an owner and a scope), so one without gets this installation's
+    /// uid as `user` and `<uid>-` as `dbId` (the exporting server owns the document); Sync Gateway
+    /// drops the body of a tombstone again, but keeps its channel. Over [`DOC_MAX`] is an error.
+    pub async fn export_doc(&self, r: &DocRev) -> Result<Value, Error> {
+        const WHAT: &str = "exporting a document";
+        let query = [("rev", r.rev.as_str()), ("revs", "true"), ("attachments", "true")];
+        let (status, body) = self
+            .call_with(Method::GET, &[&r.id], &query, None, Limits { reply_max: DOC_MAX, timeout: BULK_TIMEOUT }, WHAT)
+            .await?;
+        let Some(body) = body else {
+            return Err(Error::Gateway("A Sync Gateway document is larger than 64 MiB; the backup stopped.".into()));
+        };
+        if !status.is_success() {
+            return Err(unexpected(WHAT, status));
+        }
+        let mut doc: Value = serde_json::from_slice(&body)
+            .map_err(|_| Error::Gateway("Sync Gateway answered an unreadable document.".into()))?;
+        if let Some(o) = doc.as_object_mut()
+            && o.get("_deleted").and_then(Value::as_bool) == Some(true)
+        {
+            o.entry("user").or_insert_with(|| json!(self.uid.to_string()));
+            o.entry("dbId").or_insert_with(|| json!(format!("{}-", self.uid)));
+        }
+        Ok(doc)
+    }
+
+    /// Writes exported documents as they are: `_rev` and `_revisions` kept, no new revision made
+    /// (`new_edits: false`); documents are sent as given, so a tombstone without an owner fails. Any
+    /// document Sync Gateway refuses makes the call an error.
+    pub async fn import_docs(&self, docs: &[Value]) -> Result<(), Error> {
+        if docs.is_empty() {
+            return Ok(());
+        }
+        const WHAT: &str = "importing documents";
+        let body = json!({"new_edits": false, "docs": docs});
+        let limits = Limits { reply_max: REPLY_MAX, timeout: BULK_TIMEOUT };
+        let (status, reply) = self.call_with(Method::POST, &["_bulk_docs"], &[], Some(&body), limits, WHAT).await?;
+        let reply = reply.ok_or_else(|| Error::Gateway(format!("Sync Gateway's reply to {WHAT} is too large.")))?;
+        if !status.is_success() {
+            return Err(unexpected(WHAT, status));
+        }
+        let results: Vec<Value> = serde_json::from_slice(&reply)
+            .map_err(|_| Error::Gateway("Sync Gateway answered an unreadable import result.".into()))?;
+        let failed = results.iter().filter(|r| r.get("error").is_some()).count();
+        if failed > 0 {
+            return Err(Error::Gateway(format!("Sync Gateway refused {failed} of {} documents.", docs.len())));
+        }
+        Ok(())
+    }
+
+    /// Purges every document, tombstones included (no trace stays, so an import starts clean), in
+    /// batches of 200. Returns how many were purged.
+    pub async fn purge_all(&self) -> Result<u64, Error> {
+        const WHAT: &str = "purging documents";
+        let mut since = String::new();
+        let mut purged = 0;
+        loop {
+            let (revs, next) = self.doc_revs(&since, PURGE_BATCH).await?;
+            if next == since {
+                return Ok(purged);
+            }
+            if !revs.is_empty() {
+                let body: serde_json::Map<String, Value> = revs.iter().map(|r| (r.id.clone(), json!(["*"]))).collect();
+                let (status, reply) = self.call(Method::POST, &["_purge"], Some(&Value::Object(body)), WHAT).await?;
+                if !status.is_success() {
+                    return Err(unexpected(WHAT, status));
+                }
+                let reply: Value = serde_json::from_slice(&reply)
+                    .map_err(|_| Error::Gateway("Sync Gateway answered an unreadable purge result.".into()))?;
+                purged += reply["purged"].as_object().map_or(0, |o| o.len() as u64);
+            }
+            since = next;
+        }
+    }
+
+    /// Removes the user `principal` (and so its sessions); a user that does not exist is fine.
+    pub async fn delete_user(&self, principal: &str) -> Result<(), Error> {
+        let (status, _) = self.call(Method::DELETE, &["_user", principal], None, "deleting a user").await?;
+        if !status.is_success() && status != StatusCode::NOT_FOUND {
+            return Err(unexpected("deleting a user", status));
+        }
+        Ok(())
+    }
+
     /// The documents of `channel` changed after `since` (`""`: from the start), at most `limit`,
     /// with their bodies, and the sequence to continue from. Deleted and removed documents come
     /// back too (`_deleted`, `_removed`); entries without a body are left out. A reply over 16 MiB
@@ -375,7 +499,8 @@ impl Client {
             query.push(("since", since));
         }
         query.push(("limit", limit.as_str()));
-        let (status, body) = self.call_with(Method::GET, &["_changes"], &query, None, CHANGES_MAX, WHAT).await?;
+        let (status, body) =
+            self.call_with(Method::GET, &["_changes"], &query, None, Limits::reply(CHANGES_MAX), WHAT).await?;
         let Some(body) = body else {
             return Ok(None);
         };
@@ -395,19 +520,19 @@ impl Client {
         body: Option<&Value>,
         what: &str,
     ) -> Result<(StatusCode, Vec<u8>), Error> {
-        let (status, body) = self.call_with(method, segments, &[], body, REPLY_MAX, what).await?;
+        let (status, body) = self.call_with(method, segments, &[], body, Limits::reply(REPLY_MAX), what).await?;
         let body = body.ok_or_else(|| Error::Gateway(format!("Sync Gateway's reply to {what} is too large.")))?;
         Ok((status, body))
     }
 
-    /// [`Self::call`] with a query string and a reply limit; `None` for a reply over `reply_max`.
+    /// [`Self::call`] with a query string and [`Limits`]; `None` for a reply over `limits.reply_max`.
     async fn call_with(
         &self,
         method: Method,
         segments: &[&str],
         query: &[(&str, &str)],
         body: Option<&Value>,
-        reply_max: usize,
+        limits: Limits,
         what: &str,
     ) -> Result<(StatusCode, Option<Vec<u8>>), Error> {
         let mut url = self.admin.clone();
@@ -419,7 +544,9 @@ impl Client {
         if !query.is_empty() {
             url.query_pairs_mut().extend_pairs(query);
         }
-        let mut req = self.http.request(method, url);
+        // Without it a document read with attachments comes back as multipart.
+        let mut req =
+            self.http.request(method, url).timeout(limits.timeout).header(reqwest::header::ACCEPT, "application/json");
         if let Some((user, pass)) = &self.auth {
             req = req.basic_auth(user, Some(pass));
         }
@@ -432,13 +559,34 @@ impl Client {
         let status = res.status();
         let mut out = Vec::new();
         while let Some(chunk) = res.chunk().await.map_err(unreachable)? {
-            if out.len() + chunk.len() > reply_max {
+            if out.len() + chunk.len() > limits.reply_max {
                 return Ok((status, None));
             }
             out.extend_from_slice(&chunk);
         }
         Ok((status, Some(out)))
     }
+}
+
+/// What one admin call may take: reply size and time.
+#[derive(Clone, Copy)]
+struct Limits {
+    reply_max: usize,
+    timeout: Duration,
+}
+
+impl Limits {
+    fn reply(reply_max: usize) -> Self {
+        Self { reply_max, timeout: TIMEOUT }
+    }
+}
+
+/// One document's winning revision, from [`Client::doc_revs`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocRev {
+    pub id: String,
+    pub rev: String,
+    pub deleted: bool,
 }
 
 /// One page of [`Client::changes`].
@@ -581,6 +729,80 @@ mod tests {
         fake.set_fail(true);
         assert!(matches!(c.get_doc("d1").await.unwrap_err(), Error::Gateway(_)));
         assert!(matches!(c.put_doc("d1", &json!({})).await.unwrap_err(), Error::Gateway(_)));
+    }
+
+    #[tokio::test]
+    async fn doc_revs_pages_through_every_document_including_tombstones() {
+        let (fake, gw) = client().await;
+        for n in 1..=4 {
+            fake.put_raw(&format!("doc-{n}"), json!({"user": UID, "dbId": format!("{UID}-1")}));
+        }
+        fake.put_raw("gone", json!({"_deleted": true}));
+        let mut since = String::new();
+        let mut seen = Vec::new();
+        loop {
+            let (page, next) = gw.doc_revs(&since, 2).await.unwrap();
+            if next == since {
+                break;
+            }
+            assert!(page.len() <= 2);
+            seen.extend(page);
+            since = next;
+        }
+        let ids: Vec<_> = seen.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["doc-1", "doc-2", "doc-3", "doc-4", "gone"]);
+        assert!(seen[4].deleted && !seen[0].deleted);
+        assert_eq!(seen[0].rev, "1-fake");
+    }
+
+    #[tokio::test]
+    async fn import_docs_reports_failed_documents_as_an_error() {
+        let (fake, gw) = client().await;
+        let good = json!({"_id": "a", "_rev": "1-abc", "user": UID});
+        let bad = json!({"_id": "b", "user": UID});
+        let err = gw.import_docs(&[good.clone(), bad]).await.unwrap_err();
+        assert!(err.to_string().contains("1 of 2"), "{err}");
+        gw.import_docs(&[good]).await.unwrap();
+        assert_eq!(fake.doc("a").unwrap()["_rev"], "1-abc");
+    }
+
+    #[tokio::test]
+    async fn an_exported_tombstone_names_its_owner_and_scope() {
+        let (fake, gw) = client().await;
+        fake.put_raw("t", json!({"_deleted": true}));
+        let rev = DocRev { id: "t".into(), rev: "1-fake".into(), deleted: true };
+        let d = gw.export_doc(&rev).await.unwrap();
+        assert_eq!((d["user"].as_str(), d["dbId"].as_str()), (Some(UID), Some(format!("{UID}-").as_str())));
+        assert_eq!(d["_rev"], "1-fake");
+    }
+
+    #[tokio::test]
+    async fn the_fake_refuses_imports_after_the_set_number() {
+        let (fake, gw) = client().await;
+        fake.fail_imports_after(1);
+        gw.import_docs(&[json!({"_id": "a", "_rev": "1-a"})]).await.unwrap();
+        assert!(gw.import_docs(&[json!({"_id": "b", "_rev": "1-b"})]).await.is_err());
+        assert!(fake.doc("b").is_none());
+    }
+
+    #[tokio::test]
+    async fn purge_all_removes_every_document_and_counts_them() {
+        let (fake, gw) = client().await;
+        for n in 0..5 {
+            fake.put_raw(&format!("d{n}"), json!({"user": UID}));
+        }
+        fake.put_raw("gone", json!({"_deleted": true}));
+        assert_eq!(gw.purge_all().await.unwrap(), 6);
+        assert!(gw.doc_revs("", 10).await.unwrap().0.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_user_is_deleted_and_a_missing_one_is_fine() {
+        let (fake, gw) = client().await;
+        gw.ensure_user("p", &[]).await.unwrap();
+        gw.delete_user("p").await.unwrap();
+        assert!(fake.user("p").is_none());
+        gw.delete_user("p").await.unwrap();
     }
 
     #[tokio::test]

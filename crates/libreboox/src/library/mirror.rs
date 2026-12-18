@@ -296,6 +296,9 @@ async fn startup(st: &AppState) {
 /// The work of one [`TICK_SECS`] tick: pending removals ([`run_removals`]), then the books the
 /// tablet uploaded ([`super::tablet_books::sync`]). Each step takes the work lock itself.
 async fn on_tick(st: &AppState) {
+    if st.backup.is_restoring() {
+        return;
+    }
     run_removals(st).await;
     match super::tablet_books::sync(st).await {
         Ok(()) => {
@@ -370,6 +373,9 @@ async fn wait(m: &Mirror, ended: tokio::time::Instant, interval: impl Fn() -> Du
 
 /// One pass over every directory. Waits while another pass runs.
 pub async fn pass(st: &AppState) -> PassReport {
+    if st.backup.is_restoring() {
+        return PassReport::default();
+    }
     let _one = st.library.0.pass.lock().await;
     let _flag = PassFlag::set(&st.library.0.in_pass);
     st.library.pass_started();

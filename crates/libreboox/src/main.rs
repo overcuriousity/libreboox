@@ -76,6 +76,11 @@ async fn serve_cli(cli: Cli) -> ExitCode {
         .init();
     match run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
+        // A non-zero code, so systemd (`Restart=on-failure`) starts the restored server.
+        Err(e @ Error::Restart) => {
+            eprintln!("{e}");
+            ExitCode::from(75)
+        }
         Err(e) => {
             eprintln!("{e}");
             ExitCode::FAILURE
@@ -126,7 +131,9 @@ async fn run(cli: Cli) -> Result<(), Error> {
 
 async fn serve(cfg: config::Config) -> Result<(), Error> {
     let bind = cfg.bind;
-    let st = app::AppState::open(cfg).await?;
+    // A restore marked ready replaces the database and files before they are opened; it is final
+    // once they opened.
+    let st = libreboox::backup::restore::open(cfg).await?;
     if let Some(file) = libreboox::web::ensure_owner_to_file(st.store.pool(), &st.cfg.data_dir).await? {
         tracing::warn!("Created user {}; its first password is in {}", libreboox::web::OWNER, file.display());
     }
@@ -149,11 +156,40 @@ async fn serve(cfg: config::Config) -> Result<(), Error> {
     tracing::info!("Listening on {bind} for {}", st.cfg.base());
     let _ = sd_notify::notify(&[sd_notify::NotifyState::Ready]);
     spawn_watchdog();
-    axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(shutdown())
-        .await
-        .map_err(|e| Error::Kit(oc_kit::OcError::internal(e)))
+    // `restart` is one permit: a watch lets both the shutdown and the deadline see it.
+    let (asked_tx, asked) = tokio::sync::watch::channel(false);
+    let restart = st.backup.restart.clone();
+    tokio::spawn(async move {
+        restart.notified().await;
+        asked_tx.send_replace(true);
+    });
+    let (mut stop, mut deadline) = (asked.clone(), asked.clone());
+    let server = axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                () = shutdown() => {},
+                _ = stop.wait_for(|a| *a) => {
+                    let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
+                },
+            }
+        });
+    // After a restore, a long-lived request (an AI stream) must not keep the tablets out: the
+    // graceful shutdown gets `RESTART_GRACE`, then the process leaves anyway.
+    let ended = tokio::select! {
+        r = server.into_future() => Some(r),
+        _ = async {
+            let _ = deadline.wait_for(|a| *a).await;
+            tokio::time::sleep(RESTART_GRACE).await;
+        } => None,
+    };
+    if let Some(r) = ended {
+        r.map_err(|e| Error::Kit(oc_kit::OcError::internal(e)))?;
+    }
+    if *asked.borrow() { Err(Error::Restart) } else { Ok(()) }
 }
+
+/// How long open requests may take to end once a restore asked for the restart.
+const RESTART_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn spawn_watchdog() {
     let Some(timeout) = sd_notify::watchdog_enabled() else {

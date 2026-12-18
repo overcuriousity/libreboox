@@ -445,6 +445,17 @@ pub async fn dispatch(State(b): State<Boox>, req: Request, next: Next) -> Respon
     let auth = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     match classify(req.method(), req.uri().path(), auth, &b.ids) {
         Route::Unknown => next.run(req).await,
+        // The tablet waits while a restore swaps the stores; the owner's pages stay up.
+        _ if b.st.backup.is_restoring() => {
+            let mut res = (
+                StatusCode::SERVICE_UNAVAILABLE,
+                [(header::RETRY_AFTER, "60")],
+                "This server is being restored from a backup. Try again in a minute.",
+            )
+                .into_response();
+            boox_headers(res.headers_mut(), b.dep.secure);
+            res
+        }
         route => {
             let mut res = if host_allowed(&req, &b.dep) {
                 handle(&b.st, route, req).await

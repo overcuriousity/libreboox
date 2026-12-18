@@ -36,9 +36,14 @@ pub struct Owner {
 
 /// Writes the config for `<dir>/data`; Sync Gateway's admin API on a closed port.
 pub fn config(dir: &Path) -> PathBuf {
+    config_with(dir, "http://127.0.0.1:9")
+}
+
+/// As [`config`], with Sync Gateway's admin API at `admin_url`.
+pub fn config_with(dir: &Path, admin_url: &str) -> PathBuf {
     let path = dir.join("libreboox.toml");
     let toml = format!(
-        "public_url = \"{ORIGIN}\"\ndata_dir = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"http://127.0.0.1:9\"\n",
+        "public_url = \"{ORIGIN}\"\ndata_dir = {:?}\n[app.gateway]\npublic_url = \"http://127.0.0.1:4984\"\nadmin_url = \"{admin_url}\"\n",
         dir.join("data")
     );
     std::fs::write(&path, toml).unwrap();
@@ -52,7 +57,16 @@ impl Owner {
 
     /// As [`Owner::new`], with a chance to adjust the state before the router is built.
     pub async fn with(dir: &Path, signed_in: bool, tweak: impl FnOnce(&mut AppState)) -> Owner {
-        let cfg = libreboox::config::load(&config(dir)).unwrap();
+        Self::build(dir, signed_in, "http://127.0.0.1:9", tweak).await
+    }
+
+    /// As [`Owner::new`], signed in, with Sync Gateway's admin API at `admin_url` (a `FakeGateway`).
+    pub async fn with_gateway(dir: &Path, admin_url: &str) -> Owner {
+        Self::build(dir, true, admin_url, |_| {}).await
+    }
+
+    async fn build(dir: &Path, signed_in: bool, admin_url: &str, tweak: impl FnOnce(&mut AppState)) -> Owner {
+        let cfg = libreboox::config::load(&config_with(dir, admin_url)).unwrap();
         let mut st = AppState::open(cfg).await.unwrap();
         let now = Arc::new(AtomicI64::new(NOW));
         let clock = now.clone();
@@ -65,6 +79,19 @@ impl Owner {
             o.cookie = o.sign_in(&password).await;
         }
         o
+    }
+
+    /// Waits until a restore started from the page has swapped the Gateway documents (`ready`) or
+    /// given up (`restoring` ended): the start answers before that.
+    pub async fn restore_settled(&self) {
+        let ready = self.data.join("restore/ready");
+        for _ in 0..500 {
+            if ready.is_file() || !self.st.backup.is_restoring() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the restore did not settle");
     }
 
     async fn sign_in(&self, password: &str) -> String {

@@ -162,6 +162,10 @@ async fn document(st: &AppState) -> Result<Value, Error> {
 
 /// Writes the document unless Sync Gateway already holds the same one (then `updatedAt` stays).
 pub async fn publish(st: &AppState) -> Result<(), Error> {
+    // A restore is replacing the Gateway documents: writing now would be purged or kept stale.
+    if st.backup.is_restoring() {
+        return Ok(());
+    }
     let _one = PUBLISHING.lock().await;
     let mut doc = document(st).await?;
     let id = doc_id(st.store.uid());

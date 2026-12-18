@@ -1,0 +1,5 @@
+<div class="oc-stack">
+  <p>{{ text }}</p>
+  <div class="oc-row"><button type="button" class="oc-btn oc-btn--danger" data-oc-dialog-open="backup-restore">Restore…</button><button type="button" class="oc-btn" hx-post="/backup/restore/cancel" hx-target="#restore-staged" hx-swap="innerHTML" hx-disabled-elt="this">Cancel</button></div>
+  {{ confirm }}
+</div>
