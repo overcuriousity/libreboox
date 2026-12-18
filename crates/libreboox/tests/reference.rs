@@ -386,3 +386,15 @@ fn sanitize_keeps_custom_hosts_and_drops_unasked() {
     let names: Vec<&str> = r.hosts.iter().map(|h| h.host.as_str()).collect();
     assert_eq!(names, ["x.org"]);
 }
+
+#[test]
+fn sanitize_keeps_every_asked_host_up_to_the_custom_limit() {
+    let custom: Vec<String> = (0..libreboox::settings::MAX_FILTER_ENTRIES).map(|i| format!("h{i}.example")).collect();
+    let asked = reference::request(&custom);
+    let hosts: Vec<HostFacts> =
+        asked["hosts"].as_array().unwrap().iter().map(|h| host(h.as_str().unwrap(), "none", &[], "skipped")).collect();
+    let mut r = Report { version: 1, hosts: hosts.clone(), ..Report::default() };
+    assert!(r.sanitize(&custom));
+    assert_eq!(r.hosts.len(), hosts.len());
+    assert!(r.hosts.len() > 500);
+}

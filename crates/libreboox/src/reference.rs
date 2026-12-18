@@ -348,8 +348,11 @@ pub struct Report {
 
 /// Most cluster entry fields a report keeps (the entry has about 20).
 const MAX_CLUSTER: usize = 64;
-/// Most hosts, and addresses per host, a report keeps.
-const MAX_HOSTS: usize = 200;
+/// Most hosts a report keeps: every host of the rows plus every custom entry the owner may have.
+fn max_hosts() -> usize {
+    ROWS.iter().map(|r| r.hosts.len()).sum::<usize>() + crate::settings::MAX_FILTER_ENTRIES
+}
+/// Most addresses per host a report keeps.
 const MAX_ADDRESSES: usize = 16;
 const DNS: [&str; 4] = ["ok", "none", "error", "skipped"];
 const TCP: [&str; 5] = ["open", "refused", "timeout", "unreachable", "skipped"];
@@ -371,7 +374,7 @@ impl Report {
         self.hosts.retain(|h| {
             asked.contains(&h.host.as_str()) && DNS.contains(&h.dns.as_str()) && TCP.contains(&h.tcp.as_str())
         });
-        self.hosts.truncate(MAX_HOSTS);
+        self.hosts.truncate(max_hosts());
         for h in &mut self.hosts {
             h.addresses = addresses(std::mem::take(&mut h.addresses));
         }
