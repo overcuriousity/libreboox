@@ -244,7 +244,16 @@ async fn companion_gets_reference_and_posts_probe() {
     let main = v["rows"].as_array().unwrap().iter().find(|r| r["id"] == "main").unwrap();
     assert_eq!(main["state"], "info", "the cluster entry covers a reachable data.boox.com: {main}");
     assert_eq!(v["notMeasured"], json!(["59.41.197.202", "119.23.143.188"]));
-    assert!(v["verdict"] == "problems" && v["problems"].as_u64().unwrap() > 0, "cluster null, hosts open: {v}");
+    // Only data.boox.com is reachable (covered by the cluster entry) and the cluster is unreadable
+    // (information): nothing to name.
+    assert_eq!((v["verdict"].as_str(), v["problems"].as_u64()), (Some("ok"), Some(0)), "{v}");
+    let open = json!({
+        "version": 1, "measuredAt": 6, "serverAddresses": ["192.0.2.10"], "cluster": null,
+        "hosts": [{"host": "index1.boox.com", "dns": "ok", "addresses": ["47.88.4.191"], "tcp": "open"}],
+    });
+    let (s, w) = call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(open)).await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    assert_eq!((w["verdict"].as_str(), w["problems"].as_u64()), (Some("problems"), Some(1)), "{w}");
     let l = &main["lines"].as_array().unwrap().iter().find(|l| l["item"] == "data.boox.com").unwrap().clone();
     assert_eq!(l["group"], "not_filtered", "{l}");
     for k in ["state", "item", "via", "expected", "result", "text"] {
