@@ -134,6 +134,7 @@ pub(super) fn field_message(field: Field) -> (&'static str, &'static str) {
             ("library-dir", "Choose a WebDAV account and a folder that is not listed yet. Use no \".\" or \"..\" part.")
         }
         Field::LibraryInterval => ("library-interval", "Enter 5 to 1440 minutes."),
+        Field::FilterEntry => ("filter", "Use host names such as ads.example.com, at most 500."),
     }
 }
 

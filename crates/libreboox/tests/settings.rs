@@ -8,7 +8,8 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use libreboox::app::{AppState, build};
-use libreboox::settings::Settings;
+use libreboox::error::Error;
+use libreboox::settings::{Field, Settings};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -328,8 +329,6 @@ async fn library_settings_default_and_old_json() {
 
 #[tokio::test]
 async fn library_dir_validation() {
-    use libreboox::error::Error;
-    use libreboox::settings::Field;
     let d = tempfile::tempdir().unwrap();
     let st = state(d.path()).await;
     st.settings.update(&st.store, |i| i.nextcloud.push(account("acc"))).await.unwrap();
@@ -513,4 +512,40 @@ async fn duplicates_are_refused_but_stored_ones_do_not_block() {
     let again = Settings::load(&st.store).await.unwrap();
     assert_eq!(again.current().nextcloud.len(), 2);
     again.update(&st.store, |i| i.library.poll_minutes = 45).await.unwrap();
+}
+
+#[tokio::test]
+async fn filter_custom_entries_roundtrip() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    let list = vec!["ads.example.com".to_string(), "*.tracker.net".to_string()];
+    let l = list.clone();
+    st.settings.update(&st.store, move |i| i.filter.custom = l).await.unwrap();
+    let again = Settings::load(&st.store).await.unwrap();
+    assert_eq!(again.current().filter.custom, list);
+}
+
+#[tokio::test]
+async fn filter_rejects_ip_and_junk() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    for bad in ["1.2.3.4", "bad host", ""] {
+        let r = st.settings.update(&st.store, |i| i.filter.custom = vec![bad.to_string()]).await;
+        assert!(matches!(r, Err(Error::Invalid { field: Field::FilterEntry, .. })), "{bad:?}: {r:?}");
+    }
+    let many: Vec<String> = (0..501).map(|n| format!("h{n}.example.com")).collect();
+    let r = st.settings.update(&st.store, |i| i.filter.custom = many).await;
+    assert!(matches!(r, Err(Error::Invalid { field: Field::FilterEntry, .. })));
+    assert!(st.settings.current().filter.custom.is_empty());
+}
+
+#[test]
+fn filter_normalizes() {
+    use libreboox::settings::normalize_entry;
+    assert_eq!(normalize_entry("Ads.Example.COM.").as_deref(), Some("ads.example.com"));
+    assert_eq!(normalize_entry("*.X.org").as_deref(), Some("*.x.org"));
+    assert_eq!(normalize_entry(" a.b ").as_deref(), Some("a.b"));
+    for bad in ["", "1.2.3.4", "::1", "bad host", "*.", "*", "a..b", "-a.com", "a.com/x", "*.*.a.com"] {
+        assert_eq!(normalize_entry(bad), None, "{bad:?}");
+    }
 }

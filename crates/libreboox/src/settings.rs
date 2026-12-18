@@ -292,6 +292,40 @@ pub struct Integrations {
     pub nextcloud: Vec<NextcloudAccount>,
     pub ai: AiSettings,
     pub library: LibrarySettings,
+    pub filter: FilterSettings,
+}
+
+/// What the companion's DNS filter blocks besides libreboox's own block list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilterSettings {
+    /// The owner's entries, as [`normalize_entry`] returns them. `example.com` and `*.example.com`
+    /// both block the name and its subdomains.
+    pub custom: Vec<String>,
+}
+
+/// Most custom filter entries accepted.
+pub const MAX_FILTER_ENTRIES: usize = 500;
+
+/// A filter entry in its stored form: trimmed, lowercase, no trailing `.`, a leading `*.` kept.
+/// `None` if the rest is not a host name (labels of letters, digits, `-` and `_`, 1 to 63 long, no
+/// edge `-`, 253 in all) or is an IP address.
+pub fn normalize_entry(s: &str) -> Option<String> {
+    let s = s.trim().to_ascii_lowercase();
+    let s = s.strip_suffix('.').unwrap_or(&s);
+    let name = s.strip_prefix("*.").unwrap_or(s);
+    if name.is_empty() || name.len() > 253 || name.parse::<std::net::IpAddr>().is_ok() {
+        return None;
+    }
+    let label = |l: &str| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
+    // A name ending in digits only (`1.2.3`) reads as a malformed IP address.
+    let last_numeric = name.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    (name.split('.').all(label) && !last_numeric).then(|| s.to_string())
 }
 
 /// The template source (before 2026.12.9); deleted on load, templates are uploads now.
@@ -302,6 +336,7 @@ const K_OLD_TABLET: [&str; 2] = ["ntp_override", "captive_portal_url"];
 pub const K_NEXTCLOUD: &str = "nextcloud";
 const K_AI: &str = "ai";
 const K_LIBRARY: &str = "library";
+const K_FILTER: &str = "filter";
 /// Present once [`Settings::load`] has looked for the 2026.12.6 key ([`AI_KEY`]) to copy.
 const K_AI_KEY_CHECKED: &str = "ai_legacy_key_checked";
 
@@ -352,6 +387,8 @@ pub enum Field {
     LibraryDir,
     /// The library check interval is out of range.
     LibraryInterval,
+    /// A custom filter entry is not a host name, or there are too many.
+    FilterEntry,
 }
 
 fn invalid(field: Field, msg: String) -> Error {
@@ -422,6 +459,21 @@ impl Integrations {
         }
         self.ai.validate(&old.ai)?;
         self.library.validate(&self.nextcloud)?;
+        self.filter.validate()?;
+        Ok(())
+    }
+}
+
+impl FilterSettings {
+    /// The own-host check needs the configured address, which settings do not see: the web form
+    /// refuses an entry that covers the server host.
+    fn validate(&self) -> Result<(), Error> {
+        if self.custom.len() > MAX_FILTER_ENTRIES {
+            return Err(invalid(Field::FilterEntry, format!("Use at most {MAX_FILTER_ENTRIES} entries.")));
+        }
+        if let Some(e) = self.custom.iter().find(|e| normalize_entry(e).as_deref() != Some(e.as_str())) {
+            return Err(invalid(Field::FilterEntry, format!("{e:?} is not a host name.")));
+        }
         Ok(())
     }
 }
@@ -705,6 +757,7 @@ impl Settings {
             nextcloud: decode(&rows, K_NEXTCLOUD, &mut bad).unwrap_or_default(),
             ai,
             library: decode(&rows, K_LIBRARY, &mut bad).unwrap_or_default(),
+            filter: decode(&rows, K_FILTER, &mut bad).unwrap_or_default(),
         };
         Ok(Self(Arc::new(Inner {
             current: RwLock::new(Arc::new(integ)),
@@ -747,6 +800,7 @@ impl Settings {
         put(K_NEXTCLOUD, old.nextcloud != next.nextcloud, serde_json::to_string(&next.nextcloud))?;
         put(K_AI, old.ai != next.ai, serde_json::to_string(&next.ai))?;
         put(K_LIBRARY, old.library != next.library, serde_json::to_string(&next.library))?;
+        put(K_FILTER, old.filter != next.filter, serde_json::to_string(&next.filter))?;
         let (this, store, now) = (self.clone(), store.clone(), (store.clock)());
         tokio::spawn(async move {
             let _guard = guard;
