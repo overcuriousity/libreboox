@@ -405,10 +405,10 @@ fn whoami() -> Step {
 fn grant() -> Step {
     let c = COMPANION_PACKAGE;
     let cmd = format!(
-        "pm grant --user 0 {c} android.permission.WRITE_SECURE_SETTINGS; appops set {c} MANAGE_EXTERNAL_STORAGE allow; pm grant --user 0 {c} android.permission.POST_NOTIFICATIONS 2>/dev/null; true"
+        "pm grant --user 0 {c} android.permission.WRITE_SECURE_SETTINGS; appops set {c} MANAGE_EXTERNAL_STORAGE allow; appops set {c} ACTIVATE_VPN allow; pm grant --user 0 {c} android.permission.POST_NOTIFICATIONS 2>/dev/null; true"
     );
     let check = format!(
-        "dumpsys package {c} | grep -q 'android.permission.WRITE_SECURE_SETTINGS: granted=true' && appops get {c} MANAGE_EXTERNAL_STORAGE | grep -q 'MANAGE_EXTERNAL_STORAGE: allow' && echo {OK}"
+        "dumpsys package {c} | grep -q 'android.permission.WRITE_SECURE_SETTINGS: granted=true' && appops get {c} MANAGE_EXTERNAL_STORAGE | grep -q 'MANAGE_EXTERNAL_STORAGE: allow' && appops get {c} ACTIVATE_VPN | grep -q 'ACTIVATE_VPN: allow' && echo {OK}"
     );
     let mut s = step("grant", "Grant the companion its permissions", shell(cmd), line_ok(check));
     s.hints = vec![hint(

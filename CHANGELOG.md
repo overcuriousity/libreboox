@@ -4,6 +4,16 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- Block BOOX hosts with the companion's own DNS filter (next companion release): a switch in the companion, off after setup, blocks libreboox's block list and your own entries. **Integrations, Tablet**, **Your blocked hosts**: one host per line, each blocks the name and its subdomains; `*.` is accepted; IP addresses and this server's own host are refused; the entries are private and not in `/blocklist.txt`. The filter pauses while another VPN (WireGuard) is active, resumes by itself, and **Unenroll** switches it off. New companion route `GET /api/v1/companion/filter` (block list and custom entries). Guide section 10.
+- Check connections measures your own entries too, and the report carries each line's group, a verdict and the problems by name, for the companion's new overview.
+
+### Changed
+
+- USB setup also allows the companion's VPN (`appops ... ACTIVATE_VPN allow`), so the filter starts without a consent dialog. It does not start the filter. Run USB setup again on tablets set up earlier, or accept Android's one-time dialog.
+- Guide section 10: the companion's filter replaces the advice to install a blocker of your choice, and the "always-on VPN" advice is gone (the companion's filter must not be always-on: another VPN app could not start). `/blocklist.txt` and `/blocklist-hosts.txt` stay for other blockers. libreboox still runs no DNS service.
+
 ## [2026.12.20] - 2026-12-18
 
 ### Added

@@ -27,7 +27,7 @@ Which BOOX endpoints libreboox answers, blocks or leaves to BOOX: [endpoints.md]
 
 Open only 443 in the firewall. Port 80 is needed only if your certificate is issued over http (ACME http-01); otherwise keep it closed too.
 
-No DNS service runs here: no port 53, no port 853, no resolver in libreboox. Blocking BOOX's own hosts is up to you, with the firewall or DNS blocker of your choice (section 10); libreboox only publishes the list. The server needs only an ordinary DNS name (an A/AAAA record) for its host name.
+No DNS service runs here: no port 53, no port 853, no resolver in libreboox. Blocking BOOX's own hosts happens on the tablet, in the companion's filter (section 10), or with a firewall or DNS blocker of your choice; libreboox only publishes the list and your own entries. The server needs only an ordinary DNS name (an A/AAAA record) for its host name.
 
 The tablet reaches Sync Gateway only through libreboox's `/replicate`. nginx never proxies 4984 or 4985.
 
@@ -344,7 +344,7 @@ Passing the code in the environment keeps it out of the process list. The form `
 
 **Update the companion.** Update libreboox to a release that bundles the newer companion (same key; section 8), open **Set up tablet**, choose **Update the companion**, plug the tablet in, press the button. The connection to libreboox stays. The tablet restarts afterwards, and USB debugging is off again after that.
 
-**Going back.** There is one way back, in the libreboox app on the tablet (the companion): **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and removes the device from libreboox. Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off the blocking of BOOX hosts (section 10) first.
+**Going back.** There is one way back, in the libreboox app on the tablet (the companion): **Unenroll** disconnects the tablet from libreboox, restores the BOOX settings (the cluster entry) and removes the device from libreboox. It also switches the companion's filter off (section 10). Then uninstall the companion (Settings, Apps). The BOOX shop and app store stay disabled: re-enable them by hand if you want them (Settings, Apps, the app, **Enable**). Do it before a firmware update (section 11), and switch off any other blocker of BOOX hosts (section 10) first.
 
 **If the tablet does not connect:**
 
@@ -376,39 +376,50 @@ USB setup is the only way to connect a tablet: the companion has no form for an 
 **Two levels.** Choose the one you want; both are supported.
 
 - **Own cloud** (sections 1–9, nothing more): libreboox replaces the BOOX cloud. Account, sync, notes, library, templates, AI and the other cloud services go to your server, set up by the companion through the cluster entry. No extra software on the tablet, no root. The tablet still contacts some hosts on its own: BOOX's time server and connectivity check (accepted: they show BOOX the IP address and when the tablet goes online), handwriting recognition's licence check after you turn it on, the addresses built into the apps (server discovery, Onyx's static files, the launcher's extra connectivity check) and, when you use them, the speech, OCR and translation engines. Google's services are Android's, not BOOX's, and stay as they are.
-- **Locked down** (this section on top): a firewall or DNS blocker on the tablet stops the built-in addresses and engines on libreboox's block list as well. That is a second app on the tablet; a DNS blocker that uses Android's VPN slot needs no root. Two IP addresses built into the apps (endpoints.md, Hosts) cannot be stopped by a DNS blocker, only by a firewall that filters addresses. Time server, connectivity check and handwriting recognition are left off the list on purpose; add them to your blocker yourself if you want them stopped too. Then the tablet gets no network time from BOOX, and Android may show the Wi-Fi as without internet.
+- **Locked down** (this section on top): the companion's filter stops the built-in addresses and engines on libreboox's block list, and any hosts you add yourself. It is part of the companion: no second app, no root. It is off after setup; you switch it on. Two IP addresses built into the apps (endpoints.md, Hosts) cannot be stopped by a DNS filter, only by a firewall that filters addresses. Time server, connectivity check and handwriting recognition are left off the list on purpose; add them as your own entries if you want them stopped too. Then the tablet gets no network time from BOOX, and Android may show the Wi-Fi as without internet.
 
-**Why.** Once the companion is connected, the BOOX apps reach libreboox through the cluster entry, not BOOX's servers. Some hosts are built into the apps instead (server discovery, Onyx's static files, test servers) and some engines call third parties directly (ByteDance speech, Baidu speech, OCR and translation). Blocking them makes sure nothing leaves the tablet for BOOX or those engines. The hosts the cluster entry sends to libreboox are not on the list, and neither are third parties you choose to use (cloud storage, a translation engine): the list stays minimal. libreboox installs no blocker: you block the hosts on the tablet with the firewall or DNS blocker of your choice.
+**Why.** Once the companion is connected, the BOOX apps reach libreboox through the cluster entry, not BOOX's servers. Some hosts are built into the apps instead (server discovery, Onyx's static files, test servers) and some engines call third parties directly (ByteDance speech, Baidu speech, OCR and translation). Blocking them makes sure nothing leaves the tablet for BOOX or those engines. The hosts the cluster entry sends to libreboox are not on the list, and neither are third parties you choose to use (cloud storage, a translation engine): the list stays minimal.
 
-**What.** libreboox publishes the list in two formats, the same for every libreboox:
+**The companion's filter.** It blocks exactly the hosts on libreboox's block list plus your own entries, and nothing else: no ad lists, no allow list, no statistics. A listed name and all its subdomains get no address (`0.0.0.0` or `::`), so the apps cannot connect. It works through Android's VPN slot, but only DNS lookups go through it; all other traffic stays outside, and no root is needed. If the companion stops, Android drops the filter and the tablet's normal DNS is back: the tablet never loses its internet because of the filter. libreboox itself still runs no DNS service (no port 53, no resolver on the server); the filtering happens on the tablet.
+
+1. **Switch it on** in the companion (the libreboox app on the tablet): open **Check connections** and use the switch on the filter card. USB setup has already allowed the VPN, so no consent dialog appears; after a successful setup the companion's home screen shows a hint that the filter is there and off. Tablets set up before the filter existed: run USB setup again once (section 9), or accept Android's one-time consent dialog the first time you switch it on. The filter then starts again by itself after a restart, as long as it is on.
+2. **Your own entries.** On **Integrations, Tablet**, **Your blocked hosts**: one host per line. An entry blocks that name and all its subdomains; a leading `*.` is accepted and means the same. IP addresses and the host of this libreboox are refused (never block your libreboox host). The entries are private: they are not in `/blocklist.txt`. The companion fetches the list and your entries from libreboox when it opens, when you check connections and when you switch the filter on, and keeps the last one it got, so the filter works offline and after a restart.
+3. **Together with a VPN such as WireGuard.** Android allows one VPN at a time. While another VPN app (WireGuard, for example) is connected, the filter is paused: the companion says "paused, another VPN is active", and BOOX hosts are not blocked until that VPN disconnects. The filter then resumes by itself. The companion never sets itself as the always-on VPN, so other VPN apps can always start. If Android asks for consent again after the other VPN, the companion shows a button to resume.
+4. **Check connections** shows at a glance whether it works: the state of the filter, one verdict, the problems by name, and folded lists of what is blocked, what goes to libreboox, your entries, and what is accepted as not filtered. The verdict comes from lookups measured on the tablet, never from the switch alone. **Integrations, Tablet**, **Measured on the tablet** keeps the last measurement per tablet, with your entries included.
+
+**What the filter does not cover.**
+
+- Apps that bring their own encrypted DNS (DNS over HTTPS or TLS) bypass it. Android's Private DNS set to a host name does the same; Check connections lists it as a problem.
+- The two IP addresses built into the apps (endpoints.md, Hosts) need no lookup, so no DNS filter sees them. The overview lists them as not filtered and does not contact them.
+- Answers are cached. After you switch the filter on, an app that looked a host up earlier may still connect until the cached answer runs out (its TTL, usually minutes); a restart of the app, or of the tablet, clears it.
+
+**Another blocker.** You can still block with a firewall or DNS blocker of your choice instead of, or on top of, the filter. libreboox publishes the list in two formats, the same for every libreboox:
 
 - `https://<your libreboox>/blocklist.txt`: one host per line (for DNS blockers and firewalls that take a domain list).
 - `https://<your libreboox>/blocklist-hosts.txt`: hosts-file format, `0.0.0.0 <host>` per line.
 
-Both are linked on **Integrations, Tablet** and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. The companion shows the same list on the tablet (**Check connections**, **Block list**), with **Copy** and **Save as file**, for a blocker on the tablet that imports a list.
+Both are linked on **Integrations, Tablet** and kept in the repository under [`docs/blocklist/`](blocklist/); [endpoints.md](endpoints.md) (Hosts) says why each host is on it or not. Your own entries are not in them.
 
-**How, with any firewall or DNS blocker:**
+**How, with another firewall or DNS blocker:**
 
 1. Add the list as a block list or subscription. If the app only imports files, download `blocklist.txt` (or `blocklist-hosts.txt` if it wants a hosts file) and import it.
 2. Block exactly these host names. Do not widen them to whole domains such as `aliyuncs.com`: other services share those.
 3. Never block your libreboox host. BOOX's time server (`ntp1.boox.com`) and connectivity check (`en-ntp.boox.com`) are not on the list: the BOOX launcher writes both settings back on every start, so the tablet keeps using them. They tell BOOX the tablet's IP address and when it goes online, nothing more; that is accepted. The launcher's own extra check addresses (`eu-ntp.boox.com`, `ntp.send2boox.com`, Huawei's and Xiaomi's) are on the list: a blocked check counts as "no login page", so blocking them is harmless.
    Handwriting recognition is a separate case: when you turn it on and agree, the notes app checks and activates the MyScript licence at `en-data.boox.com` directly, without a BOOX account, sending the model, firmware fingerprint, Wi-Fi MAC address and Android ID. That is your decision, so the host is not on the list.
 4. Check: open **Requests** in libreboox after a sync. Calls that should reach libreboox still do; a blocked host shows up in your blocker's log, not in libreboox.
-5. Measure on the tablet: in the companion, **Check connections**. It reads the cluster entry the tablet uses and the Private DNS settings, and for every host in [endpoints.md](endpoints.md) looks it up and opens a connection to port 443 without sending anything. The companion shows the result row by row; **Integrations, Tablet**, **Measured on the tablet** keeps the last one per tablet, each row with how it is handled (cluster entry field, config key and environment variable, block list). A listed host that is reachable is marked **Check**; a cluster entry field that does not point at libreboox is marked **Wrong**. A host the cluster entry covers is shown for information only: reachable is fine, as the apps go to libreboox. The same page lists the features behind the cluster entry and how libreboox answers each now (**Features through libreboox**).
+5. Measure on the tablet: in the companion, **Check connections**. It reads the cluster entry the tablet uses and the Private DNS settings, and for every host in [endpoints.md](endpoints.md) and every entry of yours looks it up and opens a connection to port 443 without sending anything. **Integrations, Tablet**, **Measured on the tablet** keeps the last one per tablet, each row with how it is handled (cluster entry field, config key and environment variable, block list). A listed host that is reachable is marked **Check**; a cluster entry field that does not point at libreboox is marked **Wrong**. A host the cluster entry covers is shown for information only: reachable is fine, as the apps go to libreboox. The same page lists the features behind the cluster entry and how libreboox answers each now (**Features through libreboox**).
 
-If the blocker runs on the tablet in Android's VPN slot, choose "always-on VPN" without "block connections without VPN" unless you accept losing all traffic while it is not running. That is a trade-off for you to decide; libreboox does not set it.
-
-**Before going back to stock.** Stock BOOX needs these hosts. Switch the blocking off before **Unenroll** in the companion or a firmware update on stock (section 11), and on again after setting up.
+**Before going back to stock.** Stock BOOX needs these hosts. **Unenroll** in the companion switches the filter off. If you use another blocker as well, switch it off before **Unenroll** or a firmware update on stock (section 11), and on again after setting up; the companion's filter you switch on again in the companion.
 
 ## 11. Firmware updates
 
 libreboox answers the firmware's update check with 404, so the tablet never updates on its own. To update deliberately:
 
-1. If you block BOOX hosts (section 10), switch the blocking off.
+1. If you use another blocker of BOOX hosts (section 10), switch it off. The companion's filter is switched off by **Unenroll** in the next step.
 2. Open the libreboox app on the tablet (the companion) and press **Unenroll**. The stock BOOX settings (the cluster entry) come back and libreboox removes the device.
 3. Update the firmware in the tablet's settings, the BOOX way.
 4. Set the tablet up again over USB (section 9: Devices, **Set up tablet**). If it shows up as a new device row, **Remove** the old one.
-5. Switch the blocking on again.
+5. Switch the blocking on again: the companion's filter in the companion, another blocker in its own app.
 
 ## 12. Backup and restore
 

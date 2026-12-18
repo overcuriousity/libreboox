@@ -125,11 +125,11 @@
       "title": "Grant the companion its permissions",
       "action": {
         "kind": "shell",
-        "cmd": "pm grant --user 0 dev.overcuriousity.libreboox.companion android.permission.WRITE_SECURE_SETTINGS; appops set dev.overcuriousity.libreboox.companion MANAGE_EXTERNAL_STORAGE allow; pm grant --user 0 dev.overcuriousity.libreboox.companion android.permission.POST_NOTIFICATIONS 2>/dev/null; true"
+        "cmd": "pm grant --user 0 dev.overcuriousity.libreboox.companion android.permission.WRITE_SECURE_SETTINGS; appops set dev.overcuriousity.libreboox.companion MANAGE_EXTERNAL_STORAGE allow; appops set dev.overcuriousity.libreboox.companion ACTIVATE_VPN allow; pm grant --user 0 dev.overcuriousity.libreboox.companion android.permission.POST_NOTIFICATIONS 2>/dev/null; true"
       },
       "doneIf": "",
       "check": {
-        "cmd": "dumpsys package dev.overcuriousity.libreboox.companion | grep -q 'android.permission.WRITE_SECURE_SETTINGS: granted=true' && appops get dev.overcuriousity.libreboox.companion MANAGE_EXTERNAL_STORAGE | grep -q 'MANAGE_EXTERNAL_STORAGE: allow' && echo LBX_OK",
+        "cmd": "dumpsys package dev.overcuriousity.libreboox.companion | grep -q 'android.permission.WRITE_SECURE_SETTINGS: granted=true' && appops get dev.overcuriousity.libreboox.companion MANAGE_EXTERNAL_STORAGE | grep -q 'MANAGE_EXTERNAL_STORAGE: allow' && appops get dev.overcuriousity.libreboox.companion ACTIVATE_VPN | grep -q 'ACTIVATE_VPN: allow' && echo LBX_OK",
         "expect": "line",
         "value": "LBX_OK"
       },

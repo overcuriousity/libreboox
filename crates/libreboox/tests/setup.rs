@@ -279,6 +279,21 @@ async fn steps_per_mode_match_the_spec() {
     assert!(incompatible.say.contains("Unenroll") && !incompatible.say.contains("Undo"), "{}", incompatible.say);
 }
 
+#[test]
+fn grant_allows_vpn() {
+    // The companion's DNS filter needs no consent tap, but USB setup does not start it (owner:
+    // off after setup).
+    let g = steps::all_steps(ORIGIN).into_iter().find(|s| s.id == "grant").unwrap();
+    let c = "dev.overcuriousity.libreboox.companion";
+    let Action::Shell { cmd } = &g.action else { panic!("grant is a shell step") };
+    assert!(cmd.contains(&format!("appops set {c} ACTIVATE_VPN allow")), "{cmd}");
+    assert!(
+        g.check.cmd.contains(&format!("appops get {c} ACTIVATE_VPN | grep -q 'ACTIVATE_VPN: allow'")),
+        "{}",
+        g.check.cmd
+    );
+}
+
 #[tokio::test]
 async fn steps_need_the_companion_apk() {
     let dir = tempfile::tempdir().unwrap();

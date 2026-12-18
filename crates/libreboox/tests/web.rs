@@ -307,7 +307,7 @@ async fn overview_lists_four_areas_with_status() {
 
 #[tokio::test]
 /// The tablet keeps BOOX's time server and connectivity check (owner, 2026-12-14): the Tablet page
-/// shows the measurements and the block list, with nothing to set.
+/// has no time server or connectivity check setting (its only form is the custom blocked hosts).
 async fn tablet_page_has_nothing_to_set() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
