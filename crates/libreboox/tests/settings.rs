@@ -549,3 +549,21 @@ fn filter_normalizes() {
         assert_eq!(normalize_entry(bad), None, "{bad:?}");
     }
 }
+
+#[tokio::test]
+async fn an_invalid_stored_filter_never_blocks_other_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let st = state(d.path()).await;
+    sqlx::query("INSERT INTO setting (key, value, updated_at) VALUES ('filter', '{\"custom\":[\"1.2.3.4\"]}', 1)")
+        .execute(st.store.pool())
+        .await
+        .unwrap();
+    drop(st);
+    let st = state(d.path()).await;
+    assert_eq!(st.settings.current().filter.custom, ["1.2.3.4"]);
+    st.settings.update(&st.store, |i| i.library.poll_minutes = 60).await.unwrap();
+    assert_eq!(st.settings.current().library.poll_minutes, 60);
+    // Changing the list itself is still checked.
+    let e = st.settings.update(&st.store, |i| i.filter.custom.push("5.6.7.8".into())).await.unwrap_err();
+    assert!(matches!(e, Error::Invalid { field: Field::FilterEntry, .. }));
+}

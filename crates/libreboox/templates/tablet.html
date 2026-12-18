@@ -3,7 +3,15 @@
   <div class="oc-page-head"><h1 class="oc-text-page">Tablet</h1></div>
   <p><a href="/integrations/apps">Tablet apps</a> <span class="oc-secondary">The companion the <a href="/setup">USB setup</a> installs, bundled with this release.</span></p>
   <p class="oc-secondary">The cluster entry is the tablet setting from which the BOOX apps take their server addresses. Setup points it at this server, so the apps reach libreboox instead of BOOX.</p>
-  <p class="oc-secondary">To block BOOX hosts, use a firewall or DNS blocker on the tablet with the <a href="{{ blocklist }}">block list</a> (or the <a href="{{ blocklist_hosts }}">hosts file</a>); the companion shows it under Check connections. Never block this server.</p>
+  <p class="oc-secondary">The companion blocks these hosts with its filter: switch it on in the companion, then see Check connections. The lists stay downloadable for other blockers: the <a href="{{ blocklist }}">block list</a> and the <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this server.</p>
+  <section class="oc-stack" aria-labelledby="tab-blocked">
+    <h2 class="oc-text-section" id="tab-blocked">Your blocked hosts</h2>
+    {%- if let Some(n) = notice %}{{ n }}{% endif %}
+    <form class="oc-form" method="post" action="/integrations/tablet/blocked">
+      <div class="oc-field"><label for="tab-entries">Hosts to block as well</label><textarea class="oc-input oc-mono" id="tab-entries" name="entries" rows="8" autocapitalize="off" autocomplete="off" spellcheck="false" aria-describedby="tab-entries-hint">{{ entries }}</textarea><span class="oc-secondary" id="tab-entries-hint">One per line. An entry blocks the name and all its subdomains; a leading <code class="oc-mono">*.</code> is allowed and means the same. A single label such as <code class="oc-mono">com</code> blocks a whole top-level domain. Lines starting with <code class="oc-mono">#</code> are ignored. These entries are never in the public lists.</span></div>
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button></div>
+    </form>
+  </section>
   <section class="oc-stack" aria-labelledby="tab-measured">
     <h2 class="oc-text-section" id="tab-measured">Measured on the tablet</h2>
     <p class="oc-secondary">On the tablet: the libreboox app (the companion), Check connections. Hosts: DNS lookup and a connection to port 443, nothing sent. Via: cluster entry (set from config <code class="oc-mono">public_url</code>), block list (your blocker), Android setting. Set by: config key, environment variable or web setting.</p>

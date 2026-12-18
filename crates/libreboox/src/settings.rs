@@ -459,7 +459,10 @@ impl Integrations {
         }
         self.ai.validate(&old.ai)?;
         self.library.validate(&self.nextcloud)?;
-        self.filter.validate()?;
+        // Only a changed list is checked: a stored row that no longer validates never blocks other saves.
+        if self.filter != old.filter {
+            self.filter.validate()?;
+        }
         Ok(())
     }
 }

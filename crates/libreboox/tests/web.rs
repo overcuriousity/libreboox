@@ -249,7 +249,7 @@ async fn integrations_links_the_block_list() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/integrations/tablet").await;
-    assert!(page.contains("To block BOOX hosts"), "{page}");
+    assert!(page.contains("The companion blocks these hosts with its filter"), "{page}");
     assert!(page.contains("href=\"/blocklist.txt\"") && page.contains("href=\"/blocklist-hosts.txt\""), "{page}");
 }
 
@@ -286,7 +286,7 @@ async fn overview_lists_four_areas_with_status() {
     assert!(!page.contains("Time server"), "{page}");
     // Forms live on the sub-pages now.
     let main = &page[page.find("id=\"integrations\"").unwrap()..];
-    assert!(!main.contains("<form") && !main.contains("tab-ntp"), "{main}");
+    assert!(!main.contains("tab-ntp"), "{main}");
 
     // With a folder: the folder count and the last check.
     let id = h.add_account("Home", &dav_down(), APP_PASSWORD).await;
@@ -313,7 +313,7 @@ async fn tablet_page_has_nothing_to_set() {
     let h = harness(dir.path(), &closed_port(), true).await;
     let page = h.page("/integrations/tablet").await;
     let main = &page[page.find("id=\"tablet\"").unwrap()..];
-    assert!(!main.contains("<form") && !main.contains("tab-ntp") && !main.contains("tab-captive"), "{main}");
+    assert!(!main.contains("tab-ntp") && !main.contains("tab-captive"), "{main}");
     assert!(page.contains("href=\"/integrations/apps\""), "{page}");
     let res = h.post("/integrations/tablet", "captive=&ntp=ntp.example.org").await;
     assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
@@ -2362,4 +2362,59 @@ async fn upload_boxes_have_a_progress_bar() {
             "{bar}"
         );
     }
+}
+
+fn textarea(page: &str) -> &str {
+    let at = page.find("name=\"entries\"").expect("the entries textarea");
+    let body = &page[at..];
+    let start = body.find('>').unwrap() + 1;
+    &body[start..start + body[start..].find("</textarea>").unwrap()]
+}
+
+#[tokio::test]
+async fn filter_entries_are_normalized_stored_and_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let res = h.post("/integrations/tablet/blocked", "entries=ads.example.com%0A%23+note%0A%0A*.Tracker.net.").await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(res.headers()[header::LOCATION], "/integrations/tablet?saved=1");
+    assert_eq!(h.settings.current().filter.custom, ["ads.example.com", "*.tracker.net"]);
+    let page = h.page("/integrations/tablet").await;
+    let area = textarea(&page);
+    assert!(area.contains("ads.example.com") && area.contains("*.tracker.net"), "{area}");
+    let list = text(h.get("/blocklist.txt").await).await;
+    assert!(!list.contains("ads.example.com") && !list.contains("tracker.net"), "{list}");
+}
+
+#[tokio::test]
+async fn filter_drops_duplicates_keeping_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    h.post("/integrations/tablet/blocked", "entries=b.example%0Aa.example%0AB.example.%0Aa.example").await;
+    assert_eq!(h.settings.current().filter.custom, ["b.example", "a.example"]);
+}
+
+#[tokio::test]
+async fn filter_rejects_what_is_not_a_host_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    let res = h.post("/integrations/tablet/blocked", "entries=1.2.3.4").await;
+    let page = text(res).await;
+    assert!(page.contains("1.2.3.4") && page.contains("not a host name"), "{page}");
+    assert!(h.settings.current().filter.custom.is_empty());
+}
+
+#[tokio::test]
+async fn filter_rejects_own_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), &closed_port(), true).await;
+    for e in ["libreboox.test", "*.libreboox.test", "Test.", "*.test"] {
+        let res = h.post("/integrations/tablet/blocked", &format!("entries=ads.example%0A{}", urlencode(e))).await;
+        let page = text(res).await;
+        assert!(page.contains("would block this server"), "{e}: {page}");
+        assert!(h.settings.current().filter.custom.is_empty(), "{e}");
+    }
+    // A sibling host is fine.
+    let res = h.post("/integrations/tablet/blocked", "entries=other.test").await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
 }
