@@ -115,7 +115,7 @@ async fn measurement_is_judged_against_the_reference() {
     let mut checked = r.clone();
     assert!(checked.sanitize(&[]));
     assert_eq!(checked, r, "a plausible report stays as it is");
-    let rows = reference::judge(&cfg, &uid, &bucket, Some(&r));
+    let rows = reference::judge(&cfg, &uid, &bucket, Some(&r), &[]);
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").state, State::Ok);
     assert_eq!(line(&rows, "shop", "shopBookUrl").state, State::Fail, "a field elsewhere breaks it");
     assert_eq!(line(&rows, "log", "onyxLogHostBaseUrl").state, State::Fail, "a missing field too");
@@ -150,7 +150,7 @@ async fn measurement_is_judged_against_the_reference() {
     assert_eq!((unreadable.state, unreadable.result.as_str()), (State::Info, "unreadable"));
 
     // Without a measurement: the expectations, nothing measured.
-    let plain = reference::judge(&cfg, &uid, &bucket, None);
+    let plain = reference::judge(&cfg, &uid, &bucket, None, &[]);
     assert!(plain.iter().flat_map(|r| &r.lines).all(|l| l.result == "—" && l.state == State::Info));
     assert_eq!(line(&plain, "main", "onyxHostBaseUrl").expected, "libreboox");
     assert_eq!(line(&plain, "shop", "shopBookUrl").expected, "libreboox /sink/shop");
@@ -243,6 +243,13 @@ async fn companion_gets_reference_and_posts_probe() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let main = v["rows"].as_array().unwrap().iter().find(|r| r["id"] == "main").unwrap();
     assert_eq!(main["state"], "info", "the cluster entry covers a reachable data.boox.com: {main}");
+    assert_eq!(v["notMeasured"], json!(["59.41.197.202", "119.23.143.188"]));
+    assert!(v["verdict"] == "problems" && v["problems"].as_u64().unwrap() > 0, "cluster null, hosts open: {v}");
+    let l = &main["lines"].as_array().unwrap().iter().find(|l| l["item"] == "data.boox.com").unwrap().clone();
+    assert_eq!(l["group"], "not_filtered", "{l}");
+    for k in ["state", "item", "via", "expected", "result", "text"] {
+        assert!(l.get(k).is_some(), "{k} in {l}");
+    }
     // Settings other than Private DNS are not asked for any more: a report naming one keeps the rest.
     let old = json!({"version": 1, "settings": {"ntp_server": "pool.ntp.org"}});
     assert_eq!(call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(old)).await.0, StatusCode::OK);
@@ -303,7 +310,7 @@ async fn cluster_host_reachable_is_info() {
             host("en-log.boox.com", "ok", &["203.0.113.8"], "open"),
         ],
     };
-    let rows = reference::judge(&cfg, &uid, &bucket, Some(&r));
+    let rows = reference::judge(&cfg, &uid, &bucket, Some(&r), &[]);
     for (row, h) in
         [("main", "data.boox.com"), ("content", "send2boox.com"), ("shop", "push.boox.com"), ("log", "en-log.boox.com")]
     {
@@ -397,4 +404,83 @@ fn sanitize_keeps_every_asked_host_up_to_the_custom_limit() {
     assert!(r.sanitize(&custom));
     assert_eq!(r.hosts.len(), hosts.len());
     assert!(r.hosts.len() > 500);
+}
+
+fn judged(hosts: Vec<HostFacts>, settings: &[(&str, &str)], custom: &[&str]) -> Vec<reference::Judged> {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = cfg(dir.path());
+    let cluster = flat(&cluster::cluster(&cfg, "u", "b"));
+    let r = Report {
+        version: 1,
+        server_addresses: vec!["192.0.2.10".into()],
+        cluster: Some(cluster),
+        settings: settings.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect(),
+        hosts,
+        ..Report::default()
+    };
+    let custom: Vec<String> = custom.iter().map(|c| (*c).to_owned()).collect();
+    reference::judge(&cfg, "u", "b", Some(&r), &custom)
+}
+
+use reference::Group;
+
+#[test]
+fn listed_blocked_is_group_blocked() {
+    let rows = judged(vec![host("index1.boox.com", "ok", &["0.0.0.0"], "skipped")], &[], &[]);
+    let l = line(&rows, "discovery", "index1.boox.com");
+    assert_eq!((l.state, l.group), (State::Ok, Group::Blocked));
+    let rows = judged(vec![host("index1.boox.com", "ok", &["192.0.2.10"], "skipped")], &[], &[]);
+    assert_eq!(line(&rows, "discovery", "index1.boox.com").group, Group::Libreboox);
+    assert_eq!(serde_json::to_value(Group::NotFiltered).unwrap(), json!("not_filtered"));
+}
+
+#[test]
+fn listed_open_is_problem() {
+    let rows = judged(vec![host("index1.boox.com", "ok", &["47.88.4.191"], "open")], &[], &[]);
+    let l = line(&rows, "discovery", "index1.boox.com");
+    assert_eq!((l.state, l.group), (State::Warn, Group::Problem));
+    assert!(reference::problems(&rows) >= 1);
+}
+
+#[test]
+fn custom_blocked_and_open() {
+    let rows = judged(vec![host("ads.example.com", "ok", &["0.0.0.0"], "skipped")], &[], &["ads.example.com"]);
+    let l = line(&rows, "custom", "ads.example.com");
+    assert_eq!((l.group, l.via, l.expected.as_str()), (Group::Custom, "your entry", "blocked"));
+    assert_eq!(rows.iter().find(|r| r.id == "custom").unwrap().label, "Your entries");
+    let rows = judged(vec![host("ads.example.com", "ok", &["203.0.113.9"], "open")], &[], &["*.ads.example.com"]);
+    let l = line(&rows, "custom", "ads.example.com");
+    assert_eq!((l.state, l.group), (State::Warn, Group::Problem));
+    assert_eq!(l.item, "*.ads.example.com");
+}
+
+#[test]
+fn cluster_host_open_is_not_filtered() {
+    let rows = judged(vec![host("data.boox.com", "ok", &["203.0.113.5"], "open")], &[], &[]);
+    assert_eq!(line(&rows, "main", "data.boox.com").group, Group::NotFiltered);
+    assert_eq!(line(&rows, "main", "onyxHostBaseUrl").group, Group::Libreboox);
+}
+
+#[test]
+fn verdict_ok_when_no_problem() {
+    let rows = judged(vec![host("index1.boox.com", "ok", &["0.0.0.0"], "skipped")], &[], &[]);
+    assert_eq!(reference::problems(&rows), 0);
+}
+
+#[test]
+fn strict_private_dns_is_problem() {
+    let rows = judged(vec![], &[("private_dns_mode", "hostname")], &[]);
+    let l = line(&rows, "private-dns", "private_dns_mode");
+    assert_eq!((l.state, l.group), (State::Warn, Group::Problem));
+    let rows = judged(vec![], &[("private_dns_mode", "opportunistic")], &[]);
+    assert_eq!(line(&rows, "private-dns", "private_dns_mode").group, Group::Info);
+}
+
+#[test]
+fn web_table_fields_unchanged() {
+    let rows = judged(vec![], &[], &[]);
+    let v = serde_json::to_value(&rows[0].lines[0]).unwrap();
+    for k in ["state", "item", "via", "expected", "result", "text"] {
+        assert!(v.get(k).is_some(), "{k}");
+    }
 }

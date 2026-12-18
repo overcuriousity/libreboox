@@ -81,8 +81,16 @@ async fn probe(st: &AppState, device: &str, req: Request) -> Response {
     if let Err(e) = reference::save(&st.store, device, &report).await {
         return internal(&e);
     }
-    let rows = reference::judge(&st.cfg, st.store.uid(), &st.store.bucket(), Some(&report));
-    Json(json!({"rows": rows})).into_response()
+    let custom = st.settings.current().filter.custom.clone();
+    let rows = reference::judge(&st.cfg, st.store.uid(), &st.store.bucket(), Some(&report), &custom);
+    let problems = reference::problems(&rows);
+    Json(json!({
+        "rows": rows,
+        "verdict": if problems == 0 { "ok" } else { "problems" },
+        "problems": problems,
+        "notMeasured": reference::NOT_MEASURED,
+    }))
+    .into_response()
 }
 
 /// Stores how many notebooks and folders the companion counted on the tablet (counts only).

@@ -431,10 +431,30 @@ pub enum State {
     Info,
 }
 
+/// Where the companion's overview files a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    /// Named in the overview's problem list (every `Warn` and `Fail` line).
+    Problem,
+    /// A listed host that is blocked.
+    Blocked,
+    /// Sent to libreboox (DNS or a cluster field).
+    Libreboox,
+    /// One of the owner's entries, blocked.
+    Custom,
+    /// A host that is not on the list, reachable as it may be.
+    NotFiltered,
+    /// Information only: settings, unmeasured, unknown.
+    Info,
+}
+
 /// One measured item under a row, in keywords for the table and as a sentence for the companion.
 #[derive(Debug, Clone, Serialize)]
 pub struct Line {
     pub state: State,
+    /// The companion's section for this line.
+    pub group: Group,
     /// The host, cluster entry field or setting.
     pub item: String,
     /// What routes it: `cluster entry`, `block list`, `not listed`, `Android setting`.
@@ -450,7 +470,16 @@ pub struct Line {
 impl Line {
     fn new(state: State, item: &str, via: &'static str, expected: &str, result: String) -> Self {
         let text = format!("{item}: {result} (expected: {expected})");
-        Line { state, item: item.to_owned(), via, expected: bare(expected), result: bare(&result), text }
+        let group = if matches!(state, State::Warn | State::Fail) { Group::Problem } else { Group::Info };
+        Line { state, group, item: item.to_owned(), via, expected: bare(expected), result: bare(&result), text }
+    }
+
+    /// Files the line in `group` unless it is a problem.
+    fn in_group(mut self, group: Group) -> Self {
+        if self.group != Group::Problem {
+            self.group = group;
+        }
+        self
     }
 }
 
@@ -542,8 +571,27 @@ fn host_line(f: &HostFacts, block: Block, server: &[IpAddr]) -> Line {
         // Covered by the cluster entry, or not libreboox's business: shown for information.
         Block::No => State::Info,
     };
-    Line::new(state, &f.host, via(block), host_expected(block), result)
+    let group = match (at_libreboox, block) {
+        _ if unknown => Group::Info,
+        (true, _) => Group::Libreboox,
+        (_, Block::Listed) => Group::Blocked,
+        (_, Block::No) => Group::NotFiltered,
+    };
+    Line::new(state, &f.host, via(block), host_expected(block), result).in_group(group)
 }
+
+/// One of the owner's entries: blocked is as wanted, reachable is a problem.
+fn custom_line(entry: &str, f: Option<&HostFacts>, server: &[IpAddr]) -> Line {
+    let Some(f) = f else { return Line::new(State::Info, entry, CUSTOM_VIA, "blocked", "not measured".to_owned()) };
+    let mut line = host_line(&HostFacts { host: entry.to_owned(), ..f.clone() }, Block::Listed, server);
+    line.via = CUSTOM_VIA;
+    if line.group == Group::Blocked {
+        line.group = Group::Custom;
+    }
+    line
+}
+
+const CUSTOM_VIA: &str = "your entry";
 
 /// The value a cluster field should hold (`part.key` of [`crate::boox::cluster::cluster`]).
 fn expected_field(cluster: &Value, field: &str) -> Option<String> {
@@ -583,7 +631,8 @@ fn field_line(cfg: &Config, field: &str, want: Option<&str>, got: Option<&str>) 
         (_, None) => (State::Fail, "missing".to_owned()),
         (None, Some(g)) => (State::Info, g.to_owned()),
     };
-    Line::new(state, name, "cluster entry", &expected, result)
+    let line = Line::new(state, name, "cluster entry", &expected, result);
+    if state == State::Ok { line.in_group(Group::Libreboox) } else { line }
 }
 
 /// A setting's value for the table: an empty one as `empty`.
@@ -598,6 +647,11 @@ fn setting_line(key: &str, got: Option<&String>) -> Line {
         Some(g) => shown(g),
         None => "unset".to_owned(),
     };
+    if key == "private_dns_mode" && got.is_some_and(|g| g == "hostname") {
+        // Strict Private DNS sends every lookup past the filter.
+        let result = "hostname (bypasses the filter)".to_owned();
+        return Line::new(State::Warn, key, "Android setting", "off or automatic", result);
+    }
     Line::new(State::Info, key, "Android setting", "—", result)
 }
 
@@ -607,8 +661,9 @@ fn unmeasured(item: &str, via: &'static str, expected: &str) -> Line {
 }
 
 /// Judges a report against the reference, row by row, then a last row with the Private DNS
-/// settings (a blocker built into Android). Without a report: the expectations only.
-pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<Judged> {
+/// settings (a blocker built into Android). `custom` are the owner's entries, a row of their own.
+/// Without a report: the expectations only.
+pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>, custom: &[String]) -> Vec<Judged> {
     let cluster = crate::boox::cluster::cluster(cfg, uid, bucket);
     let server: Vec<IpAddr> =
         r.map(|r| r.server_addresses.iter().filter_map(|a| a.parse().ok()).collect()).unwrap_or_default();
@@ -651,6 +706,22 @@ pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<J
             }
         })
         .collect();
+    let lines: Vec<Line> = custom
+        .iter()
+        .map(|c| match r {
+            None => unmeasured(c, CUSTOM_VIA, "blocked"),
+            Some(r) => custom_line(c, r.hosts.iter().find(|h| h.host == measured(c)), &server),
+        })
+        .collect();
+    out.push(Judged {
+        id: "custom",
+        label: "Your entries",
+        how: "Your own entries (Tablet page, Your entries): each blocks the name and its subdomains on the tablet, like the block list.",
+        set_by: "web: Tablet → Your entries",
+        block: "",
+        state: worst(&lines),
+        lines,
+    });
     let lines: Vec<Line> = SETTINGS
         .iter()
         .map(|k| match r {
@@ -669,6 +740,14 @@ pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>) -> Vec<J
     });
     out
 }
+
+/// How many lines are problems.
+pub fn problems(rows: &[Judged]) -> usize {
+    rows.iter().flat_map(|r| &r.lines).filter(|l| l.group == Group::Problem).count()
+}
+
+/// The two addresses built into the apps: a DNS filter cannot see them, so they are not measured.
+pub const NOT_MEASURED: [&str; 2] = ["59.41.197.202", "119.23.143.188"];
 
 /// Stores a device's latest report (replacing the one before).
 pub async fn save(store: &crate::store::Store, device: &str, r: &Report) -> Result<(), crate::error::Error> {
