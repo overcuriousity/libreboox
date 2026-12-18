@@ -22,6 +22,7 @@ struct Harness {
     store: Store,
     cfg: Config,
     now: Arc<AtomicI64>,
+    settings: libreboox::settings::Settings,
 }
 
 async fn harness(dir: &std::path::Path) -> Harness {
@@ -37,7 +38,8 @@ async fn harness(dir: &std::path::Path) -> Harness {
     let clock = now.clone();
     st.store = st.store.clone().with_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
     let store = st.store.clone();
-    Harness { app: build(st).await.unwrap(), store, cfg, now }
+    let settings = st.settings.clone();
+    Harness { app: build(st).await.unwrap(), store, cfg, now, settings }
 }
 
 async fn call(
@@ -333,4 +335,34 @@ async fn live_enroll_matches_fixture_shape() {
     let swapped = live["cluster"].to_string().replace(real_hex, fixed_hex).replace(&real_hex[..16], &fixed_hex[..16]);
     assert_eq!(serde_json::from_str::<Value>(&swapped).unwrap(), fixture["cluster"]);
     assert_eq!(live["version"], fixture["version"]);
+}
+
+#[tokio::test]
+async fn filter_route_lists_block_list_and_custom() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    h.settings.update(&h.store, |i| i.filter.custom = vec!["*.x.org".to_owned(), "y.example".to_owned()]).await.unwrap();
+    let code = h.store.issue_enrollment_code().await.unwrap();
+    let (_, p) = enroll(&h, &code, INSTALL_A, "s").await;
+    let tok = p["companionToken"].as_str().unwrap();
+    let (s, v) = call(&h, Method::GET, "/api/v1/companion/filter", Some(tok), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["version"], 1);
+    assert_eq!(v["custom"], json!(["*.x.org", "y.example"]));
+
+    let r = Request::builder().uri("/blocklist.txt").header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let res = h.app.clone().oneshot(r).await.unwrap();
+    let body = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let served: Vec<&str> = body.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+    let listed: Vec<&str> = v["listed"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    assert!(!listed.is_empty());
+    assert_eq!(listed, served);
+}
+
+#[tokio::test]
+async fn filter_route_needs_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    assert_eq!(call(&h, Method::GET, "/api/v1/companion/filter", None, None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&h, Method::GET, "/api/v1/companion/filter", Some("nope"), None).await.0, StatusCode::UNAUTHORIZED);
 }

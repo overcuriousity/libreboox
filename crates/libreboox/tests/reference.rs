@@ -113,7 +113,7 @@ async fn measurement_is_judged_against_the_reference() {
         ],
     };
     let mut checked = r.clone();
-    assert!(checked.sanitize());
+    assert!(checked.sanitize(&[]));
     assert_eq!(checked, r, "a plausible report stays as it is");
     let rows = reference::judge(&cfg, &uid, &bucket, Some(&r));
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").state, State::Ok);
@@ -176,7 +176,7 @@ async fn measurement_is_judged_against_the_reference() {
     for i in 0..80 {
         entry.insert(format!("aaa.extra{i:02}"), format!("v{i}"));
     }
-    assert!(odd.sanitize());
+    assert!(odd.sanitize(&[]));
     assert_eq!(odd.server_addresses, vec!["fe80::1"], "the zone is cut off");
     assert_eq!(odd.hosts, vec![host("data.boox.com", "ok", &["fe80::2", "203.0.113.5"], "open")]);
     assert_eq!(odd.settings.get("adb_enabled"), None);
@@ -186,10 +186,10 @@ async fn measurement_is_judged_against_the_reference() {
     assert!(entry.contains_key("clusterHost.onyxHostBaseUrl"), "judged fields are kept first");
     let mut long = r.clone();
     long.settings.insert("private_dns_specifier".into(), "é".repeat(2000));
-    assert!(long.sanitize());
+    assert!(long.sanitize(&[]));
     assert!(long.settings["private_dns_specifier"].len() <= 2048);
     let mut other = Report { version: 2, ..r.clone() };
-    assert!(!other.sanitize(), "another version is refused");
+    assert!(!other.sanitize(&[]), "another version is refused");
 }
 
 #[tokio::test]
@@ -277,7 +277,7 @@ async fn companion_gets_reference_and_posts_probe() {
 /// names no hosts the companion would hold back from the block list.
 #[test]
 fn request_asks_only_for_private_dns() {
-    let r = reference::request();
+    let r = reference::request(&[]);
     assert_eq!(r["settings"], json!(["private_dns_mode", "private_dns_specifier"]));
     assert!(r.get("settingHosts").is_none(), "{r}");
 }
@@ -364,4 +364,25 @@ fn hard_coded_checks_and_speech_sdk_hosts_are_listed() {
     for h in ["clients1.google.com", "clients3.google.com", "connectivitycheck.gstatic.com", "www.google.com"] {
         assert!(!listed(h), "{h}");
     }
+}
+
+#[test]
+fn request_includes_custom_hosts() {
+    let r = reference::request(&["*.x.org".to_owned(), "y.example".to_owned()]);
+    let hosts = r["hosts"].as_array().unwrap();
+    assert!(hosts.contains(&json!("x.org")) && hosts.contains(&json!("y.example")), "{r}");
+    assert!(!hosts.contains(&json!("*.x.org")), "{r}");
+}
+
+#[test]
+fn sanitize_keeps_custom_hosts_and_drops_unasked() {
+    let custom = ["*.x.org".to_owned()];
+    let mut r = Report {
+        version: 1,
+        hosts: vec![host("x.org", "none", &[], "skipped"), host("other.example", "none", &[], "skipped")],
+        ..Report::default()
+    };
+    assert!(r.sanitize(&custom));
+    let names: Vec<&str> = r.hosts.iter().map(|h| h.host.as_str()).collect();
+    assert_eq!(names, ["x.org"]);
 }

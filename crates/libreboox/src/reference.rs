@@ -295,10 +295,21 @@ pub const ROWS: &[Row] = &[
 pub const SETTINGS: [&str; 2] = ["private_dns_mode", "private_dns_specifier"];
 
 /// What the companion is asked to measure (`GET /api/v1/companion/reference`).
-pub fn request() -> Value {
+pub fn request(custom: &[String]) -> Value {
     let mut hosts: Vec<&str> = ROWS.iter().flat_map(|r| r.hosts.iter().copied()).collect();
     hosts.dedup();
+    hosts.extend(custom.iter().map(|c| measured(c)));
     serde_json::json!({"version": 1, "hosts": hosts, "settings": SETTINGS, "port": 443})
+}
+
+/// The hosts of the rows on the block list, in list order.
+pub fn listed() -> Vec<&'static str> {
+    ROWS.iter().filter(|r| r.block == Block::Listed).flat_map(|r| r.hosts.iter().copied()).collect()
+}
+
+/// The host measured for a custom entry: `*.x.org` is measured as `x.org`.
+fn measured(entry: &str) -> &str {
+    entry.strip_prefix("*.").unwrap_or(entry)
 }
 
 /// A setting's value when Android refused to let the companion read it.
@@ -345,16 +356,17 @@ const TCP: [&str; 5] = ["open", "refused", "timeout", "unreachable", "skipped"];
 
 impl Report {
     /// Makes the report fit what libreboox keeps instead of refusing it, so one odd value never
-    /// loses the whole measurement: hosts the reference did not ask for or with unknown results,
+    /// loses the whole measurement: hosts the reference did not ask for (its rows and the owner's `custom` entries) or with unknown results,
     /// addresses that are no IP address and settings not asked for are dropped; an IPv6 zone
     /// (`%wlan0`) is cut off; control characters in texts become spaces and texts are cut to
     /// [`MAX_TEXT`] bytes; lists are cut to their limits, the cluster entry's judged fields kept
     /// first. `false` only for another report version.
-    pub fn sanitize(&mut self) -> bool {
+    pub fn sanitize(&mut self, custom: &[String]) -> bool {
         if self.version != 1 {
             return false;
         }
-        let asked: Vec<&str> = ROWS.iter().flat_map(|r| r.hosts.iter().copied()).collect();
+        let mut asked: Vec<&str> = ROWS.iter().flat_map(|r| r.hosts.iter().copied()).collect();
+        asked.extend(custom.iter().map(|c| measured(c)));
         self.server_addresses = addresses(std::mem::take(&mut self.server_addresses));
         self.hosts.retain(|h| {
             asked.contains(&h.host.as_str()) && DNS.contains(&h.dns.as_str()) && TCP.contains(&h.tcp.as_str())

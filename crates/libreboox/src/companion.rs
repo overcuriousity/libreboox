@@ -32,7 +32,7 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
     };
     let allowed = match route {
         "enroll" | "revoke" | "probe" | "notes" => Method::POST,
-        "endpoints" | "reference" => Method::GET,
+        "endpoints" | "reference" | "filter" => Method::GET,
         _ => return envelope::fail(StatusCode::NOT_FOUND),
     };
     if method != allowed {
@@ -52,7 +52,13 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
             "cluster": cluster::cluster(&st.cfg, st.store.uid(), &st.store.bucket()),
         }))
         .into_response(),
-        "reference" => Json(reference::request()).into_response(),
+        "reference" => Json(reference::request(&st.settings.current().filter.custom)).into_response(),
+        "filter" => Json(json!({
+            "version": 1,
+            "listed": reference::listed(),
+            "custom": st.settings.current().filter.custom,
+        }))
+        .into_response(),
         "probe" => probe(st, &device, req).await,
         "notes" => notes(st, &device, req).await,
         _ => revoke(st, &device).await,
@@ -67,7 +73,7 @@ async fn probe(st: &AppState, device: &str, req: Request) -> Response {
     let Ok(mut report) = serde_json::from_slice::<reference::Report>(&bytes) else {
         return envelope::fail(StatusCode::BAD_REQUEST);
     };
-    if !report.sanitize() {
+    if !report.sanitize(&st.settings.current().filter.custom) {
         return envelope::fail(StatusCode::BAD_REQUEST);
     }
     if let Err(e) = reference::save(&st.store, device, &report).await {
