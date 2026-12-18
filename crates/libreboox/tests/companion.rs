@@ -366,3 +366,26 @@ async fn filter_route_needs_token() {
     assert_eq!(call(&h, Method::GET, "/api/v1/companion/filter", None, None).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(call(&h, Method::GET, "/api/v1/companion/filter", Some("nope"), None).await.0, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn probe_accepts_a_full_report_of_every_asked_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let custom: Vec<String> = (0..libreboox::settings::MAX_FILTER_ENTRIES).map(|i| format!("h{i}.example")).collect();
+    h.settings.update(&h.store, |i| i.filter.custom = custom.clone()).await.unwrap();
+    let code = h.store.issue_enrollment_code().await.unwrap();
+    let (_, p) = enroll(&h, &code, INSTALL_A, "s").await;
+    let tok = p["companionToken"].as_str().unwrap();
+    let addresses: Vec<String> = (1..=16).map(|i| format!("2001:db8:aaaa:bbbb:cccc:dddd:eeee:{i:x}")).collect();
+    let asked = libreboox::reference::request(&custom);
+    let hosts: Vec<Value> = asked["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| json!({"host": n, "dns": "ok", "addresses": addresses, "tcp": "open"}))
+        .collect();
+    let report = json!({"version": 1, "measuredAt": 1, "hosts": hosts});
+    assert!(report.to_string().len() > 64 * 1024);
+    let (s, _) = call(&h, Method::POST, "/api/v1/companion/probe", Some(tok), Some(report)).await;
+    assert_eq!(s, StatusCode::OK);
+}

@@ -14,6 +14,8 @@ use crate::boox::{cluster, envelope};
 use crate::reference;
 
 const BODY_MAX: usize = 64 * 1024;
+/// A full report: every asked host (rows and custom entries), each with up to 16 IPv6 addresses.
+const PROBE_BODY_MAX: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -67,7 +69,7 @@ pub async fn handle(st: &AppState, req: Request) -> Response {
 
 /// Stores what the companion measured and answers the judged rows, for the companion to show.
 async fn probe(st: &AppState, device: &str, req: Request) -> Response {
-    let Ok(bytes) = to_bytes(req.into_body(), BODY_MAX).await else {
+    let Ok(bytes) = to_bytes(req.into_body(), PROBE_BODY_MAX).await else {
         return envelope::fail(StatusCode::PAYLOAD_TOO_LARGE);
     };
     let Ok(mut report) = serde_json::from_slice::<reference::Report>(&bytes) else {

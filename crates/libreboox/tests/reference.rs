@@ -262,7 +262,7 @@ async fn companion_gets_reference_and_posts_probe() {
     assert_eq!(stored[0].1, "Go 10.3");
     assert_eq!(stored[0].3.settings["private_dns_specifier"], "dns.example");
     assert!(stored[0].3.hosts.is_empty(), "a host not asked for is not kept");
-    let big = json!({"version": 1, "settings": {"private_dns_specifier": "x".repeat(70_000)}});
+    let big = json!({"version": 1, "settings": {"private_dns_specifier": "x".repeat(1_100_000)}});
     assert_eq!(
         call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(big)).await.0,
         StatusCode::PAYLOAD_TOO_LARGE
