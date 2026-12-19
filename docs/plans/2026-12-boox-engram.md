@@ -91,9 +91,9 @@ Check on the tablet: install the debug APK, pair through the browser link, then 
 
 A display mode; the normal look stays unchanged.
 
-- **Switch**: stored next to the theme preference (`ui/Theme.kt` `ThemeMode`, `SettingsScreen.kt`). *Open (a)*:
-  on by default when `Build.MANUFACTURER` or `Build.BRAND` is `ONYX` (case-insensitive)? **Recommended: yes**,
-  with a setting to turn it off.
+- **Switch**: stored next to the theme preference (`ui/Theme.kt` `ThemeMode`, `SettingsScreen.kt`). *Decided (a),
+  owner 2026-12-19*: on by default when `Build.MANUFACTURER` or `Build.BRAND` is `ONYX` (case-insensitive), with a
+  setting to turn it off.
 - **Colour**: white surfaces, black text, muted text at ≥ 7:1, no translucent containers (white fill plus a 1 dp
   outline instead), state shown by weight, underline or border rather than hue; error, due and tertiary map to
   black or dark grey with a word or weight cue. Always light.
@@ -102,14 +102,15 @@ A display mode; the normal look stays unchanged.
   `AnimatedVisibility`, `Crossfade`, `animate*AsState` and navigation transitions instant (grep all of them).
 - **Fewer refreshes**: Ask, search and decide streams redraw at most every ~700 ms or at a paragraph end, and
   always at the end.
-- **Page turns**: `KEYCODE_PAGE_DOWN` / `PAGE_UP` scroll one screen less a line, without animation, in Search,
-  Library, Today, Ask and the artifact view. *Open (b)*: volume keys too? **Recommended: only in Paper mode.**
+- **Page turns**: *decided (b), owner 2026-12-19*: none. The owner's tablet (Go 10.3) has no volume or page keys;
+  pages are turned with the reader's own gestures and apps are scrolled by finger, which works. engram has no
+  pagination, so Stage 2 adds no key handling.
 - **Type**: small sizes (`labelSmall` 12, `bodySmall` 13) +2 sp; touch targets ≥ 48 dp.
 - No Onyx SDK, no new dependency.
 
 Tests: unit tests for the mode default and the stream coalescing; `-Pengram.pictures=1` screenshots of
 Search, Ask, Library and Settings in both modes. Commands as Stage 1. `android/README.md` gets one paragraph.
-Check on the tablet: ghosting while Ask streams, readability of muted text and chips, page buttons.
+Check on the tablet: ghosting while Ask streams, readability of muted text and chips.
 
 ## Stage 3: libreboox ↔ engram (repo libreboox; after 0.1 and 0.2)
 
@@ -215,8 +216,8 @@ Each stage follows its repository's `AGENTS.md` and manifest checklist.
 
 | | Decision | Recommendation |
 |---|---|---|
-| a | Paper mode on by default on ONYX devices | yes, can be turned off |
-| b | Volume keys turn pages | only in Paper mode |
+| a | Paper mode on by default on ONYX devices | **decided 2026-12-19:** yes, can be turned off |
+| b | Volume keys turn pages | **decided 2026-12-19:** no key paging at all (no keys on the tablet) |
 | c | How "Ask" and "Keep" are reached | a kind on own prompts; taking over a built-in highlight action only with consent |
 | d | `{notes}` when engram is unreachable | say so and answer |
 | e | Token for libreboox | full token now, scoped later |
