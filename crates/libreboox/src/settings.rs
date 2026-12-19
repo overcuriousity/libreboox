@@ -83,7 +83,7 @@ pub struct TabletModel {
 }
 
 /// A prompt the tablet lists for a scene; `template` may hold `{author}`, `{book}`, `{text}`,
-/// `{lang}` and `{words}`.
+/// `{lang}`, `{words}` and `{notes}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prompt {
     /// Unique; letters, digits, `-`, `_` and `.` only (it is part of a URL path).
@@ -91,7 +91,32 @@ pub struct Prompt {
     pub title: String,
     pub scene: String,
     pub template: String,
+    /// What answers it; settings from before 2026.12.25 have none and are answered by the model.
+    #[serde(default)]
+    pub kind: PromptKind,
 }
+
+/// What answers an own prompt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptKind {
+    /// The chat model, with the prompt's template as system text.
+    #[default]
+    Model,
+    /// engram's answer from the owner's notes (`POST /api/v1/ask`); the template is not used.
+    EngramAsk,
+    /// The text kept in engram (`POST /api/v1/capture`); the template is not used.
+    EngramKeep,
+}
+
+/// The owner's engram: its address. The API token is the secret [`ENGRAM_TOKEN`], never here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngramConn {
+    pub url: Url,
+}
+
+/// The secret id of engram's API token.
+pub const ENGRAM_TOKEN: &str = "engram:token";
 
 /// One of the owner's OpenAI-compatible endpoints. Its API key is in the secret table
 /// ([`ai_key_id`]), never here.
@@ -145,6 +170,8 @@ pub struct AiSettings {
     pub builtin: std::collections::BTreeMap<String, String>,
     /// Body capture is on until this time (Unix seconds).
     pub capture_until: Option<i64>,
+    /// The owner's engram, when set up.
+    pub engram: Option<EngramConn>,
 }
 
 impl AiSettings {
@@ -383,6 +410,8 @@ pub enum Field {
     AiModel,
     /// A prompt is refused.
     AiPrompt,
+    /// engram's address is refused.
+    Engram,
     /// A library folder is refused.
     LibraryDir,
     /// The library check interval is out of range.
@@ -572,8 +601,22 @@ impl AiSettings {
         if self.tablet_models.iter().filter(|t| t.default).count() > 1 {
             return Err(invalid(Field::AiModel, "Only one tablet model can be the default.".into()));
         }
+        if let Some(e) = &self.engram {
+            let u = &e.url;
+            if !is_http(u) {
+                return Err(invalid(Field::Engram, "engram's address must be http or https.".into()));
+            }
+            // The token goes along as a bearer token: in clear only inside the owner's network.
+            if u.scheme() == "http" && !is_local_host(u) {
+                return Err(invalid(
+                    Field::Engram,
+                    "engram's address must use https outside the local network.".into(),
+                ));
+            }
+        }
         for (i, p) in self.prompts.iter().enumerate() {
-            if p.name.is_empty() || p.template.trim().is_empty() {
+            // engram's kinds do not use a template.
+            if p.name.is_empty() || (p.kind == PromptKind::Model && p.template.trim().is_empty()) {
                 return Err(invalid(Field::AiPrompt, "Enter a name and a template.".into()));
             }
             if !is_token(&p.name) || !is_token(&p.scene) {
@@ -681,6 +724,7 @@ impl AiSettingsV1 {
             prompts: self.prompts,
             builtin: Default::default(),
             capture_until: self.capture_until,
+            engram: None,
         }
     }
 }

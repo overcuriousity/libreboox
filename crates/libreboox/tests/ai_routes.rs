@@ -505,7 +505,7 @@ async fn delete_all_conversations_cascades() {
 
 #[test]
 fn prompt_render_and_hints() {
-    let v = Vars { author: "A", book: "B", text: "T {author}", lang: "de", words: 100 };
+    let v = Vars { author: "A", book: "B", text: "T {author}", lang: "de", words: 100, notes: "" };
     assert_eq!(prompt::render("{book} by {author}", &v), "B by A");
     // Values are inserted once, never expanded again; unknown braces stay.
     assert_eq!(prompt::render("{text}|{lang}|{words}|{other}|{", &v), "T {author}|de|100|{other}|{");
