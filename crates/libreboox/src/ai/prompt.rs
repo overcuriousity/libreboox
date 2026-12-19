@@ -171,3 +171,34 @@ pub fn lang_hint(lang: &str) -> String {
     let lang = lang.trim();
     if lang.is_empty() { String::new() } else { format!("Answer in {lang}.") }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::settings::PromptKind;
+
+    fn p(name: &str, title: &str, scene: &str) -> Prompt {
+        let (name, title, scene) = (name.into(), title.into(), scene.into());
+        Prompt { name, title, scene, template: "t".into(), kind: PromptKind::Model }
+    }
+
+    #[test]
+    fn a_title_opens_the_message_at_a_word_end() {
+        let ai = AiSettings {
+            prompts: vec![
+                p("k", "Keep", "conversation"),
+                p("ke", "Keep to engram", "conversation"),
+                p("x", "Ask", "example"),
+            ],
+            ..AiSettings::default()
+        };
+        let pick = |t: &str| by_title(&ai, t).map(|(p, rest)| (p.name.clone(), rest));
+        assert_eq!(pick("keep to engram: the text"), Some(("ke".into(), "the text".into())), "longest, case ignored");
+        assert_eq!(pick("  Keep - this "), Some(("k".into(), "this".into())));
+        assert_eq!(pick("Keep"), Some(("k".into(), String::new())));
+        assert_eq!(pick("Keeper of the keys"), None, "the title must end at a word's end");
+        assert_eq!(pick("Ask why"), None, "only chat prompts");
+        assert_eq!(pick("I keep it"), None, "only at the start");
+    }
+}

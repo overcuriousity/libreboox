@@ -222,3 +222,25 @@ async fn keep_from_a_highlight_records_the_book() {
     assert_eq!(engram.calls()[0].body, json!("From \"Book\" by Ann\n\nA fine passage."));
     assert!(model.calls().is_empty(), "no follow-up questions either");
 }
+
+#[tokio::test]
+async fn the_token_reaches_no_log_line() {
+    let logs = support::logs::capture();
+    let dir = tempfile::tempdir().unwrap();
+    let (model, engram) = (FakeAi::start(), FakeAi::start());
+    let p = prompt("withnotes", "With notes", PromptKind::Model, "{notes}");
+    let keep = prompt("keep", "Keep to engram", PromptKind::EngramKeep, "");
+    let h = harness(dir.path(), &model, Some(&engram), vec![p, keep]).await;
+    for s in [Script::Status(401), Script::Status(500), Script::Json(json!({"nothing": true}))] {
+        engram.script(s.clone());
+        let mut body = chat_body("q", vec![]);
+        body["PromptType"] = json!("withnotes");
+        lines(&h, CHAT, &body).await;
+        engram.script(s);
+        lines(&h, CHAT, &chat_body("Keep to engram text", vec![])).await;
+    }
+    let text = logs.text();
+    assert!(text.contains("engram_search") && text.contains("engram_capture"), "the failures are logged: {text}");
+    assert!(!text.contains("et-1"), "{text}");
+    assert!(!text.contains(engram.url.trim_end_matches("/v1")), "no URL in a log line: {text}");
+}

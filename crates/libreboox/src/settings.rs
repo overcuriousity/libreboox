@@ -615,7 +615,8 @@ impl AiSettings {
             }
         }
         for (i, p) in self.prompts.iter().enumerate() {
-            if p.name.is_empty() || p.template.trim().is_empty() {
+            // engram's kinds do not use a template.
+            if p.name.is_empty() || (p.kind == PromptKind::Model && p.template.trim().is_empty()) {
                 return Err(invalid(Field::AiPrompt, "Enter a name and a template.".into()));
             }
             if !is_token(&p.name) || !is_token(&p.scene) {

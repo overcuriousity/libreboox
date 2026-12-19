@@ -4,8 +4,13 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Added
+
+- **engram (optional).** At the bottom of **Integrations**, **AI**, a folded **engram** entry takes your engram's address and an API token; until then nothing else mentions it. Once set up, `{notes}` in any template fills in excerpts from your notes (the tablet is refused an answer when engram cannot be searched), and an own prompt can be answered by engram from your notes or keep the text (a highlight with its book and author) in engram, listing related notes. Neither uses the chat model.
+
 ### Changed
 
+- **Integrations, AI, Prompts**: an own chat prompt is also picked by its title at the start of the message. The tablet's chips only type their title, so until now a chip's prompt was never used.
 - **Integrations, AI, Prompts**: **Add a prompt** is now two short forms. **Add a chat suggestion** takes a title and a template; the name follows from the title, and the tablet lists it under a new chat. **Answer a tablet action** offers the actions an own prompt can answer, the reader's For example and Deep analysis and the reading assistant, plus any seen from the tablet, so no scene or name has to be known. In both, **Add prompt** sits right under the template, before the preview.
 
 ## [2026.12.24] - 2026-12-19
