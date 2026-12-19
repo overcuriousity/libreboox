@@ -189,6 +189,14 @@ status line. engram never mentions libreboox.
 - A kind that needs engram while engram is not configured answers like the existing "not set up" code (100004),
   with an engram sentence.
 
+### 3.6 Found while building (2026-12-19, branch `feat/engram` on `fix/ai-prompt-form`)
+- "Ask my notes" uses `POST /api/v1/ask` in one piece, not the stream: no SSE parser, keepalives cover the wait,
+  and one finished answer reads better on e-ink than a growing one. Interrupt drops the call.
+- A chat prompt is picked by name or by the title that opens the message (0.1), for every own prompt, not only
+  engram's: the chips were unusable before.
+- engram's prompt kinds need no template; Edit keeps a prompt's kind (it is chosen when adding).
+- libreboox's guide names engram without a link (independence).
+
 ### 3.6 Before writing the client
 Read engram's contract for the exact shapes: `engram/docs/api.md` (search rows, ask stream events, capture body and
 answer, status), `engram/src/web/` for the capture door, `engram/src/auth/tokens.rs` for bearer auth.
