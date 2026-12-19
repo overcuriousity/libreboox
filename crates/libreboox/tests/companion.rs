@@ -341,7 +341,10 @@ async fn live_enroll_matches_fixture_shape() {
 async fn filter_route_lists_block_list_and_custom() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;
-    h.settings.update(&h.store, |i| i.filter.custom = vec!["*.x.org".to_owned(), "y.example".to_owned()]).await.unwrap();
+    h.settings
+        .update(&h.store, |i| i.filter.custom = vec!["*.x.org".to_owned(), "y.example".to_owned()])
+        .await
+        .unwrap();
     let code = h.store.issue_enrollment_code().await.unwrap();
     let (_, p) = enroll(&h, &code, INSTALL_A, "s").await;
     let tok = p["companionToken"].as_str().unwrap();

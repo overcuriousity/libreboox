@@ -110,7 +110,8 @@ async fn view(st: &AppState, entries: Option<String>, notice: Option<Notice>) ->
         measured: latest
             .into_iter()
             .map(|(id, model, at, r)| {
-                let rows = reference::judge(&st.cfg, st.store.uid(), &st.store.bucket(), Some(&r), &integ.filter.custom);
+                let rows =
+                    reference::judge(&st.cfg, st.store.uid(), &st.store.bucket(), Some(&r), &integ.filter.custom);
                 let count = |s: Measure| rows.iter().flat_map(|j| &j.lines).filter(|l| l.state == s).count();
                 let summary = format!(
                     "{} OK, {} to check, {} wrong.",
