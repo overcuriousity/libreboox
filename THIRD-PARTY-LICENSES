@@ -1126,7 +1126,7 @@ limitations under the License.
 Apache License 2.0 (Apache-2.0)
 
 Used by:
-- libreboox 2026.12.23
+- libreboox 2026.12.24
 - constant_time_eq 0.6.2
 - ryu 1.0.23
 - sync_wrapper 1.0.3
