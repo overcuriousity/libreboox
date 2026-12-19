@@ -1,5 +1,5 @@
 //! The tablet reference: every host the tablet's apps may call and every setting that routes them,
-//! with how libreboox (or the owner's blocker) handles each, and the judgement of what the companion
+//! with how libreboox (or the companion's filter, or the owner's own blocker) handles each, and the judgement of what the companion
 //! measured on the tablet (`POST /api/v1/companion/probe`).
 //!
 //! The companion measures, libreboox judges, so the rules live here only:
@@ -27,7 +27,7 @@ use crate::settings::Integrations;
 /// Whether the row's hosts are on libreboox's block list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Block {
-    /// On the list: the owner's blocker on the tablet should stop them.
+    /// On the list: the companion's filter (or the owner's own blocker) on the tablet should stop them.
     Listed,
     /// Not on the list: covered by the cluster entry, shared, general-purpose or the owner's choice.
     No,
@@ -146,7 +146,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Not in the cluster entry: built into the apps. Your blocker (this exact host only).",
+        how: "Not in the cluster entry: built into the apps. The companion's filter (or your own blocker), this exact host only.",
     },
     Row {
         id: "discovery",
@@ -166,7 +166,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Built into the apps, not in the cluster entry. Your blocker.",
+        how: "Built into the apps, not in the cluster entry. The companion's filter (or your own blocker).",
     },
     Row {
         id: "ntp",
@@ -202,7 +202,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Built into the BOOX launcher (CheckCaptivePortalRequest), not configurable: BOOX's, Huawei's and Xiaomi's check addresses. Your blocker.",
+        how: "Built into the BOOX launcher (CheckCaptivePortalRequest), not configurable: BOOX's, Huawei's and Xiaomi's check addresses. The companion's filter (or your own blocker).",
     },
     Row {
         id: "dev",
@@ -211,7 +211,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Not used by release builds as far as known. Your blocker. (Two IP addresses, 59.41.197.202 and 119.23.143.188, are built in too; a DNS blocker cannot block them.)",
+        how: "Not used by release builds as far as known. The companion's filter (or your own blocker). (Two IP addresses, 59.41.197.202 and 119.23.143.188, are built in too; a DNS blocker cannot block them.)",
     },
     Row {
         id: "bytedance",
@@ -230,7 +230,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Called directly by the apps, never reaches libreboox. Your blocker.",
+        how: "Called directly by the apps, never reaches libreboox. The companion's filter (or your own blocker).",
     },
     Row {
         id: "baidu-asr",
@@ -246,7 +246,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Built into the sync app's speech recognition (com.baidu.speech), with its usage statistics (yuyin.baidu.com) and HTTP-DNS. Never reaches libreboox. Your blocker.",
+        how: "Built into the sync app's speech recognition (com.baidu.speech), with its usage statistics (yuyin.baidu.com) and HTTP-DNS. Never reaches libreboox. The companion's filter (or your own blocker).",
     },
     Row {
         id: "baidu-tts",
@@ -255,7 +255,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Called directly by the apps, never reaches libreboox. Your blocker.",
+        how: "Called directly by the apps, never reaches libreboox. The companion's filter (or your own blocker).",
     },
     Row {
         id: "baidu-ocr",
@@ -264,7 +264,7 @@ pub const ROWS: &[Row] = &[
         fields: &[],
         block: Block::Listed,
         set_by: "block list",
-        how: "Called directly by the apps, never reaches libreboox. Your blocker.",
+        how: "Called directly by the apps, never reaches libreboox. The companion's filter (or your own blocker).",
     },
     Row {
         id: "engines",
@@ -277,8 +277,8 @@ pub const ROWS: &[Row] = &[
         ],
         fields: &[],
         block: Block::No,
-        set_by: "your blocker (optional)",
-        how: "Called directly, only when chosen in an app (for example Bing in the reader's translation). Never reaches libreboox; not on the block list (general-purpose hosts). Add them to your blocker yourself if wanted.",
+        set_by: "your own entries (optional)",
+        how: "Called directly, only when chosen in an app (for example Bing in the reader's translation). Never reaches libreboox; not on the block list (general-purpose hosts). Add them as your own entries if wanted.",
     },
     Row {
         id: "wechat",
@@ -286,7 +286,7 @@ pub const ROWS: &[Row] = &[
         hosts: &["open.weixin.qq.com"],
         fields: &[],
         block: Block::No,
-        set_by: "your blocker (optional)",
+        set_by: "your own entries (optional)",
         how: "Only on user action; never reaches libreboox. Not on the block list.",
     },
 ];
@@ -716,8 +716,8 @@ pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>, custom: 
     out.push(Judged {
         id: "custom",
         label: "Your entries",
-        how: "Your own entries (Tablet page, Your entries): each blocks the name and its subdomains on the tablet, like the block list.",
-        set_by: "web: Tablet → Your entries",
+        how: "Your own entries (Tablet page, Your blocked hosts): each blocks the name and its subdomains on the tablet, like the block list.",
+        set_by: "web: Tablet → Your blocked hosts",
         block: "",
         state: worst(&lines),
         lines,
@@ -732,7 +732,7 @@ pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>, custom: 
     out.push(Judged {
         id: "private-dns",
         label: "Android Private DNS",
-        how: "Set on the tablet: Settings, Network, Private DNS. A DNS blocker with the block list here blocks the listed hosts for every app.",
+        how: "Set on the tablet: Settings, Network, Private DNS. Set to a host name (strict), it sends every lookup past the companion's filter.",
         set_by: "tablet: Settings → Network → Private DNS",
         block: "",
         state: State::Info,

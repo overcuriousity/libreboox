@@ -545,7 +545,7 @@ fn filter_normalizes() {
     assert_eq!(normalize_entry("Ads.Example.COM.").as_deref(), Some("ads.example.com"));
     assert_eq!(normalize_entry("*.X.org").as_deref(), Some("*.x.org"));
     assert_eq!(normalize_entry(" a.b ").as_deref(), Some("a.b"));
-    for bad in ["", "1.2.3.4", "::1", "bad host", "*.", "*", "a..b", "-a.com", "a.com/x", "*.*.a.com"] {
+    for bad in ["", "1.2.3.4", "::1", "bad host", "*.", "*", "a..b", "-a.com", "a.com/x", "*.*.a.com", "a_b.example"] {
         assert_eq!(normalize_entry(bad), None, "{bad:?}");
     }
 }

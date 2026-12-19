@@ -116,7 +116,7 @@ fn generate(md: &str) -> Lists {
         format!(
             "# libreboox block list ({what})\n\
 # BOOX (Onyx) and third-party hosts a BOOX tablet set up with libreboox does not need.\n\
-# Block these hosts on the tablet with the firewall or DNS blocker of your choice.\n\
+# Block these hosts on the tablet with the companion's filter, or the firewall or DNS blocker of your choice.\n\
 # Never block your libreboox host. Switch the blocking off before you return the tablet to stock\n\
 # or update its firmware on stock: stock BOOX needs these hosts.\n\
 # Updated: {UPDATED}\n\
@@ -219,7 +219,7 @@ fn the_list_holds_what_libreboox_replaces_or_blocks_and_nothing_it_needs() {
     assert!(header.iter().any(|x| x.starts_with("# Source: docs/endpoints.md")));
     assert!(header.iter().any(|x| x.starts_with("# Licence: Apache-2.0")));
     assert!(
-        header.contains(&"# Block these hosts on the tablet with the firewall or DNS blocker of your choice."),
+        header.contains(&"# Block these hosts on the tablet with the companion's filter, or the firewall or DNS blocker of your choice."),
         "{header:?}"
     );
     // Tablet only: no network-wide blocking, no IP rule, nothing held back.

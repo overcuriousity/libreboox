@@ -1,7 +1,7 @@
 //! The block list (`docs/blocklist/`, generated from `docs/endpoints.md` by `tests/blocklist.rs`):
-//! the BOOX hosts the owner may block in a firewall or DNS blocker of their choice. Served to anyone
-//! as plain text, like the setup script: the lists are the same for every libreboox and reveal
-//! nothing about this one.
+//! the BOOX hosts the owner may block with the companion's filter, or a firewall or DNS blocker of
+//! their choice. Served to anyone as plain text, like the setup script: the lists are the same for
+//! every libreboox and reveal nothing about this one.
 
 use axum::Router;
 use axum::http::header;

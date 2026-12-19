@@ -1,6 +1,6 @@
 # libreboox block list (one host per line)
 # BOOX (Onyx) and third-party hosts a BOOX tablet set up with libreboox does not need.
-# Block these hosts on the tablet with the firewall or DNS blocker of your choice.
+# Block these hosts on the tablet with the companion's filter, or the firewall or DNS blocker of your choice.
 # Never block your libreboox host. Switch the blocking off before you return the tablet to stock
 # or update its firmware on stock: stock BOOX needs these hosts.
 # Updated: 2026-12-14

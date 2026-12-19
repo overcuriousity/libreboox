@@ -308,8 +308,8 @@ pub struct FilterSettings {
 pub const MAX_FILTER_ENTRIES: usize = 500;
 
 /// A filter entry in its stored form: trimmed, lowercase, no trailing `.`, a leading `*.` kept.
-/// `None` if the rest is not a host name (labels of letters, digits, `-` and `_`, 1 to 63 long, no
-/// edge `-`, 253 in all) or is an IP address.
+/// `None` if the rest is not a host name (labels of letters, digits and `-`, 1 to 63 long, no edge
+/// `-`, 253 in all; no `_`, which the companion's filter never matches) or is an IP address.
 pub fn normalize_entry(s: &str) -> Option<String> {
     let s = s.trim().to_ascii_lowercase();
     let s = s.strip_suffix('.').unwrap_or(&s);
@@ -321,7 +321,7 @@ pub fn normalize_entry(s: &str) -> Option<String> {
         (1..=63).contains(&l.len())
             && !l.starts_with('-')
             && !l.ends_with('-')
-            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
     // A name ending in digits only (`1.2.3`) reads as a malformed IP address.
     let last_numeric = name.rsplit('.').next().is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()));
