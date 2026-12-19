@@ -211,7 +211,12 @@ Check on the tablet: each prompt from the chat, the reading assistant with `{not
 
 ## Stage 4: engram CalDAV (repo engram; only if 0.3 is positive; the largest stage)
 
-### 4.1 Token scopes (asked again at Stage 4; owner questioned the need, 2026-12-19)
+**Decided 2026-12-19 (owner):** (f) VTODO with DUE; (g) ticking done in the calendar completes the reminder;
+(h) a snoozed reminder at the snooze end; no token scopes, any API token is the calendar password (4.1 dropped).
+The owner also asked for the whole plan to be finished in one go, every PR merged and released, with the tablet
+checks collected in one checklist at the end (`libreboox/docs/qualification/engram-checklist.md`).
+
+### 4.1 Token scopes (dropped 2026-12-19: no scopes, a full token)
 - A `scope` column on `api_tokens` (migration in `Control::migrate`; existing rows become `full`), a `calendar` scope
   that admits only `/dav/`, chosen when creating a token in Settings. Full tokens keep working everywhere.
 - Tests: a calendar token is refused on `/api/v1/*` and `/mcp`; existing tokens unchanged.
@@ -247,6 +252,22 @@ and the output parsed with `icalendar`. Commands as Stage 1 plus the `contained`
 Check on the tablet: add the account in the BOOX calendar, see a reminder and a recurring one, change one in
 engram and see it follow. DAVx5 / Thunderbird as a second client.
 
+### 4.5 Found while building (2026-12-19, engram `feat/caldav`, engram#171)
+- engram keeps one row per occurrence: completing a recurring reminder arms its successor, and events are never
+  expanded (the day page shows the row). So every row is one item with no RRULE, and UTC is exact; the TZID and
+  VTIMEZONE item above is not needed.
+- Paths: `/dav/principal/`, `/dav/calendars/engram/<moment id>.ics`, and the feed at `/dav/engram.ics`; the
+  token says whose calendar it is, so no user segment.
+- Basic is not exempted from the origin check: a browser keeps Basic credentials and sends them unasked. CalDAV
+  clients send no `Origin` and no cookie, which the check already lets through.
+- Basic is turned into a bearer for `/dav` only, so the token check and the OIDC allow-list stay the API's own.
+- My additions, flagged in the PR: unticking reopens a reminder, and done reminders stay listed for 30 days.
+- Checked end to end with Python `caldav` 3.7 against a local engram: discovery, VTODO and VEVENT, time-range,
+  `complete()` marks the reminder done, create refused.
+- Outside the plan: engram CI failed on every branch because the docling fork `overcuriousity/docling.rs` was
+  gone from GitHub (restored as a fork of artiz/docling.rs, rev 73d773b on `engram-60-tounicode`), and
+  cargo-deny on advisories published since 2026-11-29 (engram#170).
+
 ## Order and working rules
 
 1 → 2 → 3 → 4, one stage at a time; each ends with its checks and the owner's review before the next starts.
@@ -261,10 +282,10 @@ Each stage follows its repository's `AGENTS.md` and manifest checklist.
 | b | Volume keys turn pages | **decided 2026-12-19:** no key paging at all (no keys on the tablet) |
 | c | How "Ask" and "Keep" are reached | **decided 2026-12-19:** a kind on own prompts, picked by name or by title at the message's start; a highlight action only with consent, after 0.2 |
 | d | `{notes}` when engram is unreachable | **decided 2026-12-19:** refuse, say the notes could not be searched |
-| e | Token for libreboox | **decided 2026-12-19:** a full token; scopes asked again at Stage 4 |
-| f | Reminders in CalDAV | VEVENT + VALARM; VTODO only when asked for. 0.3 points to VTODO with DUE: asked again at Stage 4 |
-| g | Writes from the calendar | read-only first; done-from-calendar next |
-| h | Snoozed reminders | at the snooze end |
+| e | Token for libreboox | **decided 2026-12-19:** a full token; no scopes at Stage 4 either |
+| f | Reminders in CalDAV | **decided 2026-12-19:** VTODO with DUE; dates as VEVENT |
+| g | Writes from the calendar | **decided 2026-12-19:** ticking done completes the reminder; nothing else is written |
+| h | Snoozed reminders | **decided 2026-12-19:** at the snooze end |
 
 ## Out of scope
 
