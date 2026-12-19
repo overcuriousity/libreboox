@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.23] - 2026-12-19
+
 ### Added
 
 - Check connections says why each accepted host is not blocked: every host line in the companion's "Not filtered (accepted)" group carries a new field `why` in the `probe` answer, a short reason in plain words (the cluster entry already sends that service to libreboox, or accepted on purpose; what BOOX can see; how to block it anyway). Companion 0.5.2 shows it under each host; older companions ignore it.

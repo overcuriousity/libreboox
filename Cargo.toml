@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "2026.12.22"
+version = "2026.12.23"
 edition = "2024"
 rust-version = "1.99"
 authors = ["overcuriousity"]
