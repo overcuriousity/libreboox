@@ -1,7 +1,11 @@
 //! Prompt templates: the owner's (Integrations → AI → Prompts) and the built-in ones per cluster
-//! type, with the placeholders `{author}`, `{book}`, `{text}`, `{lang}` and `{words}`.
+//! type, with the placeholders `{author}`, `{book}`, `{text}`, `{lang}`, `{words}` and `{notes}`
+//! (excerpts from the owner's engram; empty while engram is not set up).
 
 use crate::settings::{AiSettings, Prompt};
+
+/// The placeholder filled with excerpts from engram.
+pub const NOTES: &str = "{notes}";
 
 /// The values a template's placeholders take.
 #[derive(Debug, Clone, Copy, Default)]
@@ -11,6 +15,7 @@ pub struct Vars<'a> {
     pub text: &'a str,
     pub lang: &'a str,
     pub words: u32,
+    pub notes: &'a str,
 }
 
 /// `template` with each placeholder replaced by its value, in one pass: text inserted for one
@@ -29,6 +34,7 @@ pub fn render(template: &str, vars: &Vars) -> String {
             ("{text}", vars.text),
             ("{lang}", vars.lang),
             ("{words}", words.as_str()),
+            (NOTES, vars.notes),
         ]
         .into_iter()
         .find(|(name, _)| rest.starts_with(name));
@@ -130,6 +136,31 @@ pub fn resolve<'a>(ai: &'a AiSettings, name: &str, cluster: &str) -> Source<'a> 
         Some(p) => Source::Own(p),
         None => base(ai, cluster),
     }
+}
+
+/// The owner's chat prompt whose title opens `text` (what a chip types on the tablet: the chip
+/// sends only its title), and the text after the title. Case is ignored; the title must end at a
+/// word's end; `:`, `,`, `-` and spaces after it are dropped. The longest title wins.
+pub fn by_title<'a>(ai: &'a AiSettings, text: &str) -> Option<(&'a Prompt, String)> {
+    let t = text.trim_start();
+    let lower = t.to_lowercase();
+    ai.prompts
+        .iter()
+        .filter(|p| p.scene == "conversation" && !p.title.trim().is_empty())
+        .filter_map(|p| {
+            let title = p.title.trim().to_lowercase();
+            let rest = lower.strip_prefix(title.as_str())?;
+            if rest.chars().next().is_some_and(char::is_alphanumeric) {
+                return None;
+            }
+            // Cut `t` after as many characters as the title has (lower-casing keeps the count for
+            // all but a few letters, which then match no title).
+            let cut = t.char_indices().nth(title.chars().count()).map_or(t.len(), |(i, _)| i);
+            let rest = t[cut..].trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '-' | '–'));
+            Some((p, title.chars().count(), rest.trim_end().to_owned()))
+        })
+        .max_by_key(|(_, n, _)| *n)
+        .map(|(p, _, rest)| (p, rest))
 }
 
 /// "Answer in {lang}."; an empty language gives the empty string. The tablet's `WordCount` is not

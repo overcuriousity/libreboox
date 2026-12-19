@@ -129,7 +129,8 @@ pub(super) fn field_message(field: Field) -> (&'static str, &'static str) {
         | Field::AiEndpointNameTaken
         | Field::AiEndpointInUse
         | Field::AiModel
-        | Field::AiPrompt => ("ai", "Check the AI settings."),
+        | Field::AiPrompt
+        | Field::Engram => ("ai", "Check the AI settings."),
         Field::LibraryDir => {
             ("library-dir", "Choose a WebDAV account and a folder that is not listed yet. Use no \".\" or \"..\" part.")
         }

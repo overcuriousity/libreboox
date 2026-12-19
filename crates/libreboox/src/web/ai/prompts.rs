@@ -33,6 +33,7 @@ pub(super) const SAMPLE: Vars<'static> = Vars {
     text: "It is a truth universally acknowledged…",
     lang: "de",
     words: 300,
+    notes: "[1] On first impressions\nFirst impressions mislead; Austen's title said so first.",
 };
 /// The sample language, as the tablet sends it.
 const SAMPLE_LANG: &str = "de";

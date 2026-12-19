@@ -149,7 +149,7 @@ impl From<reqwest::Error> for AiError {
 }
 
 /// Logs the operation and the error kind, nothing else.
-fn logged(op: &'static str, e: AiError) -> AiError {
+pub(super) fn logged(op: &'static str, e: AiError) -> AiError {
     tracing::warn!(op, kind = e.kind(), status = status_of(&e), "AI endpoint call failed");
     e
 }
@@ -346,6 +346,11 @@ impl AiClient {
         Self { http, t }
     }
 
+    /// The HTTP stack and timings, for the engram client (`super::engram`).
+    pub(super) fn parts(&self) -> (Option<&reqwest::Client>, Timings) {
+        (self.http.as_ref(), self.t)
+    }
+
     fn request(&self, up: &Upstream, method: Method, rel: &str) -> Result<reqwest::RequestBuilder, AiError> {
         let http = self.http.as_ref().ok_or(AiError::Unreachable)?;
         let rb = http.request(method, up.url(rel)?);
@@ -517,7 +522,7 @@ impl AiClient {
 }
 
 /// `2xx` passes; every other status is an error.
-fn checked(resp: Response) -> Result<Response, AiError> {
+pub(super) fn checked(resp: Response) -> Result<Response, AiError> {
     match resp.status().as_u16() {
         200..=299 => Ok(resp),
         300..=399 => Err(AiError::Redirect),
@@ -535,7 +540,7 @@ fn is_event_stream(resp: &Response) -> bool {
         .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/event-stream"))
 }
 
-async fn read_capped(mut resp: Response) -> Result<Vec<u8>, AiError> {
+pub(super) async fn read_capped(mut resp: Response) -> Result<Vec<u8>, AiError> {
     let mut out = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
         if out.len() + chunk.len() > MAX_BODY {

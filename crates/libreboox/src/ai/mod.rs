@@ -8,6 +8,7 @@
 pub mod capture;
 pub mod client;
 pub mod cloud_config;
+pub mod engram;
 pub mod extract;
 pub mod jobs;
 pub mod prompt;

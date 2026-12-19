@@ -38,8 +38,8 @@ use crate::ai::capture::{self, Restored, State as CaptureState};
 use crate::app::AppState;
 use crate::error::Error;
 use crate::settings::{
-    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, Feature, FeatureModels, Field, ModelRef, Prompt, TabletModel,
-    ai_key_id,
+    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, Feature, FeatureModels, Field, ModelRef, Prompt, PromptKind,
+    TabletModel, ai_key_id,
 };
 
 const PAGE: &str = "/integrations/ai";
@@ -785,6 +785,9 @@ struct PromptForm {
     /// The Answer a tablet action form: the action answered, which becomes the name and scene.
     #[serde(default)]
     action: String,
+    /// What answers the prompt; offered only while engram is set up.
+    #[serde(default)]
+    kind: PromptKind,
 }
 
 /// A chat suggestion's name, from its title: lower-case letters and digits, `-` between words,
@@ -823,6 +826,7 @@ fn prompt_from(name: &str, f: &PromptForm) -> Option<Prompt> {
         },
         template: f.template.clone(),
         name: name.to_owned(),
+        kind: f.kind,
     })
 }
 

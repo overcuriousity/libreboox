@@ -29,7 +29,13 @@ fn model(id: &str, name: &str, upstream: &str, default: bool) -> TabletModel {
 }
 
 fn prompt(name: &str, title: &str, scene: &str) -> Prompt {
-    Prompt { name: name.into(), title: title.into(), scene: scene.into(), template: "{text}".into() }
+    Prompt {
+        kind: Default::default(),
+        name: name.into(),
+        title: title.into(),
+        scene: scene.into(),
+        template: "{text}".into(),
+    }
 }
 
 #[tokio::test]
