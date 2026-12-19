@@ -3,7 +3,7 @@
   <div class="oc-page-head"><h1 class="oc-text-page">Tablet</h1></div>
   <p><a href="/integrations/apps">Tablet apps</a> <span class="oc-secondary">The companion the <a href="/setup">USB setup</a> installs, bundled with this release.</span></p>
   <p class="oc-secondary">The cluster entry is the tablet setting from which the BOOX apps take their server addresses. Setup points it at this server, so the apps reach libreboox instead of BOOX.</p>
-  <p class="oc-secondary">The companion blocks these hosts with its filter: switch it on in the companion, then see Check connections. The lists stay downloadable for other blockers: the <a href="{{ blocklist }}">block list</a> and the <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this server.</p>
+  <p class="oc-secondary">The companion blocks these hosts with its filter: turn it on in the companion (<strong>Turn BOOX filter on</strong> on its home screen), then see Check connections there. The lists stay downloadable for other blockers: the <a href="{{ blocklist }}">block list</a> and the <a href="{{ blocklist_hosts }}">hosts file</a>. Never block this server.</p>
   <section class="oc-stack" aria-labelledby="tab-blocked">
     <h2 class="oc-text-section" id="tab-blocked">Your blocked hosts</h2>
     {%- if let Some(n) = notice %}{{ n }}{% endif %}

@@ -4,6 +4,12 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.22] - 2026-12-19
+
+### Fixed
+
+- The companion's filter could not be found on the tablet: the stock switch on **Check connections** was nearly invisible on e-ink, and the home screen said nothing once the one-time hint was gone. Companion 0.5.1 (bundled) shows a **BOOX filter** panel on its home screen whenever the tablet is enrolled: the state in words and one button, **Turn BOOX filter on** / **Turn BOOX filter off** (**Allow and turn on** when Android's permission is missing); the same panel is on **Check connections**. "N hosts blocked" only while the filter is on, "N hosts on the list" otherwise. Guide section 10 and **Integrations, Tablet** name the button.
+
 ## [2026.12.21] - 2026-12-19
 
 ### Added
