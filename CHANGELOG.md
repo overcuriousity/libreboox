@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- **Integrations, AI, Prompts**: **Add a prompt** is now two short forms. **Add a chat suggestion** takes a title and a template; the name follows from the title, and the tablet lists it under a new chat. **Answer a tablet action** offers the actions an own prompt can answer, the reader's For example and Deep analysis and the reading assistant, plus any seen from the tablet, so no scene or name has to be known. In both, **Add prompt** sits right under the template, before the preview.
+
 ## [2026.12.24] - 2026-12-19
 
 ### Fixed

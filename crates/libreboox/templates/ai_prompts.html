@@ -27,17 +27,32 @@
     </div>
     <div id="ai-prompt-add">
     {%- block add %}
-    <details{% if self.has_err("prompt") %} open{% endif %}>
-      <summary>Add a prompt</summary>
+    <details{% if self.has_err("prompt") && add_action.is_empty() %} open{% endif %}>
+      <summary>Add a chat suggestion</summary>
+      <p class="oc-secondary">Listed under a new chat on the tablet, after its refresh.</p>
       <form class="oc-form" hx-post="/integrations/ai/prompts" hx-target="#ai-prompt-add" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
-        <div class="oc-field"><label for="ai-prompt-name">Name</label><input class="oc-input oc-mono" id="ai-prompt-name" name="name" value="{{ add_name }}" maxlength="64" required autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-prompt-name-hint"><span class="oc-secondary" id="ai-prompt-name-hint">Letters, digits, - _ and . only. The name stays once added.</span></div>
-        <div class="oc-field"><label for="ai-prompt-title">Title on the tablet</label><input class="oc-input" id="ai-prompt-title" name="title" value="{{ add_title }}" maxlength="200" autocomplete="off" aria-describedby="ai-prompt-title-hint"><span class="oc-secondary" id="ai-prompt-title-hint">Optional. The name otherwise.</span></div>
-        <div class="oc-field"><label for="ai-prompt-scene">Scene</label><input class="oc-input oc-mono" id="ai-prompt-scene" name="scene" value="{{ add_scene }}" maxlength="64" list="ai-scenes" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="ai-prompt-scene-hint"><span class="oc-secondary" id="ai-prompt-scene-hint">Where the tablet lists it. The list offers the scenes seen from the tablet.</span></div>
-        <div class="oc-field"><label for="ai-prompt-template">Template</label><textarea class="oc-input" id="ai-prompt-template" name="template" rows="6" required aria-describedby="ai-prompt-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-prompt-preview" hx-swap="innerHTML">{{ add_template }}</textarea><span class="oc-secondary" id="ai-prompt-placeholders">Placeholders as listed above.</span></div>
-        <p class="oc-secondary">Sent as</p>
-        <div id="ai-prompt-preview" aria-live="polite"><pre class="lb-prompt">{{ add_preview }}</pre></div>
-        {%- if let Some(e) = self.err("prompt") %}{{ e }}{% endif %}
+        <div class="oc-field"><label for="ai-prompt-title">Title on the tablet</label><input class="oc-input" id="ai-prompt-title" name="title" value="{{ add_title }}" maxlength="200" required autocomplete="off"></div>
+        <div class="oc-field"><label for="ai-prompt-template">Template</label><textarea class="oc-input" id="ai-prompt-template" name="template" rows="6" required aria-describedby="ai-prompt-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-prompt-preview" hx-swap="innerHTML">{% if add_action.is_empty() %}{{ add_template }}{% endif %}</textarea><span class="oc-secondary" id="ai-prompt-placeholders">Placeholders as listed above.</span></div>
+        {%- if add_action.is_empty() %}{% if let Some(e) = self.err("prompt") %}{{ e }}{% endif %}{% endif %}
         <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add prompt</span></button></div>
+        <p class="oc-secondary">Sent as</p>
+        <div id="ai-prompt-preview" aria-live="polite"><pre class="lb-prompt">{% if add_action.is_empty() %}{{ add_preview }}{% endif %}</pre></div>
+      </form>
+    </details>
+    <details{% if self.has_err("prompt") && !add_action.is_empty() %} open{% endif %}>
+      <summary>Answer a tablet action</summary>
+      <p class="oc-secondary">Replaces the built-in prompt when the tablet asks this.</p>
+      <form class="oc-form" hx-post="/integrations/ai/prompts" hx-target="#ai-prompt-add" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+        <div class="oc-field"><label for="ai-answer-action">Action</label><select class="oc-input" id="ai-answer-action" name="action" required>
+        {%- for (value, label) in actions %}
+          <option value="{{ value }}"{% if value.as_str() == add_action.as_str() %} selected{% endif %}>{{ label }}</option>
+        {%- endfor %}
+        </select></div>
+        <div class="oc-field"><label for="ai-answer-template">Template</label><textarea class="oc-input" id="ai-answer-template" name="template" rows="6" required aria-describedby="ai-answer-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-answer-preview" hx-swap="innerHTML">{% if !add_action.is_empty() %}{{ add_template }}{% endif %}</textarea><span class="oc-secondary" id="ai-answer-placeholders">Placeholders as listed above.</span></div>
+        {%- if !add_action.is_empty() %}{% if let Some(e) = self.err("prompt") %}{{ e }}{% endif %}{% endif %}
+        <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add prompt</span></button></div>
+        <p class="oc-secondary">Sent as</p>
+        <div id="ai-answer-preview" aria-live="polite"><pre class="lb-prompt">{% if !add_action.is_empty() %}{{ add_preview }}{% endif %}</pre></div>
       </form>
     </details>
     {%- endblock %}
