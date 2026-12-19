@@ -3,7 +3,7 @@
 //! address is a setting, the token the secret [`ENGRAM_TOKEN`], never shown. Save and Test ask
 //! `GET /api/v1/status`; Remove deletes the token at once and keeps it only for Undo.
 //!
-//! The first set-up adds two chat suggestions, "Ask my notes" and "Keep to engram" (owner,
+//! The first set-up adds two chat suggestions, "Ask engram" and "Keep to engram" (owner,
 //! 2026-12-19); Remove takes every prompt engram answers with it, and Undo puts them back.
 
 use askama::Template;
@@ -31,7 +31,7 @@ fn starters() -> [Prompt; 2] {
         kind,
     };
     [
-        p("ask-my-notes", "Ask my notes", PromptKind::EngramAsk),
+        p("ask-engram", "Ask engram", PromptKind::EngramAsk),
         p("keep-to-engram", "Keep to engram", PromptKind::EngramKeep),
     ]
 }

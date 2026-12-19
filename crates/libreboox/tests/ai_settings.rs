@@ -511,12 +511,12 @@ async fn engram_is_set_up_tested_and_removed_from_the_ai_page() {
     assert_eq!(
         kinds(&h),
         vec![
-            ("ask-my-notes".into(), "Ask my notes".into(), PromptKind::EngramAsk),
+            ("ask-engram".into(), "Ask engram".into(), PromptKind::EngramAsk),
             ("keep-to-engram".into(), "Keep to engram".into(), PromptKind::EngramKeep),
         ],
         "the first set-up adds two chat suggestions"
     );
-    assert!(html.contains("Ask my notes"), "the own list is swapped too: {html}");
+    assert!(html.contains("Ask engram"), "the own list is swapped too: {html}");
     engram.script(Script::Json(serde_json::json!({"held": 3})));
     h.fragment("/integrations/ai/engram", &form(&[("url", &url), ("token", "")])).await;
     assert_eq!(h.ai().prompts.len(), 2, "a change adds nothing");
@@ -555,7 +555,7 @@ async fn engram_is_set_up_tested_and_removed_from_the_ai_page() {
     assert!(h.ai().engram.is_none());
     assert!(h.st.store.secret(ENGRAM_TOKEN).await.unwrap().is_none(), "the token goes at once");
     assert_eq!(kinds(&h), vec![("plain".into(), "Plain".into(), PromptKind::Model)], "engram's prompts go with it");
-    assert!(!html.contains("Ask my notes"), "the own list is swapped: {html}");
+    assert!(!html.contains("Ask engram"), "the own list is swapped: {html}");
     h.fragment(&restore_uri(&html), "").await;
     assert_eq!(h.ai().prompts, before, "Undo brings them back in place");
     assert_eq!(h.ai().engram.as_ref().map(|e| e.url.as_str().trim_end_matches('/').to_owned()), Some(url));
