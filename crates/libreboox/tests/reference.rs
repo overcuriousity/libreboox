@@ -259,9 +259,9 @@ async fn companion_gets_reference_and_posts_probe() {
     for k in ["state", "item", "via", "expected", "result", "text"] {
         assert!(l.get(k).is_some(), "{k} in {l}");
     }
-    // A host that is not listed says why it is accepted; other lines carry no reason.
-    let why = reference::ROWS.iter().find(|r| r.id == "main").unwrap().why;
-    assert_eq!(l["why"], why, "{l}");
+    // data.boox.com is also handwriting recognition's direct call: accepted, with that reason;
+    // other lines carry no reason.
+    assert_eq!(l["why"], reference::HANDWRITING_WHY, "{l}");
     let field = main["lines"].as_array().unwrap().iter().find(|l| l["via"] == "cluster entry").unwrap();
     assert!(field.get("why").is_none(), "{field}");
     // Settings other than Private DNS are not asked for any more: a report naming one keeps the rest.
@@ -468,37 +468,61 @@ fn custom_blocked_and_open() {
     assert_eq!(l.item, "*.ads.example.com");
 }
 
-/// Every accepted host says why it is not blocked (owner, 2026-12-19), in plain words: no config
-/// keys, no environment variables. Listed rows need no reason.
+/// Every accepted host says why (owner, 2026-12-19), in a few plain words: no config keys, no
+/// environment variables. Every host line in the "Not filtered" group carries a reason; the hosts
+/// the cluster entry replaces are "Sent to libreboox" and need none.
 #[test]
 fn every_accepted_row_says_why() {
-    for r in reference::ROWS {
-        match r.block {
-            Block::No if !r.hosts.is_empty() => {
-                assert!(!r.why.trim().is_empty(), "{}: no why", r.id);
-                for bad in ['`', '_'] {
-                    assert!(!r.why.contains(bad), "{}: plain words only: {}", r.id, r.why);
-                }
-                assert!(!r.why.contains("LIBREBOOX"), "{}: {}", r.id, r.why);
-            }
-            Block::No => {}
-            Block::Listed => assert!(r.why.is_empty(), "{}: a listed row needs no why", r.id),
-        }
+    let all: Vec<HostFacts> =
+        reference::ROWS.iter().flat_map(|r| r.hosts).map(|h| host(h, "ok", &["203.0.113.5"], "open")).collect();
+    let rows = judged(all, &[], &[]);
+    let mut accepted = 0;
+    for l in rows.iter().flat_map(|r| &r.lines).filter(|l| l.group == Group::NotFiltered) {
+        accepted += 1;
+        assert!(!l.why.trim().is_empty(), "{}: no why", l.item);
     }
-    let mut seen = std::collections::HashSet::new();
+    assert!(accepted >= 10, "{accepted}");
+    for r in reference::ROWS {
+        if r.block == Block::Listed || !r.fields.is_empty() {
+            assert!(r.why.is_empty(), "{}: needs no why", r.id);
+        }
+        for bad in ['`', '_'] {
+            assert!(!r.why.contains(bad), "{}: plain words only: {}", r.id, r.why);
+        }
+        assert!(!r.why.contains("LIBREBOOX"), "{}: {}", r.id, r.why);
+        assert!(r.why.split_whitespace().count() <= 14, "{}: short: {}", r.id, r.why);
+    }
+    assert!(!reference::HANDWRITING_WHY.trim().is_empty());
+    let mut seen = std::collections::HashSet::from([reference::HANDWRITING_WHY]);
     for r in reference::ROWS.iter().filter(|r| !r.why.is_empty()) {
         assert!(seen.insert(r.why), "{}: each why is the row's own", r.id);
     }
 }
 
+/// The hosts the cluster entry replaces are "Sent to libreboox", without a reason; the two the
+/// notes app also calls directly for handwriting recognition stay accepted, with that reason.
 #[test]
-fn cluster_host_open_is_not_filtered() {
-    let rows = judged(vec![host("data.boox.com", "ok", &["203.0.113.5"], "open")], &[], &[]);
-    assert_eq!(line(&rows, "main", "data.boox.com").group, Group::NotFiltered);
-    let main = reference::ROWS.iter().find(|r| r.id == "main").unwrap();
-    assert_eq!(line(&rows, "main", "data.boox.com").why, main.why);
+fn cluster_host_open_is_sent_to_libreboox_except_handwriting() {
+    let open = |h| host(h, "ok", &["203.0.113.5"], "open");
+    let rows = judged(
+        vec![open("data.boox.com"), open("en-data.boox.com"), open("eur.boox.com"), open("push.boox.com")],
+        &[],
+        &[],
+    );
+    for h in reference::HANDWRITING {
+        let l = line(&rows, "main", h);
+        assert_eq!((l.group, l.why), (Group::NotFiltered, reference::HANDWRITING_WHY), "{h}");
+    }
+    for (row, h) in [("main", "eur.boox.com"), ("shop", "push.boox.com")] {
+        let l = line(&rows, row, h);
+        assert_eq!((l.state, l.group, l.why), (State::Info, Group::Libreboox, ""), "{h}");
+    }
     assert!(line(&rows, "main", "onyxHostBaseUrl").why.is_empty());
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").group, Group::Libreboox);
+    // An accepted row's host keeps its own reason.
+    let rows = judged(vec![open("ntp1.boox.com")], &[], &[]);
+    let ntp = reference::ROWS.iter().find(|r| r.id == "ntp").unwrap();
+    assert_eq!(line(&rows, "ntp", "ntp1.boox.com").why, ntp.why);
 }
 
 #[test]
