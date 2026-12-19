@@ -11,9 +11,9 @@ adb once the owner has done the rows before them; "Owner" rows need the servers 
 
 | Step | Who | Result |
 |---|---|---|
-| libreboox updated to the release with engram (2026.12.25 or later) on the server. | Owner | |
-| engram updated to the release with CalDAV (the first after engram#171) on the server. | Owner | |
-| The engram APK from the same engram release installed on the tablet (`adb install -r`). | Agent | |
+| libreboox 2026.12.25 or later on the server. | Owner | |
+| engram 2026.1219.3 or later on the server; it has every engram stage (pairing without a camera, Paper mode, CalDAV). | Owner | |
+| The engram APK of the same release installed on the tablet (`adb install -r`). | Agent | |
 | engram paired again on the tablet: it is still paired to a test server that no longer runs. | Agent, owner opens the link | |
 | An engram API token for libreboox, one for the calendar (Settings, API tokens; one each, so either can be revoked alone). | Owner | |
 
