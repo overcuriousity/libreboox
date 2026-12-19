@@ -259,6 +259,11 @@ async fn companion_gets_reference_and_posts_probe() {
     for k in ["state", "item", "via", "expected", "result", "text"] {
         assert!(l.get(k).is_some(), "{k} in {l}");
     }
+    // A host that is not listed says why it is accepted; other lines carry no reason.
+    let why = reference::ROWS.iter().find(|r| r.id == "main").unwrap().why;
+    assert_eq!(l["why"], why, "{l}");
+    let field = main["lines"].as_array().unwrap().iter().find(|l| l["via"] == "cluster entry").unwrap();
+    assert!(field.get("why").is_none(), "{field}");
     // Settings other than Private DNS are not asked for any more: a report naming one keeps the rest.
     let old = json!({"version": 1, "settings": {"ntp_server": "pool.ntp.org"}});
     assert_eq!(call(Method::POST, "/api/v1/companion/probe", Some(tok.clone()), Some(old)).await.0, StatusCode::OK);
@@ -463,10 +468,36 @@ fn custom_blocked_and_open() {
     assert_eq!(l.item, "*.ads.example.com");
 }
 
+/// Every accepted host says why it is not blocked (owner, 2026-12-19), in plain words: no config
+/// keys, no environment variables. Listed rows need no reason.
+#[test]
+fn every_accepted_row_says_why() {
+    for r in reference::ROWS {
+        match r.block {
+            Block::No if !r.hosts.is_empty() => {
+                assert!(!r.why.trim().is_empty(), "{}: no why", r.id);
+                for bad in ['`', '_'] {
+                    assert!(!r.why.contains(bad), "{}: plain words only: {}", r.id, r.why);
+                }
+                assert!(!r.why.contains("LIBREBOOX"), "{}: {}", r.id, r.why);
+            }
+            Block::No => {}
+            Block::Listed => assert!(r.why.is_empty(), "{}: a listed row needs no why", r.id),
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for r in reference::ROWS.iter().filter(|r| !r.why.is_empty()) {
+        assert!(seen.insert(r.why), "{}: each why is the row's own", r.id);
+    }
+}
+
 #[test]
 fn cluster_host_open_is_not_filtered() {
     let rows = judged(vec![host("data.boox.com", "ok", &["203.0.113.5"], "open")], &[], &[]);
     assert_eq!(line(&rows, "main", "data.boox.com").group, Group::NotFiltered);
+    let main = reference::ROWS.iter().find(|r| r.id == "main").unwrap();
+    assert_eq!(line(&rows, "main", "data.boox.com").why, main.why);
+    assert!(line(&rows, "main", "onyxHostBaseUrl").why.is_empty());
     assert_eq!(line(&rows, "main", "onyxHostBaseUrl").group, Group::Libreboox);
 }
 

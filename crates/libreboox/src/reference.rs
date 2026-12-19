@@ -47,6 +47,10 @@ pub struct Row {
     pub set_by: &'static str,
     /// How it is handled and what sets it: config keys, environment variables, web settings.
     pub how: &'static str,
+    /// Why a host that is not on the list is not blocked, in plain words for the companion's
+    /// "Not filtered" section: what BOOX can see and when, and how to block it anyway. Empty for
+    /// listed rows.
+    pub why: &'static str,
 }
 
 /// The reference, in the order the pages show it.
@@ -59,6 +63,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url · LIBREBOOX__PUBLIC_URL",
         how: "Cluster entry onyxHostBaseUrl = libreboox's base URL, from config `public_url` (env `LIBREBOOX__PUBLIC_URL`); libreboox answers by path (AI: Integrations → AI). The Onyx hosts are not on the block list: the cluster entry covers them.",
+        why: "Not blocked because the cluster entry already sends the tablet's account, sync, AI, library and telemetry calls to libreboox, so the tablet sends them nothing here. Only if you turn on handwriting recognition does the notes app check its MyScript licence at en-data.boox.com (data.boox.com in China) directly, sending the model and firmware, on activation also the Wi-Fi MAC address and Android ID; add the host as your own entry to block that.",
     },
     Row {
         id: "content",
@@ -68,6 +73,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url · LIBREBOOX__PUBLIC_URL",
         how: "Cluster entry onyxContentHostBaseUrl and onyxSend2BooxHostBaseUrl = the base URL (`public_url`). The Onyx hosts are not on the block list: the cluster entry covers them.",
+        why: "Not blocked because the cluster entry already sends the content host and Send2Boox to libreboox, so the tablet sends nothing to this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
     },
     Row {
         id: "templates",
@@ -77,6 +83,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url · Integrations → Templates",
         how: "Cluster entry onyxMaterialHostBaseUrl = `public_url` + /templates/hub; templates: Integrations → Templates. Older firmware has no such field.",
+        why: "No host of its own: the cluster entry sends the Template Hub to libreboox.",
     },
     Row {
         id: "replication",
@@ -91,6 +98,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url · [app.gateway] public_url, admin_url · LIBREBOOX__APP__GATEWAY__*",
         how: "Cluster entry replication fields = wss://<`public_url` host>/replicate, tunnelled to Sync Gateway: config `[app.gateway] public_url` and `admin_url` (env `LIBREBOOX__APP__GATEWAY__PUBLIC_URL`, `LIBREBOOX__APP__GATEWAY__ADMIN_URL`). The Onyx hosts are not on the block list: the cluster entry covers them.",
+        why: "Not blocked because the cluster entry already sends sync (notes, reader data, messages) to libreboox, so your notes never go to this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
     },
     Row {
         id: "oss",
@@ -111,6 +119,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url · data_dir",
         how: "Cluster entry ossConfig: every endpoint = the base URL (`public_url`), every bucket = libreboox's own; files under config `data_dir`/blobs. aliyuncs.com is shared by every Aliyun customer: never block it whole.",
+        why: "Not blocked because the cluster entry already sends note files to libreboox's own storage. The Aliyun storage domain is shared by every Aliyun customer, so it is never blocked whole.",
     },
     Row {
         id: "shop",
@@ -120,6 +129,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry shopBookUrl = `public_url` + /sink/shop (404, refused). push.boox.com is not on the block list: the cluster entry covers it.",
+        why: "Not blocked because the cluster entry already sends the shop to libreboox, which refuses it, so the tablet sends nothing to this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
     },
     Row {
         id: "log",
@@ -129,6 +139,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry onyxLogHostBaseUrl = `public_url` + /sink/log (discarded unread). The Onyx hosts are not on the block list: the cluster entry covers them.",
+        why: "Not blocked because the cluster entry already sends log and report uploads to libreboox, which discards them unread, so no logs reach this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
     },
     Row {
         id: "cloud-data",
@@ -138,6 +149,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry onyxCloudDataHostBaseUrl = `public_url` + /sink/data (an empty provider list, everything else refused).",
+        why: "No host of its own: the cluster entry sends the cloud-storage provider list to libreboox, which answers with an empty list.",
     },
     Row {
         id: "static",
@@ -147,6 +159,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Not in the cluster entry: built into the apps. The companion's filter (or your own blocker), this exact host only.",
+        why: "",
     },
     Row {
         id: "discovery",
@@ -167,6 +180,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Built into the apps, not in the cluster entry. The companion's filter (or your own blocker).",
+        why: "",
     },
     Row {
         id: "ntp",
@@ -176,6 +190,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "BOOX launcher",
         how: "Accepted: the BOOX launcher writes ntp1.boox.com into Android's ntp_server whenever Wi-Fi connects. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
+        why: "Accepted on purpose: the BOOX launcher sets this as the tablet's time server again whenever Wi-Fi connects, so it cannot be replaced. BOOX sees only the tablet's IP address and when it goes online; add it as your own entry to block it anyway.",
     },
     Row {
         id: "captive",
@@ -187,6 +202,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "BOOX launcher",
         how: "Accepted: the BOOX launcher writes its connectivity-check setting (captive_portal_http_url_config: en-ntp.boox.com and Google) on every start. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
+        why: "Accepted on purpose: the BOOX launcher sets BOOX's connectivity check again on every start, and the tablet calls it whenever it connects to a network, so it cannot be replaced. BOOX sees only the tablet's IP address and when it goes online; add it as your own entry to block it anyway.",
     },
     Row {
         id: "launcher-check",
@@ -203,6 +219,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Built into the BOOX launcher (CheckCaptivePortalRequest), not configurable: BOOX's, Huawei's and Xiaomi's check addresses. The companion's filter (or your own blocker).",
+        why: "",
     },
     Row {
         id: "dev",
@@ -212,6 +229,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Not used by release builds as far as known. The companion's filter (or your own blocker). (Two IP addresses, 59.41.197.202 and 119.23.143.188, are built in too; a DNS blocker cannot block them.)",
+        why: "",
     },
     Row {
         id: "bytedance",
@@ -231,6 +249,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. The companion's filter (or your own blocker).",
+        why: "",
     },
     Row {
         id: "baidu-asr",
@@ -247,6 +266,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Built into the sync app's speech recognition (com.baidu.speech), with its usage statistics (yuyin.baidu.com) and HTTP-DNS. Never reaches libreboox. The companion's filter (or your own blocker).",
+        why: "",
     },
     Row {
         id: "baidu-tts",
@@ -256,6 +276,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. The companion's filter (or your own blocker).",
+        why: "",
     },
     Row {
         id: "baidu-ocr",
@@ -265,6 +286,7 @@ pub const ROWS: &[Row] = &[
         block: Block::Listed,
         set_by: "block list",
         how: "Called directly by the apps, never reaches libreboox. The companion's filter (or your own blocker).",
+        why: "",
     },
     Row {
         id: "engines",
@@ -279,6 +301,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "your own entries (optional)",
         how: "Called directly, only when chosen in an app (for example Bing in the reader's translation). Never reaches libreboox; not on the block list (general-purpose hosts). Add them as your own entries if wanted.",
+        why: "Not blocked because these are general-purpose Google, Microsoft and Tencent services, called only when you choose that engine for OCR or translation in an app (for example Bing in the reader). Leave them unselected, or add them as your own entries to block them.",
     },
     Row {
         id: "wechat",
@@ -288,6 +311,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "your own entries (optional)",
         how: "Only on user action; never reaches libreboox. Not on the block list.",
+        why: "Not blocked because the apps call WeChat only when you log in, share or transfer with WeChat yourself. Add it as your own entry to block it.",
     },
 ];
 
@@ -465,13 +489,25 @@ pub struct Line {
     pub result: String,
     /// The same as a sentence.
     pub text: String,
+    /// For a host in the "Not filtered" group: why it is not blocked ([`Row::why`]); omitted otherwise.
+    #[serde(skip_serializing_if = "str::is_empty")]
+    pub why: &'static str,
 }
 
 impl Line {
     fn new(state: State, item: &str, via: &'static str, expected: &str, result: String) -> Self {
         let text = format!("{item}: {result} (expected: {expected})");
         let group = if matches!(state, State::Warn | State::Fail) { Group::Problem } else { Group::Info };
-        Line { state, group, item: item.to_owned(), via, expected: bare(expected), result: bare(&result), text }
+        Line {
+            state,
+            group,
+            item: item.to_owned(),
+            via,
+            expected: bare(expected),
+            result: bare(&result),
+            text,
+            why: "",
+        }
     }
 
     /// Files the line in `group` unless it is a problem.
@@ -685,7 +721,13 @@ pub fn judge(cfg: &Config, uid: &str, bucket: &str, r: Option<&Report>, custom: 
             for host in row.hosts {
                 lines.push(match r.map(|r| r.hosts.iter().find(|h| h.host == *host)) {
                     None => unmeasured(host, via(row.block), host_expected(row.block)),
-                    Some(Some(f)) => host_line(f, row.block, &server),
+                    Some(Some(f)) => {
+                        let mut line = host_line(f, row.block, &server);
+                        if line.group == Group::NotFiltered {
+                            line.why = row.why;
+                        }
+                        line
+                    }
                     Some(None) => Line::new(
                         State::Info,
                         host,
