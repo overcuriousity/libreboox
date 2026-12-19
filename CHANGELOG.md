@@ -4,9 +4,11 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.21] - 2026-12-19
+
 ### Added
 
-- Block BOOX hosts with the companion's own DNS filter (next companion release): a switch in the companion, off after setup, blocks libreboox's block list and your own entries. **Integrations, Tablet**, **Your blocked hosts**: one host per line, each blocks the name and its subdomains; `*.` is accepted; IP addresses and this server's own host are refused; the entries are private and not in `/blocklist.txt`. The filter pauses while another VPN (WireGuard) is active, resumes by itself, and **Unenroll** switches it off. New companion route `GET /api/v1/companion/filter` (block list and custom entries). Guide section 10.
+- Block BOOX hosts with the companion's own DNS filter (companion 0.5.0, bundled): a switch in the companion, off after setup, blocks libreboox's block list and your own entries. **Integrations, Tablet**, **Your blocked hosts**: one host per line, each blocks the name and its subdomains; `*.` is accepted; IP addresses and this server's own host are refused; the entries are private and not in `/blocklist.txt`. The filter pauses while another VPN (WireGuard) is active, resumes by itself, and **Unenroll** switches it off. New companion route `GET /api/v1/companion/filter` (block list and custom entries). Guide section 10.
 - Check connections measures your own entries too, and the report carries each line's group, a verdict and the problems by name, for the companion's new overview.
 
 ### Changed
