@@ -383,9 +383,7 @@ async fn prompt_name_and_template_required() {
     assert_eq!(refused(add(p("sum", "again")).await), Field::AiPrompt, "names are unique");
 
     // The form: refusals are shown; a name that exists is refused, Edit changes it.
-    let html = h
-        .fragment("/integrations/ai/prompts", &form(&[("title", "x"), ("template", "")]))
-        .await;
+    let html = h.fragment("/integrations/ai/prompts", &form(&[("title", "x"), ("template", "")])).await;
     assert!(html.contains("Enter a title and a template."), "{html}");
     let html = h
         .fragment(
@@ -451,9 +449,8 @@ async fn a_prompt_is_added_as_a_chat_suggestion_or_as_an_action_answer() {
     let (button, preview) = (add.find("<span>Add prompt</span>").unwrap(), add.find("Sent as").unwrap());
     assert!(button < preview, "the button sits under the template, the preview after it");
 
-    let html = h
-        .fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Plan {text}")]))
-        .await;
+    let html =
+        h.fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Plan {text}")])).await;
     assert!(html.contains("Added ask-my-week."), "{html}");
     h.fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Again")])).await;
     let html = h.fragment("/integrations/ai/prompts", &form(&[("title", ""), ("template", "x")])).await;
