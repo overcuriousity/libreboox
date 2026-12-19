@@ -466,6 +466,9 @@ fn custom_blocked_and_open() {
     let l = line(&rows, "custom", "ads.example.com");
     assert_eq!((l.state, l.group), (State::Warn, Group::Problem));
     assert_eq!(l.item, "*.ads.example.com");
+    // An entry answered with libreboox's address is still the owner's entry, never "Sent to libreboox".
+    let rows = judged(vec![host("ads.example.com", "ok", &["192.0.2.10"], "skipped")], &[], &["ads.example.com"]);
+    assert_eq!(line(&rows, "custom", "ads.example.com").group, Group::Custom);
 }
 
 /// Every accepted host says why (owner, 2026-12-19), in a few plain words: no config keys, no

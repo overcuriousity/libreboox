@@ -6,7 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Fixed
 
-- Check connections was hard to read: the hosts the cluster entry replaces (main API, content host and Send2Boox, sync, shop, log upload) are now in the `libreboox` group of the `probe` answer, so the companion lists them under **Sent to libreboox**, by service, instead of under **Not filtered (accepted)**. `data.boox.com` and `en-data.boox.com` stay accepted, because handwriting recognition calls them directly. Each accepted reason (`why`) is now a short sentence, shown once for all its hosts by companion 0.5.3.
+- Check connections was hard to read: the hosts the cluster entry replaces (main API, content host and Send2Boox, sync, shop, log upload) are now in the `libreboox` group of the `probe` answer, so the companion lists them under **Sent to libreboox**, by service, instead of under **Not filtered (accepted)**. `data.boox.com` and `en-data.boox.com` stay accepted, because handwriting recognition calls them directly. Each accepted reason (`why`) is now a short sentence, shown once for all its hosts by companion 0.5.3. One of your own entries answered with libreboox's address stays in the `custom` group.
 
 ## [2026.12.23] - 2026-12-19
 

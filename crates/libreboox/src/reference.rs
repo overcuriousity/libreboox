@@ -60,7 +60,7 @@ pub struct Row {
 pub const HANDWRITING: [&str; 2] = ["data.boox.com", "en-data.boox.com"];
 
 /// Why the [`HANDWRITING`] hosts are accepted.
-pub const HANDWRITING_WHY: &str = "HANDWRITING_WHY";
+pub const HANDWRITING_WHY: &str = "Handwriting recognition only: a one-time licence check when you first use it.";
 
 /// The reference, in the order the pages show it.
 pub const ROWS: &[Row] = &[
@@ -627,12 +627,13 @@ fn host_line(f: &HostFacts, block: Block, server: &[IpAddr]) -> Line {
     Line::new(state, &f.host, via(block), host_expected(block), result).in_group(group)
 }
 
-/// One of the owner's entries: blocked is as wanted, reachable is a problem.
+/// One of the owner's entries: blocked is as wanted, reachable is a problem. Blocked or answered
+/// with libreboox's address, it stays in "Your entries".
 fn custom_line(entry: &str, f: Option<&HostFacts>, server: &[IpAddr]) -> Line {
     let Some(f) = f else { return Line::new(State::Info, entry, CUSTOM_VIA, "blocked", "not measured".to_owned()) };
     let mut line = host_line(&HostFacts { host: entry.to_owned(), ..f.clone() }, Block::Listed, server);
     line.via = CUSTOM_VIA;
-    if line.group == Group::Blocked {
+    if matches!(line.group, Group::Blocked | Group::Libreboox) {
         line.group = Group::Custom;
     }
     line
