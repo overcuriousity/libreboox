@@ -151,16 +151,18 @@ status line. engram never mentions libreboox.
   status line, remove with Undo as the page does elsewhere.
 - A small client module beside `ai/client.rs`, built the same way: no redirects, timeouts in `Timings`, permits,
   error kinds without URLs, nothing logged but the operation and error kind.
-- *Open (e)*: which token? **Recommended: a full engram token named "libreboox"** (it lives on the owner's own
-  server); switch to a scoped one when Stage 4.1 exists.
+- Token (e), **decided 2026-12-19**: a full engram token named "libreboox"; no scopes for this (libreboox runs
+  on the owner's own server). Whether Stage 4 needs scopes is asked at Stage 4.
+- Place (owner, 2026-12-19): one folded **engram** entry at the bottom of Integrations → AI, like Add an
+  endpoint; until it is filled in, nothing else mentions engram.
 
 ### 3.2 `{notes}` placeholder
 - Usable in any template, own or built-in (`ai/prompt.rs` `Vars`, `render`), including Reading, which the reading
   assistant uses. Only a template containing `{notes}` calls engram.
 - libreboox runs `GET /api/v1/search?q=…&limit=…` with the question (chat) or the selection and question (reading)
   and fills in numbered excerpts: title and text, about 6 hits and 6000 characters in all.
-- *Open (d)*: when engram is unreachable? **Recommended: fill in "(Your notes could not be searched.)" and answer
-  anyway**; the AI page shows the failure.
+- Unreachable (d), **decided 2026-12-19: refuse.** No chat-model call; the tablet gets an error saying the notes
+  could not be searched; the AI page shows the failure.
 - Prompt previews on the AI page show sample notes.
 
 ### 3.3 "Ask my notes"
@@ -175,8 +177,10 @@ status line. engram never mentions libreboox.
   search (titles and a short snippet), leaving out the one just kept. engram's duplicate answer is passed on as
   it is. No chat-model call.
 
-### 3.5 How 3.3 and 3.4 are reached, *open (c)*
-- **Recommended**: a kind on own prompts — `model` (today, the default), `engram_ask`, `engram_keep` — with serde
+### 3.5 How 3.3 and 3.4 are reached, decided (c) 2026-12-19
+- A chip only types its title into the chat box (0.1), so an own prompt is picked by the prompt name the chat
+  sends, or else by a message that starts with the prompt's title.
+- A kind on own prompts — `model` (today, the default), `engram_ask`, `engram_keep` — with serde
   default so existing settings load unchanged; chosen in Add / Edit prompt. The owner names them and picks their
   scene.
 - If 0.2 shows the highlight menu lists no own prompts, "Keep" from a highlight means giving an existing
@@ -199,7 +203,7 @@ Check on the tablet: each prompt from the chat, the reading assistant with `{not
 
 ## Stage 4: engram CalDAV (repo engram; only if 0.3 is positive; the largest stage)
 
-### 4.1 Prerequisite: token scopes
+### 4.1 Token scopes (asked again at Stage 4; owner questioned the need, 2026-12-19)
 - A `scope` column on `api_tokens` (migration in `Control::migrate`; existing rows become `full`), a `calendar` scope
   that admits only `/dav/`, chosen when creating a token in Settings. Full tokens keep working everywhere.
 - Tests: a calendar token is refused on `/api/v1/*` and `/mcp`; existing tokens unchanged.
@@ -247,10 +251,10 @@ Each stage follows its repository's `AGENTS.md` and manifest checklist.
 |---|---|---|
 | a | Paper mode on by default on ONYX devices | **decided 2026-12-19:** yes, can be turned off |
 | b | Volume keys turn pages | **decided 2026-12-19:** no key paging at all (no keys on the tablet) |
-| c | How "Ask" and "Keep" are reached | a kind on own prompts; taking over a built-in highlight action only with consent |
-| d | `{notes}` when engram is unreachable | say so and answer |
-| e | Token for libreboox | full token now, scoped later |
-| f | Reminders in CalDAV | VEVENT + VALARM; VTODO only when asked for |
+| c | How "Ask" and "Keep" are reached | **decided 2026-12-19:** a kind on own prompts, picked by name or by title at the message's start; a highlight action only with consent, after 0.2 |
+| d | `{notes}` when engram is unreachable | **decided 2026-12-19:** refuse, say the notes could not be searched |
+| e | Token for libreboox | **decided 2026-12-19:** a full token; scopes asked again at Stage 4 |
+| f | Reminders in CalDAV | VEVENT + VALARM; VTODO only when asked for. 0.3 points to VTODO with DUE: asked again at Stage 4 |
 | g | Writes from the calendar | read-only first; done-from-calendar next |
 | h | Snoozed reminders | at the snooze end |
 
