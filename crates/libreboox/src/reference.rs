@@ -73,7 +73,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url · LIBREBOOX__PUBLIC_URL",
         how: "Cluster entry onyxContentHostBaseUrl and onyxSend2BooxHostBaseUrl = the base URL (`public_url`). The Onyx hosts are not on the block list: the cluster entry covers them.",
-        why: "Not blocked because the cluster entry already sends the content host and Send2Boox to libreboox, so the tablet sends nothing to this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
+        why: "Not blocked because the cluster entry already sends the content host and Send2Boox to libreboox, so the tablet sends nothing to this BOOX host. Blocking it is not needed; add it as your own entry to block it anyway.",
     },
     Row {
         id: "templates",
@@ -98,7 +98,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url · [app.gateway] public_url, admin_url · LIBREBOOX__APP__GATEWAY__*",
         how: "Cluster entry replication fields = wss://<`public_url` host>/replicate, tunnelled to Sync Gateway: config `[app.gateway] public_url` and `admin_url` (env `LIBREBOOX__APP__GATEWAY__PUBLIC_URL`, `LIBREBOOX__APP__GATEWAY__ADMIN_URL`). The Onyx hosts are not on the block list: the cluster entry covers them.",
-        why: "Not blocked because the cluster entry already sends sync (notes, reader data, messages) to libreboox, so your notes never go to this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
+        why: "Not blocked because the cluster entry already sends sync (notes, reader data, messages) to libreboox, so your notes never go to this BOOX host. Blocking it is not needed; add it as your own entry to block it anyway.",
     },
     Row {
         id: "oss",
@@ -129,7 +129,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry shopBookUrl = `public_url` + /sink/shop (404, refused). push.boox.com is not on the block list: the cluster entry covers it.",
-        why: "Not blocked because the cluster entry already sends the shop to libreboox, which refuses it, so the tablet sends nothing to this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
+        why: "Not blocked because the cluster entry already sends the shop to libreboox, which refuses it, so the tablet sends nothing to this BOOX host. Blocking it is not needed; add it as your own entry to block it anyway.",
     },
     Row {
         id: "log",
@@ -139,7 +139,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "public_url",
         how: "Cluster entry onyxLogHostBaseUrl = `public_url` + /sink/log (discarded unread). The Onyx hosts are not on the block list: the cluster entry covers them.",
-        why: "Not blocked because the cluster entry already sends log and report uploads to libreboox, which discards them unread, so no logs reach this BOOX host. It stays off the list to keep the list short; add it as your own entry to block it anyway.",
+        why: "Not blocked because the cluster entry already sends log and report uploads to libreboox, which discards them unread, so no logs reach this BOOX host. Blocking it is not needed; add it as your own entry to block it anyway.",
     },
     Row {
         id: "cloud-data",
@@ -190,7 +190,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "BOOX launcher",
         how: "Accepted: the BOOX launcher writes ntp1.boox.com into Android's ntp_server whenever Wi-Fi connects. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
-        why: "Accepted on purpose: the BOOX launcher sets this as the tablet's time server again whenever Wi-Fi connects, so it cannot be replaced. BOOX sees only the tablet's IP address and when it goes online; add it as your own entry to block it anyway.",
+        why: "Accepted on purpose: the BOOX launcher sets this as the tablet's time server again whenever Wi-Fi connects, so it cannot be replaced. BOOX sees only the tablet's IP address and when it goes online. You can add it as your own entry to block it; the tablet then gets no network time.",
     },
     Row {
         id: "captive",
@@ -202,7 +202,7 @@ pub const ROWS: &[Row] = &[
         block: Block::No,
         set_by: "BOOX launcher",
         how: "Accepted: the BOOX launcher writes its connectivity-check setting (captive_portal_http_url_config: en-ntp.boox.com and Google) on every start. BOOX sees the tablet's IP address and when it goes online; nothing else is sent.",
-        why: "Accepted on purpose: the BOOX launcher sets BOOX's connectivity check again on every start, and the tablet calls it whenever it connects to a network, so it cannot be replaced. BOOX sees only the tablet's IP address and when it goes online; add it as your own entry to block it anyway.",
+        why: "Accepted on purpose: the BOOX launcher sets BOOX's connectivity check again on every start, and the tablet calls it whenever it connects to a network, so it cannot be replaced. BOOX sees only the tablet's IP address and when it goes online. You can add it as your own entry to block it; Android may then show the Wi-Fi as without internet.",
     },
     Row {
         id: "launcher-check",
