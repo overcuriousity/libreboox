@@ -108,6 +108,14 @@ A display mode; the normal look stays unchanged.
 - **Type**: small sizes (`labelSmall` 12, `bodySmall` 13) +2 sp; touch targets ≥ 48 dp.
 - No Onyx SDK, no new dependency.
 
+Found while building (2026-12-19): the app had little motion to remove: three progress bars (Ask, Reading,
+model downloads) and the navigation fade; no `AnimatedVisibility`, `Crossfade` or `animate*AsState`. Only Ask
+streams on Android; search answers come in two reads (held copy, then server), not a stream, so only Ask is
+paced. Overscroll stretch is a redraw too and is off on paper. Three spots used translucency alone (past hit
+rows at 62 %, corpus gaps as a 6 % wash, the busy mic button at 50 %): on paper they become full contrast, an
+outline and a grey icon. Highlights (`primaryContainer`) and code blocks (`surfaceContainer`) use an opaque light
+grey rather than white plus outline: an outline per highlighted line would read as a table.
+
 Tests: unit tests for the mode default and the stream coalescing; `-Pengram.pictures=1` screenshots of
 Search, Ask, Library and Settings in both modes. Commands as Stage 1. `android/README.md` gets one paragraph.
 Check on the tablet: ghosting while Ask streams, readability of muted text and chips.
