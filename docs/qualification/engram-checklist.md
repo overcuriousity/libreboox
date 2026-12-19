@@ -52,12 +52,12 @@ adb once the owner has done the rows before them; "Owner" rows need the servers 
 |---|---|---|
 | Integrations, AI shows only the folded **engram** entry while engram is not set up; no `{notes}`, no **Answered by**. | Owner (server) | |
 | Saving engram's address and a token says "engram answers."; **Test** with a revoked token says it was refused. | Owner (server) | |
-| The first set-up adds **Ask my notes** and **Keep to engram** to the prompts. | Owner (server) | |
-| Under a new chat (after the chips' refresh icon) the chips **Ask my notes** and **Keep to engram** show. | Agent | |
-| **Ask my notes**: its chip, then a question, send. engram's answer and its sources arrive. | Agent | |
+| The first set-up adds **Ask engram** and **Keep to engram** to the prompts. | Owner (server) | |
+| Under a new chat (after the chips' refresh icon) the chips **Ask engram** and **Keep to engram** show. | Agent | |
+| **Ask engram**: its chip, then a question, send. engram's answer and its sources arrive. | Agent | |
 | **Keep to engram**: its chip, then a text. The text is in engram; related notes are listed. | Agent | |
 | **Keep to engram** alone after an answer keeps that answer. | Agent | |
-| Typing the title by hand ("Ask my notes: …") is answered the same way. | Agent | |
+| Typing the title by hand ("Ask engram: …") is answered the same way. | Agent | |
 | The reading assistant with a built-in Reading prompt changed to use `{notes}`: the answer draws on the notes. | Owner edits the prompt, agent asks | |
 | **Answer a tablet action**, Zum Beispiel (`example`), Keep the text in engram: select a passage, Zum Beispiel. The passage is in engram, headed with the book and author. Only with the owner's consent, since it replaces Zum Beispiel; removed again afterwards. | Owner consents, agent runs | |
 | The same with an action prompt that uses the chat model: Zum Beispiel answers by that prompt's template (closes 0.2). | Agent | |

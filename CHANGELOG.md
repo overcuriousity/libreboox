@@ -4,6 +4,9 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+- The engram starter prompt **Ask my notes** is now **Ask engram**: "my notes" read as the tablet's own notes. Only a new set-up gets the new name; an existing one can be renamed like any prompt.
+
 ## [2026.12.25] - 2026-12-19
 
 ### Added
