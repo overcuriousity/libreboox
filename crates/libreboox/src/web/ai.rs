@@ -1013,8 +1013,8 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String
     {
         return Ok(respond(vec![], vec![Notice::warning("Its endpoint was removed. Add the model again.")]));
     }
-    if let Removed::Engram(conn, token) = r {
-        return engram::restore(&st, conn, token).await;
+    if let Removed::Engram(conn, token, prompts) = r {
+        return engram::restore(&st, conn, token, prompts).await;
     }
     if let Removed::Key(id, key) = r {
         let Some(e) = st.settings.current().ai.endpoint(&id).cloned() else {

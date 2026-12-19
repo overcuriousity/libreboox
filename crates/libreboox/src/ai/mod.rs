@@ -62,8 +62,8 @@ pub(crate) enum Removed {
     Builtin(String, String),
     /// An endpoint's id and the API key it had.
     Key(String, String),
-    /// engram's address and the token it had.
-    Engram(crate::settings::EngramConn, Option<String>),
+    /// engram's address, the token it had, and the prompts engram answered, each with its place.
+    Engram(crate::settings::EngramConn, Option<String>, Vec<(usize, Prompt)>),
 }
 
 /// A model list is used this long (seconds) before the AI page asks the endpoint again.

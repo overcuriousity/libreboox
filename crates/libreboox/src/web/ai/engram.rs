@@ -2,6 +2,9 @@
 //! the page (owner decision 2026-12-19: until then nothing else on the page mentions it). The
 //! address is a setting, the token the secret [`ENGRAM_TOKEN`], never shown. Save and Test ask
 //! `GET /api/v1/status`; Remove deletes the token at once and keeps it only for Undo.
+//!
+//! The first set-up adds two chat suggestions, "Ask my notes" and "Keep to engram" (owner,
+//! 2026-12-19); Remove takes every prompt engram answers with it, and Undo puts them back.
 
 use askama::Template;
 use axum::Form;
@@ -16,7 +19,22 @@ use crate::ai::client::AiError;
 use crate::ai::engram::connection;
 use crate::app::AppState;
 use crate::error::Error;
-use crate::settings::{AiSettings, ENGRAM_TOKEN, EngramConn};
+use crate::settings::{AiSettings, ENGRAM_TOKEN, EngramConn, Prompt, PromptKind};
+
+/// The chat suggestions the first set-up adds; a name already taken is skipped.
+fn starters() -> [Prompt; 2] {
+    let p = |name: &str, title: &str, kind| Prompt {
+        name: name.into(),
+        title: title.into(),
+        scene: "conversation".into(),
+        template: String::new(),
+        kind,
+    };
+    [
+        p("ask-my-notes", "Ask my notes", PromptKind::EngramAsk),
+        p("keep-to-engram", "Keep to engram", PromptKind::EngramKeep),
+    ]
+}
 
 #[derive(Template)]
 #[template(path = "ai_engram.html")]
@@ -107,7 +125,17 @@ pub(super) async fn save(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<En
     if token.is_empty() && st.store.secret(ENGRAM_TOKEN).await?.is_none() {
         return refused("Enter an API token, made in engram's Settings.").await;
     }
-    match st.settings.update(&st.store, |i| i.ai.engram = Some(EngramConn { url })).await {
+    let added = |i: &mut crate::settings::Integrations| {
+        if i.ai.engram.is_none() {
+            for p in starters() {
+                if !i.ai.prompts.iter().any(|o| o.name == p.name) {
+                    i.ai.prompts.push(p);
+                }
+            }
+        }
+        i.ai.engram = Some(EngramConn { url });
+    };
+    match st.settings.update(&st.store, added).await {
         Ok(()) => {}
         Err(Error::Invalid { msg, .. }) => return refused(&msg).await,
         Err(e) => return Err(e),
@@ -132,18 +160,46 @@ pub(super) async fn remove(State(st): State<AppState>, _ctx: Ctx) -> Result<Resp
         return changed(&st, None, vec![]).await;
     };
     let token = st.store.secret(ENGRAM_TOKEN).await?;
-    st.settings.update(&st.store, |i| i.ai.engram = None).await?;
+    let mut gone = Vec::new();
+    st.settings
+        .update(&st.store, |i| {
+            i.ai.engram = None;
+            gone = i.ai.prompts.iter().cloned().enumerate().filter(|(_, p)| p.kind != PromptKind::Model).collect();
+            i.ai.prompts.retain(|p| p.kind == PromptKind::Model);
+        })
+        .await?;
     st.store.delete_secret(ENGRAM_TOKEN).await?;
-    let notice = undo_notice(&st, "Removed engram".to_owned(), Removed::Engram(conn, token));
+    let text = match gone.len() {
+        0 => "Removed engram".to_owned(),
+        1 => "Removed engram and its prompt".to_owned(),
+        n => format!("Removed engram and its {n} prompts"),
+    };
+    let notice = undo_notice(&st, text, Removed::Engram(conn, token, gone));
     changed(&st, None, vec![notice]).await
 }
 
 /// Undo of [`remove`]: engram as it was, unless it was set up again meanwhile.
-pub(super) async fn restore(st: &AppState, conn: EngramConn, token: Option<String>) -> Result<Response, Error> {
+pub(super) async fn restore(
+    st: &AppState,
+    conn: EngramConn,
+    token: Option<String>,
+    prompts: Vec<(usize, Prompt)>,
+) -> Result<Response, Error> {
     if st.settings.current().ai.engram.is_some() {
         return Ok(respond(vec![], vec![Notice::info(super::ALREADY)]));
     }
-    st.settings.update(&st.store, |i| i.ai.engram = Some(conn)).await?;
+    st.settings
+        .update(&st.store, |i| {
+            i.ai.engram = Some(conn);
+            // In their old order, each at its old place; a name saved again meanwhile keeps the new one.
+            for (at, p) in prompts {
+                if !i.ai.prompts.iter().any(|o| o.name == p.name) {
+                    let at = at.min(i.ai.prompts.len());
+                    i.ai.prompts.insert(at, p);
+                }
+            }
+        })
+        .await?;
     if let Some(t) = token {
         st.store.set_secret(ENGRAM_TOKEN, &t).await?;
     }
