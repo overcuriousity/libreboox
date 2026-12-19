@@ -93,7 +93,7 @@ async fn chat_maps_request_to_openai() {
     let body = &calls[0].body;
     assert_eq!(body["model"], "c");
     assert_eq!(body["stream"], true);
-    let vars = Vars { author: "Ann", book: "Book", text: "the page text", lang: "de", words: 100 };
+    let vars = Vars { author: "Ann", book: "Book", text: "the page text", lang: "de", words: 100, notes: "" };
     let system = format!("{}\n\nAnswer in de.", prompt::render(prompt::builtin("reading"), &vars));
     assert_eq!(
         messages(body),
@@ -137,6 +137,7 @@ async fn chat_uses_owner_prompt_and_tablet_model() {
     h.st.settings
         .update(&h.st.store, |i| {
             i.ai.prompts.push(Prompt {
+                kind: Default::default(),
                 name: "sum".into(),
                 title: "Summary".into(),
                 scene: "conversation".into(),
@@ -166,7 +167,7 @@ async fn chat_uses_owner_prompt_and_tablet_model() {
     chat(&h, &b).await;
     let body = &fake.calls()[1].body;
     assert_eq!(body["model"], "c");
-    let vars = Vars { author: "Ann", book: "Book", text: "the page text", lang: "", words: 0 };
+    let vars = Vars { author: "Ann", book: "Book", text: "the page text", lang: "", words: 0, notes: "" };
     assert_eq!(messages(body)[0].1, prompt::render(prompt::builtin("reading"), &vars));
 }
 

@@ -19,8 +19,8 @@ use libreboox::ai::upstream;
 use libreboox::app::{AppState, build};
 use libreboox::error::Error;
 use libreboox::settings::{
-    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, Feature, FeatureModels, Field, ModelRef, Prompt, TabletModel,
-    ai_key_id,
+    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, ENGRAM_TOKEN, Feature, FeatureModels, Field, ModelRef, Prompt,
+    PromptKind, TabletModel, ai_key_id,
 };
 use libreboox::web::Health;
 use support::fake_ai::{FakeAi, Script};
@@ -368,6 +368,7 @@ async fn prompt_name_and_template_required() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path(), true).await;
     let p = |name: &str, template: &str| Prompt {
+        kind: Default::default(),
         name: name.into(),
         title: "T".into(),
         scene: "conversation".into(),
@@ -383,9 +384,7 @@ async fn prompt_name_and_template_required() {
     assert_eq!(refused(add(p("sum", "again")).await), Field::AiPrompt, "names are unique");
 
     // The form: refusals are shown; a name that exists is refused, Edit changes it.
-    let html = h
-        .fragment("/integrations/ai/prompts", &form(&[("title", "x"), ("template", "")]))
-        .await;
+    let html = h.fragment("/integrations/ai/prompts", &form(&[("title", "x"), ("template", "")])).await;
     assert!(html.contains("Enter a title and a template."), "{html}");
     let html = h
         .fragment(
@@ -451,9 +450,8 @@ async fn a_prompt_is_added_as_a_chat_suggestion_or_as_an_action_answer() {
     let (button, preview) = (add.find("<span>Add prompt</span>").unwrap(), add.find("Sent as").unwrap());
     assert!(button < preview, "the button sits under the template, the preview after it");
 
-    let html = h
-        .fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Plan {text}")]))
-        .await;
+    let html =
+        h.fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Plan {text}")])).await;
     assert!(html.contains("Added ask-my-week."), "{html}");
     h.fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Again")])).await;
     let html = h.fragment("/integrations/ai/prompts", &form(&[("title", ""), ("template", "x")])).await;
@@ -476,6 +474,92 @@ async fn a_prompt_is_added_as_a_chat_suggestion_or_as_an_action_answer() {
         ],
         "a suggestion is listed in the chat; an answer is listed nowhere, only named"
     );
+}
+
+/// engram, set up from a folded entry at the bottom of the page: until then the page says nothing
+/// else about it; once set up, `{notes}` and the engram prompt kinds appear. Remove has Undo.
+#[tokio::test]
+async fn engram_is_set_up_tested_and_removed_from_the_ai_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    let engram = FakeAi::start();
+    let url = engram.url.trim_end_matches("/v1").to_owned();
+
+    let page = h.page().await;
+    assert!(page.contains("<summary>engram</summary>"), "one folded entry");
+    for absent in ["{notes}", "engram_ask", "engram_keep", "Answered by"] {
+        assert!(!page.contains(absent), "{absent} shows before engram is set up");
+    }
+
+    let html =
+        h.fragment("/integrations/ai/engram", &form(&[("url", "http://notes.example.org"), ("token", "et-1")])).await;
+    assert!(html.contains("must use https outside the local network"), "{html}");
+    let html = h.fragment("/integrations/ai/engram", &form(&[("url", &url), ("token", "")])).await;
+    assert!(html.contains("Enter an API token"), "{html}");
+    assert!(h.ai().engram.is_none());
+
+    engram.script(Script::Json(serde_json::json!({"held": 3})));
+    let html = h.fragment("/integrations/ai/engram", &form(&[("url", &url), ("token", "et-1")])).await;
+    assert!(html.contains("engram answers."), "{html}");
+    assert!(html.contains("{notes}"), "the placeholder list is swapped too: {html}");
+    let calls = engram.calls();
+    assert_eq!((calls[0].path.as_str(), calls[0].auth.as_deref()), ("/api/v1/status", Some("Bearer et-1")));
+    assert_eq!(h.st.store.secret(ENGRAM_TOKEN).await.unwrap().as_deref(), Some("et-1"));
+    let kinds = |h: &Harness| -> Vec<(String, String, PromptKind)> {
+        h.ai().prompts.iter().map(|p| (p.name.clone(), p.title.clone(), p.kind)).collect()
+    };
+    assert_eq!(
+        kinds(&h),
+        vec![
+            ("ask-my-notes".into(), "Ask my notes".into(), PromptKind::EngramAsk),
+            ("keep-to-engram".into(), "Keep to engram".into(), PromptKind::EngramKeep),
+        ],
+        "the first set-up adds two chat suggestions"
+    );
+    assert!(html.contains("Ask my notes"), "the own list is swapped too: {html}");
+    engram.script(Script::Json(serde_json::json!({"held": 3})));
+    h.fragment("/integrations/ai/engram", &form(&[("url", &url), ("token", "")])).await;
+    assert_eq!(h.ai().prompts.len(), 2, "a change adds nothing");
+    let page = h.page().await;
+    assert!(!page.contains("et-1"), "the token is never shown");
+    assert!(page.contains("Answered by") && page.contains(r#"value="engram_keep""#), "kinds offered");
+
+    engram.script(Script::Status(401));
+    let html = h.fragment("/integrations/ai/engram/test", "").await;
+    assert!(html.contains("engram refused the token."), "{html}");
+
+    // A keep prompt needs no template.
+    let html = h
+        .fragment(
+            "/integrations/ai/prompts",
+            &form(&[("title", "Keep quotes"), ("template", ""), ("kind", "engram_keep")]),
+        )
+        .await;
+    assert!(html.contains("Added keep-quotes."), "{html}");
+    assert_eq!(h.ai().prompts[2].kind, PromptKind::EngramKeep);
+    // A model prompt still does.
+    let html = h.fragment("/integrations/ai/prompts", &form(&[("title", "Plain"), ("template", "")])).await;
+    assert!(html.contains("Enter a title and a template."), "{html}");
+    // Edit keeps the kind.
+    h.fragment(
+        "/integrations/ai/prompts/keep-quotes",
+        &form(&[("title", "Keep it"), ("scene", "conversation"), ("template", "")]),
+    )
+    .await;
+    assert_eq!((h.ai().prompts[2].title.as_str(), h.ai().prompts[2].kind), ("Keep it", PromptKind::EngramKeep));
+    h.fragment("/integrations/ai/prompts", &form(&[("title", "Plain"), ("template", "Say {text}")])).await;
+    let before = h.ai().prompts;
+
+    let html = h.fragment("/integrations/ai/engram/remove", "").await;
+    assert!(html.contains("Removed engram") && html.contains("Undo"), "{html}");
+    assert!(h.ai().engram.is_none());
+    assert!(h.st.store.secret(ENGRAM_TOKEN).await.unwrap().is_none(), "the token goes at once");
+    assert_eq!(kinds(&h), vec![("plain".into(), "Plain".into(), PromptKind::Model)], "engram's prompts go with it");
+    assert!(!html.contains("Ask my notes"), "the own list is swapped: {html}");
+    h.fragment(&restore_uri(&html), "").await;
+    assert_eq!(h.ai().prompts, before, "Undo brings them back in place");
+    assert_eq!(h.ai().engram.as_ref().map(|e| e.url.as_str().trim_end_matches('/').to_owned()), Some(url));
+    assert_eq!(h.st.store.secret(ENGRAM_TOKEN).await.unwrap().as_deref(), Some("et-1"));
 }
 
 #[tokio::test]
