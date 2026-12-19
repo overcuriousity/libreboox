@@ -56,6 +56,22 @@ Nothing here has been built. An earlier attempt (implementation started without 
 
 Write the results into `libreboox/docs/qualification/` (0.1, 0.2) and into this plan (0.3, 0.4).
 
+**Results (2026-12-19, BOOX Go 10.3, libreboox 2026.12.24):**
+- 0.1 positive, with a limit. An own prompt with scene `conversation` shows as a chip under a new chat, but only
+  after the chips' refresh icon (the app caches the list). Tapping the chip only types the chip's title into the
+  box; the answer did not follow the prompt's template ("Answer in one sentence"), so the chip probably sends no
+  prompt name. To confirm: does **Seen from the tablet** show a "Chat, prompt name" row for it?
+- 0.2 open. Baseline: on a selection, the reader's Ai tab offers exactly **Tiefenanalyse** (`deep_read`) and
+  **Zum Beispiel** (`example`). The test prompts could not be added: the Add a prompt form hid its button below
+  the preview and offered only `conversation` as scene (fixed separately in libreboox, `fix/ai-prompt-form`).
+  Both actions answered as if the button label plus the selection were a chat question ("Tiefenanalyse für").
+  To redo once the form fix is on the server.
+- 0.3 positive. The BOOX calendar (`com.onyx.mail`) already holds the owner's CalDAV (Nextcloud) account,
+  read-only calendars included. Its **Erinnern** tab lists CalDAV to-dos (VTODO) with due date, a done circle,
+  a done list and a "CalDAV" label. This points decision (f) toward VTODO with DUE.
+- 0.4 not needed: Stage 1 found the cause in the code (no camera, `CameraX` throws) and was confirmed on the
+  tablet (0 camera devices, no crash after the fix).
+
 ## Stage 1: engram Android, pairing without a camera (repo engram; small; first)
 
 Requirement (owner, 2026-12-18): the app never crashes for want of a camera, and offers another way to pair.
@@ -123,6 +139,11 @@ Check on the tablet: ghosting while Ask streams, readability of muted text and c
 ## Stage 3: libreboox ↔ engram (repo libreboox; after 0.1 and 0.2)
 
 No new tablet endpoint. Everything below happens inside the existing chat and reading handlers.
+
+**Independence (owner, 2026-12-19):** engram and libreboox work fully on their own and do not advertise each
+other. While engram is not configured in libreboox, libreboox shows nothing about it: no engram row or hint on
+the AI page beyond the connection's own place, no `{notes}` in the placeholder list, no engram prompt kinds, no
+status line. engram never mentions libreboox.
 
 ### 3.1 Connection
 - AI integrations page: engram address (https; http only for loopback, as AI endpoints are validated) and API
