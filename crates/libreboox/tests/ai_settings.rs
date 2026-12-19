@@ -383,10 +383,8 @@ async fn prompt_name_and_template_required() {
     assert_eq!(refused(add(p("sum", "again")).await), Field::AiPrompt, "names are unique");
 
     // The form: refusals are shown; a name that exists is refused, Edit changes it.
-    let html = h
-        .fragment("/integrations/ai/prompts", &form(&[("name", ""), ("title", "x"), ("scene", ""), ("template", "y")]))
-        .await;
-    assert!(html.contains("Enter a name"), "{html}");
+    let html = h.fragment("/integrations/ai/prompts", &form(&[("title", "x"), ("template", "")])).await;
+    assert!(html.contains("Enter a title and a template."), "{html}");
     let html = h
         .fragment(
             "/integrations/ai/prompts",
@@ -432,6 +430,49 @@ async fn prompt_name_and_template_required() {
     assert_eq!(h.ai().prompts[0].template, "New {text}");
 
     assert_eq!(h.post("/integrations/ai/prompts/nope/remove", "").await.status(), StatusCode::NOT_FOUND);
+}
+
+/// Two short forms instead of one: a chat suggestion (a title; the name follows from it) and the
+/// answer to a tablet action (chosen from a list; the action is the name).
+#[tokio::test]
+async fn a_prompt_is_added_as_a_chat_suggestion_or_as_an_action_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+
+    let page = h.page().await;
+    assert!(page.contains("Add a chat suggestion") && page.contains("Answer a tablet action"), "{page}");
+    for action in ["example", "deep_read", "summary"] {
+        assert!(page.contains(&format!(r#"<option value="{action}""#)), "{action} offered without being seen");
+    }
+    // The button sits right under the template, before the preview.
+    let add = page.split("Add a chat suggestion").nth(1).unwrap();
+    let (button, preview) = (add.find("<span>Add prompt</span>").unwrap(), add.find("Sent as").unwrap());
+    assert!(button < preview, "the button sits under the template, the preview after it");
+
+    let html =
+        h.fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Plan {text}")])).await;
+    assert!(html.contains("Added ask-my-week."), "{html}");
+    h.fragment("/integrations/ai/prompts", &form(&[("title", "Ask my week"), ("template", "Again")])).await;
+    let html = h.fragment("/integrations/ai/prompts", &form(&[("title", ""), ("template", "x")])).await;
+    assert!(html.contains("Enter a title and a template."), "{html}");
+
+    let html = h
+        .fragment("/integrations/ai/prompts", &form(&[("action", "example"), ("template", "Begin with PAPAGEI.")]))
+        .await;
+    assert!(html.contains("Added example."), "{html}");
+
+    let ai = h.ai();
+    let got: Vec<(&str, &str, &str)> =
+        ai.prompts.iter().map(|p| (p.name.as_str(), p.title.as_str(), p.scene.as_str())).collect();
+    assert_eq!(
+        got,
+        vec![
+            ("ask-my-week", "Ask my week", "conversation"),
+            ("ask-my-week-2", "Ask my week", "conversation"),
+            ("example", "example", "example"),
+        ],
+        "a suggestion is listed in the chat; an answer is listed nowhere, only named"
+    );
 }
 
 #[tokio::test]

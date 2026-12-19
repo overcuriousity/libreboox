@@ -118,9 +118,11 @@ pub(super) struct PromptsView {
     seen: Vec<SeenRow>,
     /// Scenes offered in the scene field's list.
     scenes: Vec<String>,
-    add_name: String,
     add_title: String,
-    add_scene: String,
+    /// The action of a refused Answer a tablet action form; empty for the chat suggestion form.
+    add_action: String,
+    /// The Answer a tablet action form's choices: (value, label).
+    actions: Vec<(String, String)>,
     add_template: String,
     add_preview: String,
     placeholders: &'static str,
@@ -222,6 +224,25 @@ fn picked_by(name: &str, scene: &str) -> String {
     )
 }
 
+/// The tablet actions an own prompt can answer by its name: the reader's known ones, then the
+/// reading scenes and highlight types seen from the tablet.
+fn actions(seen: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = [
+        ("example", "For example (Zum Beispiel), on a selection in the reader"),
+        ("deep_read", "Deep analysis (Tiefenanalyse), on a selection in the reader"),
+        ("summary", "The reading assistant beside a book"),
+    ]
+    .iter()
+    .map(|(v, l)| ((*v).to_owned(), format!("{l} · {v}")))
+    .collect();
+    for v in seen {
+        if !out.iter().any(|(o, _)| o == v) {
+            out.push((v.clone(), v.clone()));
+        }
+    }
+    out
+}
+
 pub(super) async fn view(st: &AppState, ai: &AiSettings, d: &Draft) -> Result<PromptsView, Error> {
     let builtins = EDITABLE.iter().map(|b| builtin_row(ai, b, d, false)).collect();
     let fixed = vec![
@@ -249,6 +270,7 @@ pub(super) async fn view(st: &AppState, ai: &AiSettings, d: &Draft) -> Result<Pr
     let own = ai.prompts.iter().map(|p| own_row(p, d)).collect();
     let mut seen_rows = Vec::new();
     let mut scenes = vec!["conversation".to_owned()];
+    let mut seen_actions = Vec::new();
     for kind in Kind::ALL {
         let values = seen::list(&st.store, kind).await.map_err(oc_kit::OcError::from)?;
         for (value, at) in values {
@@ -273,8 +295,14 @@ pub(super) async fn view(st: &AppState, ai: &AiSettings, d: &Draft) -> Result<Pr
                     ("Chat, prompt name", answer)
                 }
                 Kind::ChatType => ("Chat, type", answer_text(ai, "", &value)),
-                Kind::ReadingScene => ("Reading, scene", answer_text(ai, &value, "reading")),
-                Kind::Highlight => ("Reading, highlight type", answer_text(ai, &value, "reading")),
+                Kind::ReadingScene => {
+                    seen_actions.push(value.clone());
+                    ("Reading, scene", answer_text(ai, &value, "reading"))
+                }
+                Kind::Highlight => {
+                    seen_actions.push(value.clone());
+                    ("Reading, highlight type", answer_text(ai, &value, "reading"))
+                }
             };
             seen_rows.push(SeenRow { what, value, at: utc(at), answer });
         }
@@ -292,9 +320,9 @@ pub(super) async fn view(st: &AppState, ai: &AiSettings, d: &Draft) -> Result<Pr
         own,
         seen: seen_rows,
         scenes,
-        add_name: add.map(|f| f.name.clone()).unwrap_or_default(),
         add_title: add.map(|f| f.title.clone()).unwrap_or_default(),
-        add_scene: add.map_or_else(|| "conversation".to_owned(), |f| f.scene.clone()),
+        add_action: add.map(|f| f.action.clone()).unwrap_or_default(),
+        actions: actions(&seen_actions),
         add_preview: preview(&add_template),
         add_template,
         placeholders: PLACEHOLDERS,

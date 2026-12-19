@@ -782,6 +782,28 @@ struct PromptForm {
     scene: String,
     #[serde(default)]
     template: String,
+    /// The Answer a tablet action form: the action answered, which becomes the name and scene.
+    #[serde(default)]
+    action: String,
+}
+
+/// A chat suggestion's name, from its title: lower-case letters and digits, `-` between words,
+/// and `-2`, `-3`, … when it is taken.
+fn name_from_title(title: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut base = String::new();
+    for c in title.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            base.push(c);
+        } else if !base.is_empty() && !base.ends_with('-') {
+            base.push('-');
+        }
+    }
+    base.truncate(48);
+    let base = match base.trim_end_matches('-') {
+        "" => "prompt".to_owned(),
+        b => b.to_owned(),
+    };
+    (1..).map(|n| if n == 1 { base.clone() } else { format!("{base}-{n}") }).find(|c| !taken(c)).unwrap_or(base)
 }
 
 /// A prompt from the form: `name` given, title defaults to the name, scene to `conversation`.
@@ -814,9 +836,23 @@ async fn prompts_view(st: &AppState, d: &Draft) -> Result<prompts::PromptsView, 
 async fn add_prompt(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<PromptForm>) -> Result<Response, Error> {
     let sr = &st;
     let refused = move |d: Draft| async move { Ok(respond(vec![prompts_view(sr, &d).await?.add_form()], vec![])) };
-    let name = f.name.trim().to_owned();
+    let action = f.action.trim().to_owned();
+    // Two forms post here: an action's answer is named after the action and listed nowhere (its
+    // scene is its name); a chat suggestion is named after its title and listed in the chat.
+    let (name, f) = if !action.is_empty() {
+        (action.clone(), PromptForm { name: action.clone(), scene: action, ..f })
+    } else if f.name.trim().is_empty() {
+        if f.title.trim().is_empty() || f.template.trim().is_empty() {
+            return refused(Draft { prompt: Some(f), ..Draft::error("prompt", "Enter a title and a template.") }).await;
+        }
+        let ai = st.settings.current().ai.clone();
+        let name = name_from_title(&f.title, |n| ai.prompts.iter().any(|o| o.name == n));
+        (name.clone(), PromptForm { name, scene: "conversation".into(), ..f })
+    } else {
+        (f.name.trim().to_owned(), f)
+    };
     let Some(p) = prompt_from(&name, &f) else {
-        return refused(Draft { prompt: Some(f), ..Draft::error("prompt", "Enter a name and a template.") }).await;
+        return refused(Draft { prompt: Some(f), ..Draft::error("prompt", "Enter a template.") }).await;
     };
     if st.settings.current().ai.prompts.iter().any(|o| o.name == name) {
         let msg = format!("A prompt named {name} exists already. Change it with its Edit.");
