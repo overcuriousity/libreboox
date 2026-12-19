@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.25] - 2026-12-19
+
 ### Added
 
 - **engram (optional).** At the bottom of **Integrations**, **AI**, a folded **engram** entry takes your engram's address and an API token; until then nothing else mentions it. Once set up, `{notes}` in any template fills in excerpts from your notes (the tablet is refused an answer when engram cannot be searched), and an own prompt can be answered by engram from your notes or keep the text (a highlight with its book and author) in engram, listing related notes. Neither uses the chat model. The first set-up adds two such prompts, **Ask my notes** and **Keep to engram**; removing engram removes every prompt it answers, with Undo.
