@@ -17,7 +17,7 @@ Nothing here has been built. An earlier attempt (implementation started without 
 
 - **engram API tokens have no scopes.** `api_tokens` (`engram/src/store/control_schema.sql`) has no scope column:
   every token reads, writes and deletes the whole base. A token stored in a calendar app would be a full key.
-- **The web pairing page has no tappable link.** `engram/src/web/templates/app.html` and `pair.html` show a QR and
+- **The web pairing page has no tappable link.** `engram/src/web/templates/app.html` shows a QR and
   a copy button for `engram://pair?o=…&c=…&v=…` (`engram/src/web/app.rs` `pair_uri`). The app already has an intent
   filter for the link and treats a linked code as an offer that needs a press (`PairScreen.kt`, `arrival(byLink)`).
 - **The scanner cannot cope without a camera.** `engram/android/.../ui/Scanner.kt` asks for CAMERA unconditionally,
@@ -73,11 +73,14 @@ Requirement (owner, 2026-12-18): the app never crashes for want of a camera, and
    - Audit the rest of the first-run path for crashes on an Android 11–13 device without Google services
      (BOOX may lack them): `Engram.pair`, the mode chooser and contained mode (no native core in a plain build),
      push / UnifiedPush registration, `POST_NOTIFICATIONS` (API 33+ only), any API above minSdk 29.
-3. Server: `src/web/templates/app.html`, `pair.html` — render the pair URI as a tappable link (`<a href="engram://pair?…">`)
+3. Server: `src/web/templates/app.html` — render the pair URI as a tappable link (`<a href="engram://pair?…">`)
    beside the QR and the copy button, with one line: "On the device itself: tap to open the app." Check the CSP
    allows it and that the link opens `PairScreen` with `byLink = true` (one confirm press, `PairOffer`).
+   (Checked 2026-12-19: `pair.html` is the browser extension's pairing page and has no QR or `engram://` URI; the
+   CSP sets no `navigate-to`, so it does not block the link.)
 4. If the code is too long to type by hand (check the `c` length), note it; a short typeable code is a follow-up,
-   not part of this stage.
+   not part of this stage. (Checked 2026-12-19: `c` is 32 random bytes, 43 base64url characters, valid two minutes;
+   the whole link is over 100. Not typeable: the routes are the link and paste.)
 
 Tests: unit tests for the scanner decision and for `arrival()` with a link; a server test that the page carries
 the link (`src/web/app.rs` tests already assert the URI). Commands (engram `AGENTS.md`, `android/README.md`):
