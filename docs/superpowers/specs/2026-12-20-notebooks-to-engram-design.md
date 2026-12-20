@@ -30,6 +30,17 @@ notebook changes, is trashed, restored or deleted.
   tablet, it comes back in engram with what was learned. A notebook **deleted for good** is deleted
   in engram for good, without passing through engram's trash.
 - Approach A and page-by-page matching (below).
+- **One way only.** Nothing flows from engram back to libreboox or the tablet. What the owner or
+  engram itself changes in engram stays in engram.
+- **engram's own changes win over a later tablet edit** (owner's reading of "this is in engram
+  only", 2026-12-20): a piece the owner edited or marked keep-as-written is not touched by a
+  replace; a piece trashed in engram is not brought back; a source deleted in engram is not
+  recreated (engram remembers the key as removed and answers so; libreboox shows the notebook as
+  "removed in engram" and stops sending it).
+- **Merges are undone (owner, 1a).** When a page changes, is trashed or deleted, every merged
+  artifact that drew on one of that page's artifacts is dissolved: its other roots, still stored,
+  become active again, and engram's background duplicate pass may merge them again. The merged
+  artifact's own links are lost; no other source's content is.
 
 ## Goals
 
@@ -169,7 +180,12 @@ page blocks). On a replace:
   unmatched old ones go to Trash.
 - **Removed page**: its artifacts go to Trash; its attachment is dropped.
 - **New page**: as a changed page with no old artifacts.
-- Merged artifacts that drew on a changed artifact follow the existing rules for a changed source.
+- Merged artifacts that drew on an artifact of a changed, removed or trashed page are dissolved
+  (decision 1a above), including on a delete for good, so no text of a deleted notebook survives
+  in a merge.
+- Artifacts the owner edited (they have a version written by a person) or marked `protected`, and
+  artifacts in engram's Trash by the owner's hand, are excluded from matching: left as they are,
+  never matched, never restored.
 
 This touches the schema's rule "a captured artifact's text is never rewritten in place"
 (`schema.sql`, artifacts). A keyed replace is a versioned edit like a person's `PATCH`, not a
@@ -203,6 +219,8 @@ Each tick:
 - **Trashed on the tablet, live in engram:** `POST …/trash`.
 - **Live again, trashed in engram:** `POST …/restore`, then a `PUT` if it changed meanwhile.
 - **Deleted for good:** `DELETE …`; then forget the row.
+- **engram answers that the key was removed there:** mark the notebook "removed in engram" and send
+  nothing more for it.
 - Failures retry with backoff; engram not answering pauses the job, as other engram calls report
   ("engram did not answer").
 
