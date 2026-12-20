@@ -110,9 +110,18 @@ What follows from it:
   the page render, so the vision model describes them.
 - **Backgrounds** (`template_json`, `templateRes/*.svg`, `noteBackground`): my call, not rendered;
   strokes and pictures on white read best.
-- **No tablet-recognized text is visible** in the key layout. It may sit inside the shape zips
-  (their members were not listed). The spike checks; if it is absent, the hint is dropped (the
-  design works without it) or later read through the companion.
+- **Shape zips** (owner's backup, all 38 notebook records, 2026-12-20) hold one protobuf member
+  each, with embedded JSON beans: per stroke a bounding box, line style, pen settings (dpi 320,
+  pressure up to 4096) and a transform matrix; the points themselves are in `#points`.
+  Other shape kinds found: **text boxes** (49; font, size, `textConvertType`, `textConverted`, the
+  text itself as a plain protobuf string), **date stamps** (`timestampBean.formattedStr`, 4),
+  **inserted pictures** (a bean naming `resource/data/<id>.png`), **lasso/fill shapes**
+  (`featureCollection`) and **references to shapes on other pages** (`shapeSrcBean`).
+- **Text boxes are exact text**: their text is sent as part of the page's hint, marked as exact
+  (typed or converted on the tablet), and they are drawn into the page image too. In this data
+  every text box has `textConverted: false` and `textConvertType: NONE`, so no handwriting
+  conversion result was found; handwriting recognition that is not converted into a text box
+  does not appear to sync. The hint is therefore: text boxes and date stamps, read exactly.
 - **No tags field** in `NoteModel`. Metadata available: `title`, `createdAt`, `updatedAt`, folder
   path via `parentUniqueId`, `favorite`, `associateDate`, `deviceInfo.deviceName`. Tags are sent
   if a later firmware or another record turns out to hold them.
