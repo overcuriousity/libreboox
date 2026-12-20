@@ -153,7 +153,7 @@ And the hint text source: synced data, else the companion, else no hint (the des
 
 Anything needing the notes app's internals is done on the separate development machine.
 
-Who runs it (my call): the owner runs a read-only inspection script on the server (key layouts,
+Who runs it (my call): the owner runs a read-only inspection script (`docs/research/notes-inspect.sh`) on the server (key layouts,
 sizes, file types, zip member names, `NoteModel` field names with value types; no titles, text or
 stroke data) and the results are added to this document before planning. Known so far from the
 code: keys `<uid>/note/<doc>/point/<name>` (`boox/oss.rs`) and `<uid>/note/pb/…`
