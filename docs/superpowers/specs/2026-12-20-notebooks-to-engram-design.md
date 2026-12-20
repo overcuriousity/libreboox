@@ -26,9 +26,11 @@ notebook changes, is trashed, restored or deleted.
 - Where the tablet already recognized handwriting, engram's vision model still transcribes the page
   and gets the tablet's text as a **hint** (option b). Drawings and other non-text content are
   described by the vision model (engram's `DESCRIBE_SYSTEM` already does this).
-- Deletion: a notebook moved to the notes app's **trash** goes to engram's trash; restored on the
-  tablet, it comes back in engram with what was learned. A notebook **deleted for good** is deleted
-  in engram for good, without passing through engram's trash.
+- Deletion: a notebook moved to the notes app's **trash** goes to engram's ordinary trash, with no
+  special handling: if engram empties its trash meanwhile, that is final. Restored on the tablet,
+  it is sent again: a `PUT` on a key whose source is still in engram's trash restores it (keeping
+  what was learned), otherwise it creates it anew. A notebook **deleted for good** is deleted in
+  engram for good, without passing through engram's trash.
 - Approach A and page-by-page matching (below).
 - **One way only.** Nothing flows from engram back to libreboox or the tablet. What the owner or
   engram itself changes in engram stays in engram.
@@ -85,7 +87,39 @@ Within A, keeping what was learned:
   touched; on a changed page, new artifacts are matched to the old ones they continue.
 - Whole-notebook matching. Rejected: more mismatches, and every page re-transcribed on every change.
 
-## Stage 0: what the synced data holds (do first; decides libreboox's page source)
+## Stage 0 results (owner's server, 2026-12-20)
+
+Key layout per notebook `<uid>/note/<doc>/…` (counts over the whole server):
+`shape/<page>#<shape>#<ms>.zip` (402), `point/<page>#<id>#points` (304, binary),
+`virtual/page/pb/<id>` (83), `template/json/<page>.template_json` (58), `pageModel/pb/<id>` (44),
+`virtual/doc/pb/<doc>` (24), `<doc>.png` (24), `note/templateRes/<name>.svg` (21),
+`resource/data/<id>.png` (5), `resource/pb/<id>#<n>` (3), `toc/pb/<doc>` (1). Channel
+`<uid>-NOTE_TREE` holds the `NoteModel`; `<uid>-NOTE` is empty.
+
+What follows from it:
+- **No page images are uploaded.** `<doc>.png` is one 499×666 cover thumbnail per notebook. Pages
+  must be **rendered from strokes on the server** (source 2 below). Prior art: the Rust crate
+  `boox-note-parser` (Apache-2.0, work in progress, reverse-engineered from the notes app's `.note`
+  export, which uses the same shape-zip / `#points` / `virtual/page/pb` layout) and the
+  boox-note-optimizer project's format notes. Decoding and rendering is libreboox work, proven first
+  by a spike on a test notebook.
+- **Per-page change marker exists:** `notePageInfo.pageInfoMap[<page>].lastModifyTime`; page order
+  is `pageNameList`; each page has `width`, `height` and `layerList[]{id, show}`: hidden layers are
+  not rendered.
+- **Inserted pictures** are `resource/data/*.png` (with `resource/pb` placement): composited into
+  the page render, so the vision model describes them.
+- **Backgrounds** (`template_json`, `templateRes/*.svg`, `noteBackground`): my call, not rendered;
+  strokes and pictures on white read best.
+- **No tablet-recognized text is visible** in the key layout. It may sit inside the shape zips
+  (their members were not listed). The spike checks; if it is absent, the hint is dropped (the
+  design works without it) or later read through the companion.
+- **No tags field** in `NoteModel`. Metadata available: `title`, `createdAt`, `updatedAt`, folder
+  path via `parentUniqueId`, `favorite`, `associateDate`, `deviceInfo.deviceName`. Tags are sent
+  if a later firmware or another record turns out to hold them.
+- **Encrypted notebooks** (`encryption.encryptionType`): my call, not sent; shown as "locked, not
+  sent" in the engram section.
+
+## Stage 0: what the synced data holds (as first planned)
 
 Unknown today: libreboox stores the notes app's uploads (`<uid>/note/…` in the `blob` table, files
 under `<data_dir>/blobs/`) and reads `<uid>-NOTE_TREE` documents (`NoteModel`), but nothing parses
@@ -132,8 +166,7 @@ A source can carry an outside key chosen by the client, unique per tenant, e.g.
   answers `409 { "need": [page_id…] }` and stores nothing; the client resends with those images.
   The answer names the source id and the status (`describing`, `ready`).
 - `POST /sources/{key}/trash` and `POST /sources/{key}/restore`: the whole source, all its artifacts.
-  A source trashed by key is exempt from Trash's automatic emptying (`trashed_before`) until restored
-  or deleted.
+  Trash's automatic emptying applies as to anything else.
 - `DELETE /sources/{key}`: deleted for good: corpus, attachments, artifacts, vectors, links
   (the existing `delete_corpus` path), not via Trash.
 - `GET /sources/{key}`: status, page fingerprints held, so a client can resynchronise.
@@ -217,7 +250,7 @@ Each tick:
   meta; `PUT /sources/libreboox:note:<doc id>` with images only for changed pages; on `409 need`,
   resend with those.
 - **Trashed on the tablet, live in engram:** `POST …/trash`.
-- **Live again, trashed in engram:** `POST …/restore`, then a `PUT` if it changed meanwhile.
+- **Live again, trashed in engram:** a `PUT` (restores if engram still has it, else creates).
 - **Deleted for good:** `DELETE …`; then forget the row.
 - **engram answers that the key was removed there:** mark the notebook "removed in engram" and send
   nothing more for it.
