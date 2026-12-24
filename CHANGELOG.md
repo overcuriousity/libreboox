@@ -4,6 +4,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Removed
+
+- **The engram integration** (**Integrations, AI**, **engram**), because it did not work reliably. At the first start after the update libreboox deletes the stored API token and engram's address, and drops the prompts engram answered or kept text with (**Ask engram**, **Keep to engram** and your own of these kinds); their chips go after the tablet's refresh. Your other prompts stay: `{notes}` is no longer a placeholder, and where a template still holds it, it fills in nothing, so you may want to reword such a prompt. The same happens to a restored older backup. Revoke the token in engram's Settings if nothing else uses it.
+
 ## [2026.12.26] - 2026-12-20
 
 ### Changed

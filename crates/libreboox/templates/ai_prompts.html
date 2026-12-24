@@ -32,14 +32,7 @@
       <p class="oc-secondary">Listed under a new chat on the tablet, after its refresh.</p>
       <form class="oc-form" hx-post="/integrations/ai/prompts" hx-target="#ai-prompt-add" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
         <div class="oc-field"><label for="ai-prompt-title">Title on the tablet</label><input class="oc-input" id="ai-prompt-title" name="title" value="{{ add_title }}" maxlength="200" required autocomplete="off"></div>
-        {%- if engram_on %}
-        <div class="oc-field"><label for="ai-prompt-kind">Answered by</label><select class="oc-input" id="ai-prompt-kind" name="kind">
-          <option value="model"{% if add_kind == PromptKind::Model %} selected{% endif %}>The chat model, with the template</option>
-          <option value="engram_ask"{% if add_kind == PromptKind::EngramAsk %} selected{% endif %}>engram, from your notes</option>
-          <option value="engram_keep"{% if add_kind == PromptKind::EngramKeep %} selected{% endif %}>Keep the text in engram</option>
-        </select></div>
-        {%- endif %}
-        <div class="oc-field"><label for="ai-prompt-template">Template</label><textarea class="oc-input" id="ai-prompt-template" name="template" rows="6"{% if !engram_on %} required{% endif %} aria-describedby="ai-prompt-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-prompt-preview" hx-swap="innerHTML">{% if add_action.is_empty() %}{{ add_template }}{% endif %}</textarea><span class="oc-secondary" id="ai-prompt-placeholders">Placeholders as listed above.</span></div>
+        <div class="oc-field"><label for="ai-prompt-template">Template</label><textarea class="oc-input" id="ai-prompt-template" name="template" rows="6" required aria-describedby="ai-prompt-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-prompt-preview" hx-swap="innerHTML">{% if add_action.is_empty() %}{{ add_template }}{% endif %}</textarea><span class="oc-secondary" id="ai-prompt-placeholders">Placeholders as listed above.</span></div>
         {%- if add_action.is_empty() %}{% if let Some(e) = self.err("prompt") %}{{ e }}{% endif %}{% endif %}
         <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add prompt</span></button></div>
         <p class="oc-secondary">Sent as</p>
@@ -55,14 +48,7 @@
           <option value="{{ value }}"{% if value.as_str() == add_action.as_str() %} selected{% endif %}>{{ label }}</option>
         {%- endfor %}
         </select></div>
-        {%- if engram_on %}
-        <div class="oc-field"><label for="ai-answer-kind">Answered by</label><select class="oc-input" id="ai-answer-kind" name="kind">
-          <option value="model"{% if add_kind == PromptKind::Model %} selected{% endif %}>The chat model, with the template</option>
-          <option value="engram_ask"{% if add_kind == PromptKind::EngramAsk %} selected{% endif %}>engram, from your notes</option>
-          <option value="engram_keep"{% if add_kind == PromptKind::EngramKeep %} selected{% endif %}>Keep the text in engram</option>
-        </select></div>
-        {%- endif %}
-        <div class="oc-field"><label for="ai-answer-template">Template</label><textarea class="oc-input" id="ai-answer-template" name="template" rows="6"{% if !engram_on %} required{% endif %} aria-describedby="ai-answer-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-answer-preview" hx-swap="innerHTML">{% if !add_action.is_empty() %}{{ add_template }}{% endif %}</textarea><span class="oc-secondary" id="ai-answer-placeholders">Placeholders as listed above.</span></div>
+        <div class="oc-field"><label for="ai-answer-template">Template</label><textarea class="oc-input" id="ai-answer-template" name="template" rows="6" required aria-describedby="ai-answer-placeholders" hx-post="/integrations/ai/prompts/preview" hx-trigger="input changed delay:400ms" hx-target="#ai-answer-preview" hx-swap="innerHTML">{% if !add_action.is_empty() %}{{ add_template }}{% endif %}</textarea><span class="oc-secondary" id="ai-answer-placeholders">Placeholders as listed above.</span></div>
         {%- if !add_action.is_empty() %}{% if let Some(e) = self.err("prompt") %}{{ e }}{% endif %}{% endif %}
         <div class="oc-form__actions"><button type="submit" class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Add prompt</span></button></div>
         <p class="oc-secondary">Sent as</p>

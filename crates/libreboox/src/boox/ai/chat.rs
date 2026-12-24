@@ -28,13 +28,8 @@
 //! Not set up, or a failure inside libreboox before the records exist: one final line with an
 //! empty `resList` and record ids, code `100004` or `-1` (as `service/ai/reading`).
 //!
-//! engram (only once the owner set it up, `ai::engram`): the own prompt is the one `PromptType`
-//! names, else the chat prompt whose title opens the text (a chip types only its title,
-//! `prompt::by_title`). Of kind `engram_ask` it is answered by engram from the notes, of kind
-//! `engram_keep` the text after the title (else the conversation's last answer) is kept in engram;
-//! neither calls the chat model, and both are stored and streamed like an answer. A template with
-//! `{notes}` gets engram's excerpts for the question; when engram cannot be searched the request is
-//! refused (`100008`, `engram::MSG_NOTES_FAILED`) and the chat model is not called.
+//! The own prompt that answers is the one `PromptType` names, else the chat prompt whose title
+//! opens the text (a chip types only its title, `prompt::by_title`).
 
 use std::future::Future;
 use std::pin::pin;
@@ -49,16 +44,13 @@ use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::store::{STATUS_DONE, STATUS_INTERRUPTED};
-use super::{
-    MSG_INTERNAL, MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, OTHER, UPSTREAM_FAILED, stream_line, upstream_failure,
-};
+use super::{MSG_INTERNAL, MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, OTHER, stream_line, upstream_failure};
 use crate::ai::client::{AiError, ChatRequest, Content, Message, Role, Upstream};
-use crate::ai::engram::{self, MSG_ENGRAM_FAILED, MSG_ENGRAM_NOT_SET_UP, MSG_NOTES_FAILED, NOTES_HITS};
 use crate::ai::jobs::new_id;
 use crate::ai::prompt::{self, Vars};
 use crate::ai::seen::{self, Kind};
 use crate::app::AppState;
-use crate::settings::{AiSettings, Feature, ModelRef, Prompt, PromptKind};
+use crate::settings::{AiSettings, Feature, ModelRef};
 
 const ROUTE: &str = "/service/sendMessageWithStream";
 /// At most one text line per this long.
@@ -117,9 +109,12 @@ fn item(list: &Value, n: usize) -> String {
     list.get(n).map(as_text).unwrap_or_default()
 }
 
-/// The user's text, and whether it is `CustomPrompt` (no other text was sent).
-fn question_of(r: &ChatIn) -> (String, bool) {
+/// The request with `chat_model`, or with the tablet model the tablet chose (then `Plan::tablet`
+/// names it, and its endpoint serves the request).
+fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String) -> Plan {
     let list = &r.text_list;
+    let author = item(list, 0);
+    let book = item(list, 1);
     let mut question = match r.cluster_type.as_str() {
         "reading" | "docProcessing" => item(list, 2),
         "asking" => item(list, 3),
@@ -134,26 +129,6 @@ fn question_of(r: &ChatIn) -> (String, bool) {
     if custom_is_question {
         question = custom.to_owned();
     }
-    (question, custom_is_question)
-}
-
-/// The own prompt that answers: the one `PromptType` names, else the chat prompt whose title opens
-/// the text, with the text after the title.
-fn own<'a>(ai: &'a AiSettings, r: &ChatIn, question: &str) -> Option<(&'a Prompt, String)> {
-    match ai.prompts.iter().find(|p| !r.prompt_type.is_empty() && p.name == r.prompt_type) {
-        Some(p) => Some((p, question.to_owned())),
-        None => prompt::by_title(ai, question),
-    }
-}
-
-/// The request with `chat_model`, or with the tablet model the tablet chose (then `Plan::tablet`
-/// names it, and its endpoint serves the request). `notes` fills `{notes}`.
-fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String, notes: &str) -> Plan {
-    let list = &r.text_list;
-    let author = item(list, 0);
-    let book = item(list, 1);
-    let (question, custom_is_question) = question_of(r);
-    let custom = r.custom_prompt.trim();
     let lang = r.options.get("Lang").map(as_text).unwrap_or_default();
     let words = match r.options.get("WordCount") {
         Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
@@ -161,11 +136,12 @@ fn plan(ai: &AiSettings, r: &ChatIn, chat_model: String, notes: &str) -> Plan {
         _ => 0,
     };
     let words = u32::try_from(words).unwrap_or(u32::MAX);
-    let template = match own(ai, r, &question) {
-        Some((p, _)) => p.template.as_str(),
+    let own = ai.prompts.iter().find(|p| !r.prompt_type.is_empty() && p.name == r.prompt_type);
+    let template = match own.or_else(|| prompt::by_title(ai, &question)) {
+        Some(p) => p.template.as_str(),
         None => prompt::base(ai, &r.cluster_type).template(),
     };
-    let vars = Vars { author: &author, book: &book, text: &question, lang: &lang, words, notes };
+    let vars = Vars { author: &author, book: &book, text: &question, lang: &lang, words };
     let mut system = vec![prompt::render(template, &vars)];
     if !custom_is_question && !custom.is_empty() {
         system.push(custom.to_owned());
@@ -216,18 +192,6 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
     };
     seen::record(&st.store, Kind::PromptType, &body.prompt_type).await;
     seen::record(&st.store, Kind::ChatType, &body.cluster_type).await;
-    let integ = st.settings.current();
-    let (question, _) = question_of(&body);
-    let chosen = own(&integ.ai, &body, &question);
-    if let Some((p, rest)) = &chosen
-        && p.kind != PromptKind::Model
-    {
-        return from_engram(st, &body, p.kind, rest).await;
-    }
-    let template = match &chosen {
-        Some((p, _)) => p.template.clone(),
-        None => prompt::base(&integ.ai, &body.cluster_type).template().to_owned(),
-    };
     let (up, chat_model) = match crate::ai::upstream(st, Feature::Chat).await {
         Ok(Some(u)) => u,
         Ok(None) => return last_line(st, NOT_SET_UP, MSG_NOT_SET_UP),
@@ -236,15 +200,7 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
             return last_line(st, OTHER, MSG_INTERNAL);
         }
     };
-    let notes = if template.contains(prompt::NOTES) {
-        match notes(st, &question).await {
-            Ok(n) => n,
-            Err(line) => return line,
-        }
-    } else {
-        String::new()
-    };
-    let plan = plan(&integ.ai, &body, chat_model, &notes);
+    let plan = plan(&st.settings.current().ai, &body, chat_model);
     // A tablet model is served by its own endpoint (the Chat endpoint when it names that one).
     let up = match &plan.tablet {
         None => up,
@@ -278,88 +234,6 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
         drop(guard);
     });
     res
-}
-
-/// `{notes}` for `question`: engram's excerpts, empty while engram is not set up; the refusal
-/// line when engram cannot be searched.
-async fn notes(st: &AppState, question: &str) -> Result<String, Response> {
-    match engram::connection(st).await {
-        Ok(None) => Ok(String::new()),
-        Ok(Some(e)) => match st.ai.client.engram_search(&e, question, NOTES_HITS).await {
-            Ok(hits) => Ok(engram::excerpts(&hits)),
-            Err(_) => Err(last_line(st, UPSTREAM_FAILED, MSG_NOTES_FAILED)),
-        },
-        Err(e) => {
-            super::log_internal(ROUTE, super::error_kind(&e));
-            Err(last_line(st, OTHER, MSG_INTERNAL))
-        }
-    }
-}
-
-/// An `engram_ask` or `engram_keep` prompt: `rest` is the text after its title. Stored and streamed
-/// like a chat answer; no chat-model call.
-async fn from_engram(st: &AppState, body: &ChatIn, kind: PromptKind, rest: &str) -> Response {
-    let e = match engram::connection(st).await {
-        Ok(Some(e)) => e,
-        Ok(None) => return last_line(st, NOT_SET_UP, MSG_ENGRAM_NOT_SET_UP),
-        Err(e) => {
-            super::log_internal(ROUTE, super::error_kind(&e));
-            return last_line(st, OTHER, MSG_INTERNAL);
-        }
-    };
-    // Keep without text keeps the conversation's last answer.
-    let text = if rest.trim().is_empty() && kind == PromptKind::EngramKeep {
-        last_answer(&body.history_messages)
-    } else {
-        rest.trim().to_owned()
-    };
-    let (question, _) = question_of(body);
-    let conversation = if body.conversation_id.is_empty() { new_id() } else { body.conversation_id.clone() };
-    let ids = match records(st, &conversation, body, &question).await {
-        Ok(ids) => ids,
-        Err(e) => {
-            super::log_internal(ROUTE, super::error_kind(&e));
-            return last_line(st, OTHER, MSG_INTERNAL);
-        }
-    };
-    let guard = st.ai.register(&conversation);
-    let (tx, res) = Ndjson::response(st, ROUTE);
-    let st = st.clone();
-    tokio::spawn(async move {
-        let mut s = Answer::new(tx, ids);
-        s.fail_msg = Some(MSG_ENGRAM_FAILED);
-        let client = st.ai.client.clone();
-        let reply = async move {
-            let r = match (kind, text.is_empty()) {
-                (PromptKind::EngramKeep, true) => Ok("Nothing to keep: write the text after the title.".to_owned()),
-                (PromptKind::EngramKeep, false) => engram::keep(&client, &e, &text).await,
-                (_, true) => Ok("Write your question after the title.".to_owned()),
-                (_, false) => engram::ask(&client, &e, &text).await,
-            };
-            r.map(|t| futures_util::stream::iter([Ok(t)]))
-        };
-        let end = s.relay(guard.token(), reply).await;
-        let status = s.finish(end);
-        if let Err(e) = st.store.ai_record_finish(&s.ids.ai, &s.text, status, &[]).await {
-            tracing::warn!(route = ROUTE, kind = super::error_kind(&e), "AI chat: the answer could not be stored");
-        }
-        drop(guard);
-    });
-    res
-}
-
-/// The last answer in `HistoryMessages`, or empty.
-fn last_answer(history: &Value) -> String {
-    history
-        .as_array()
-        .and_then(|a| {
-            a.iter().rev().find(|m| matches!(m.get("role").and_then(Value::as_str), Some("ai" | "assistant")))
-        })
-        .and_then(|m| m.get("content"))
-        .map(as_text)
-        .unwrap_or_default()
-        .trim()
-        .to_owned()
 }
 
 /// The answer before any record exists: one final line with `code` and `message` (the tablet
@@ -413,14 +287,12 @@ struct Answer {
     pending: bool,
     /// When the last text line went out.
     sent_at: Option<Instant>,
-    /// The message for a failure before any text, in place of the chat model's.
-    fail_msg: Option<&'static str>,
 }
 
 impl Answer {
     fn new(tx: NdjsonTx, ids: Ids) -> Self {
         let last = stream_line(0, "", false, false, Vec::new(), 0, &ids.user, &ids.ai);
-        Self { tx, ids, text: String::new(), last, pending: false, sent_at: None, fail_msg: None }
+        Self { tx, ids, text: String::new(), last, pending: false, sent_at: None }
     }
 
     fn line(&self, code: i64, message: &str, final_: bool, list: Vec<String>) -> Value {
@@ -473,16 +345,7 @@ impl Answer {
             Ok(Err(_)) => return End::Failed(AiError::Unreachable),
             Err(end) => return end,
         };
-        self.relay(token, st.ai.client.chat_stream(up, req)).await
-    }
-
-    /// Streams the text of the stream `open` gives until it ends, fails, or the tablet stops it.
-    async fn relay<S, F>(&mut self, token: &CancellationToken, open: F) -> End
-    where
-        S: futures_util::Stream<Item = Result<String, AiError>>,
-        F: Future<Output = Result<S, AiError>>,
-    {
-        let stream = match self.wait(token, open).await {
+        let stream = match self.wait(token, st.ai.client.chat_stream(up, req)).await {
             Ok(Ok(s)) => s,
             Ok(Err(e)) => return End::Failed(e),
             Err(end) => return end,
@@ -518,7 +381,7 @@ impl Answer {
         let (line, status) = match end {
             End::Failed(e) if self.text.is_empty() => {
                 let (code, message) = upstream_failure(&e);
-                (self.line(code, self.fail_msg.unwrap_or(message), true, Vec::new()), STATUS_DONE)
+                (self.line(code, message, true, Vec::new()), STATUS_DONE)
             }
             End::Done | End::Failed(_) => (self.line(0, "", true, self.list()), STATUS_DONE),
             End::Interrupted => (self.line(0, "", true, self.list()), STATUS_INTERRUPTED),

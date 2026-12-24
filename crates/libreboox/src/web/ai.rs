@@ -38,8 +38,8 @@ use crate::ai::capture::{self, Restored, State as CaptureState};
 use crate::app::AppState;
 use crate::error::Error;
 use crate::settings::{
-    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, Feature, FeatureModels, Field, ModelRef, Prompt, PromptKind,
-    TabletModel, ai_key_id,
+    AI_KEY, AiEndpoint, AiSettings, DEFAULT_ENDPOINT, Feature, FeatureModels, Field, ModelRef, Prompt, TabletModel,
+    ai_key_id,
 };
 
 const PAGE: &str = "/integrations/ai";
@@ -55,10 +55,7 @@ const CHAT_OFF: &str = "The chat model is Off: the tablet's chat answers \"AI is
 const JOBS_SHOWN: i64 = 20;
 /// Placeholders a prompt template may hold, listed once on the page.
 const PLACEHOLDERS: &str = "{author} {book} {text} {lang} {words}";
-/// The placeholders once engram is set up.
-const PLACEHOLDERS_ENGRAM: &str = "{author} {book} {text} {lang} {words} {notes}";
 
-mod engram;
 mod jobs;
 mod prompts;
 
@@ -83,9 +80,6 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/ai/builtin/{id}", post(save_builtin))
         .route("/integrations/ai/builtin/{id}/reset", post(reset_builtin))
         .route("/integrations/ai/restore/{token}", post(restore))
-        .route("/integrations/ai/engram", post(engram::save))
-        .route("/integrations/ai/engram/test", post(engram::test))
-        .route("/integrations/ai/engram/remove", post(engram::remove))
         .route("/integrations/ai/jobs", get(jobs_part))
         .route("/integrations/ai/capture", post(capture_turn))
         .route("/integrations/ai/capture/remove", post(capture_remove))
@@ -321,7 +315,6 @@ struct View {
     jobs: Html,
     errors: Vec<(String, String)>,
     capture: Html,
-    engram: Html,
 }
 
 impl View {
@@ -450,7 +443,6 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
         jobs: jobs_section(st).await?,
         errors: d.errors,
         capture: capture_section(st, false),
-        engram: engram::section(ai, None, None),
     })
 }
 
@@ -793,9 +785,6 @@ struct PromptForm {
     /// The Answer a tablet action form: the action answered, which becomes the name and scene.
     #[serde(default)]
     action: String,
-    /// What answers the prompt; offered only while engram is set up.
-    #[serde(default)]
-    kind: PromptKind,
 }
 
 /// A chat suggestion's name, from its title: lower-case letters and digits, `-` between words,
@@ -820,7 +809,7 @@ fn name_from_title(title: &str, taken: impl Fn(&str) -> bool) -> String {
 /// A prompt from the form: `name` given, title defaults to the name, scene to `conversation`.
 /// `None` without a template.
 fn prompt_from(name: &str, f: &PromptForm) -> Option<Prompt> {
-    if name.is_empty() || (f.kind == PromptKind::Model && f.template.trim().is_empty()) {
+    if name.is_empty() || f.template.trim().is_empty() {
         return None;
     }
     Some(Prompt {
@@ -834,7 +823,6 @@ fn prompt_from(name: &str, f: &PromptForm) -> Option<Prompt> {
         },
         template: f.template.clone(),
         name: name.to_owned(),
-        kind: f.kind,
     })
 }
 
@@ -854,7 +842,7 @@ async fn add_prompt(State(st): State<AppState>, _ctx: Ctx, Form(f): Form<PromptF
     let (name, f) = if !action.is_empty() {
         (action.clone(), PromptForm { name: action.clone(), scene: action, ..f })
     } else if f.name.trim().is_empty() {
-        if f.title.trim().is_empty() || (f.kind == PromptKind::Model && f.template.trim().is_empty()) {
+        if f.title.trim().is_empty() || f.template.trim().is_empty() {
             return refused(Draft { prompt: Some(f), ..Draft::error("prompt", "Enter a title and a template.") }).await;
         }
         let ai = st.settings.current().ai.clone();
@@ -884,13 +872,11 @@ async fn edit_prompt(
     State(st): State<AppState>,
     _ctx: Ctx,
     Path(name): Path<String>,
-    Form(mut f): Form<PromptForm>,
+    Form(f): Form<PromptForm>,
 ) -> Result<Response, Error> {
     let Some(stored) = st.settings.current().ai.prompts.iter().find(|o| o.name == name).cloned() else {
         return Err(not_found());
     };
-    // The kind is chosen when a prompt is added.
-    f.kind = stored.kind;
     let form = format!("prompt-{name}");
     let Some(p) = prompt_from(&name, &f) else {
         let d = Draft { edit: Some((name, f)), ..Draft::error(form, "Enter a template.") };
@@ -1013,9 +999,6 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String
     {
         return Ok(respond(vec![], vec![Notice::warning("Its endpoint was removed. Add the model again.")]));
     }
-    if let Removed::Engram(conn, token, prompts) = r {
-        return engram::restore(&st, conn, token, prompts).await;
-    }
     if let Removed::Key(id, key) = r {
         let Some(e) = st.settings.current().ai.endpoint(&id).cloned() else {
             return Ok(respond(vec![], vec![Notice::warning("Its endpoint was removed.")]));
@@ -1033,7 +1016,7 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String
         Removed::Endpoint(..) => Part::Endpoints,
         Removed::Model(..) => Part::Models,
         Removed::Builtin(id, _) => Part::Builtin(id.clone()),
-        Removed::Prompt(..) | Removed::Key(..) | Removed::Engram(..) => Part::Prompts,
+        Removed::Prompt(..) | Removed::Key(..) => Part::Prompts,
     };
     let mut there = false;
     let mut key = None;
@@ -1069,7 +1052,7 @@ async fn restore(State(st): State<AppState>, _ctx: Ctx, Path(token): Path<String
                     i.ai.prompts.insert(at, p);
                 }
             }
-            Removed::Key(..) | Removed::Engram(..) => there = true,
+            Removed::Key(..) => there = true,
         })
         .await;
     match result {

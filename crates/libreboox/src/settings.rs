@@ -83,7 +83,7 @@ pub struct TabletModel {
 }
 
 /// A prompt the tablet lists for a scene; `template` may hold `{author}`, `{book}`, `{text}`,
-/// `{lang}`, `{words}` and `{notes}`.
+/// `{lang}` and `{words}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prompt {
     /// Unique; letters, digits, `-`, `_` and `.` only (it is part of a URL path).
@@ -91,32 +91,7 @@ pub struct Prompt {
     pub title: String,
     pub scene: String,
     pub template: String,
-    /// What answers it; settings from before 2026.12.25 have none and are answered by the model.
-    #[serde(default)]
-    pub kind: PromptKind,
 }
-
-/// What answers an own prompt.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PromptKind {
-    /// The chat model, with the prompt's template as system text.
-    #[default]
-    Model,
-    /// engram's answer from the owner's notes (`POST /api/v1/ask`); the template is not used.
-    EngramAsk,
-    /// The text kept in engram (`POST /api/v1/capture`); the template is not used.
-    EngramKeep,
-}
-
-/// The owner's engram: its address. The API token is the secret [`ENGRAM_TOKEN`], never here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EngramConn {
-    pub url: Url,
-}
-
-/// The secret id of engram's API token.
-pub const ENGRAM_TOKEN: &str = "engram:token";
 
 /// One of the owner's OpenAI-compatible endpoints. Its API key is in the secret table
 /// ([`ai_key_id`]), never here.
@@ -170,8 +145,6 @@ pub struct AiSettings {
     pub builtin: std::collections::BTreeMap<String, String>,
     /// Body capture is on until this time (Unix seconds).
     pub capture_until: Option<i64>,
-    /// The owner's engram, when set up.
-    pub engram: Option<EngramConn>,
 }
 
 impl AiSettings {
@@ -366,6 +339,8 @@ const K_LIBRARY: &str = "library";
 const K_FILTER: &str = "filter";
 /// Present once [`Settings::load`] has looked for the 2026.12.6 key ([`AI_KEY`]) to copy.
 const K_AI_KEY_CHECKED: &str = "ai_legacy_key_checked";
+/// The secret id of the engram integration's API token (2026.12.25 and 2026.12.26); deleted on load.
+const OLD_ENGRAM_TOKEN: &str = "engram:token";
 
 struct Inner {
     current: RwLock<Arc<Integrations>>,
@@ -410,8 +385,6 @@ pub enum Field {
     AiModel,
     /// A prompt is refused.
     AiPrompt,
-    /// engram's address is refused.
-    Engram,
     /// A library folder is refused.
     LibraryDir,
     /// The library check interval is out of range.
@@ -601,22 +574,8 @@ impl AiSettings {
         if self.tablet_models.iter().filter(|t| t.default).count() > 1 {
             return Err(invalid(Field::AiModel, "Only one tablet model can be the default.".into()));
         }
-        if let Some(e) = &self.engram {
-            let u = &e.url;
-            if !is_http(u) {
-                return Err(invalid(Field::Engram, "engram's address must be http or https.".into()));
-            }
-            // The token goes along as a bearer token: in clear only inside the owner's network.
-            if u.scheme() == "http" && !is_local_host(u) {
-                return Err(invalid(
-                    Field::Engram,
-                    "engram's address must use https outside the local network.".into(),
-                ));
-            }
-        }
         for (i, p) in self.prompts.iter().enumerate() {
-            // engram's kinds do not use a template.
-            if p.name.is_empty() || (p.kind == PromptKind::Model && p.template.trim().is_empty()) {
+            if p.name.is_empty() || p.template.trim().is_empty() {
                 return Err(invalid(Field::AiPrompt, "Enter a name and a template.".into()));
             }
             if !is_token(&p.name) || !is_token(&p.scene) {
@@ -677,14 +636,30 @@ struct TabletModelV1 {
 /// A stored `ai` row: V2 has `endpoints`.
 enum StoredAi {
     V1(AiSettingsV1),
-    V2(AiSettings),
+    /// The settings, and whether [`drop_engram`] took something out of the row.
+    V2(AiSettings, bool),
+}
+
+/// Takes the retired engram integration (2026.12.25 and 2026.12.26) out of a stored `ai` row: its
+/// address and the prompts engram answered (`kind` `engram_ask` or `engram_keep`; their template
+/// was not used and may be empty, which no prompt may be now). Whether there was any.
+fn drop_engram(row: &mut serde_json::Value) -> bool {
+    let Some(row) = row.as_object_mut() else { return false };
+    let mut found = row.remove("engram").is_some_and(|e| !e.is_null());
+    if let Some(prompts) = row.get_mut("prompts").and_then(serde_json::Value::as_array_mut) {
+        let n = prompts.len();
+        prompts.retain(|p| !matches!(p["kind"].as_str(), Some("engram_ask" | "engram_keep")));
+        found |= prompts.len() < n;
+    }
+    found
 }
 
 impl<'de> Deserialize<'de> for StoredAi {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let v = serde_json::Value::deserialize(d)?;
+        let mut v = serde_json::Value::deserialize(d)?;
         let r = if v.get("endpoints").is_some() {
-            serde_json::from_value(v).map(StoredAi::V2)
+            let dropped = drop_engram(&mut v);
+            serde_json::from_value(v).map(|ai| StoredAi::V2(ai, dropped))
         } else {
             serde_json::from_value(v).map(StoredAi::V1)
         };
@@ -724,7 +699,6 @@ impl AiSettingsV1 {
             prompts: self.prompts,
             builtin: Default::default(),
             capture_until: self.capture_until,
-            engram: None,
         }
     }
 }
@@ -745,10 +719,15 @@ async fn copy_legacy_key(store: &Store) -> Result<(), Error> {
 /// Moves a 2026.12.6 `ai` row to V2 and stores it, once.
 async fn migrate_ai(store: &Store, v1: AiSettingsV1) -> Result<AiSettings, Error> {
     let ai = v1.migrate();
-    let value = serde_json::to_string(&ai).map_err(|e| bad(format!("Setting {K_AI:?} cannot be stored: {e}.")))?;
-    put_row(store, K_AI, &value).await?;
+    put_ai(store, &ai).await?;
     tracing::info!("Moved the stored AI settings to the endpoint list");
     Ok(ai)
+}
+
+/// Stores the `ai` row outside [`Settings::update`] (migrations at load only).
+async fn put_ai(store: &Store, ai: &AiSettings) -> Result<(), Error> {
+    let value = serde_json::to_string(ai).map_err(|e| bad(format!("Setting {K_AI:?} cannot be stored: {e}.")))?;
+    put_row(store, K_AI, &value).await
 }
 
 /// Stores one `setting` row outside [`Settings::update`] (migrations at load only).
@@ -795,9 +774,20 @@ impl Settings {
             copy_legacy_key(store).await?;
             put_row(store, K_AI_KEY_CHECKED, "1").await?;
         }
+        // A credential nothing uses any more; also after restoring an older backup.
+        if store.secret(OLD_ENGRAM_TOKEN).await?.is_some() {
+            store.delete_secret(OLD_ENGRAM_TOKEN).await?;
+            tracing::info!("Deleted the stored engram token: the integration is gone");
+        }
         let ai = match decode::<StoredAi>(&rows, K_AI, &mut bad) {
             None => AiSettings::default(),
-            Some(StoredAi::V2(ai)) => ai,
+            Some(StoredAi::V2(ai, dropped)) => {
+                if dropped {
+                    put_ai(store, &ai).await?;
+                    tracing::info!("Dropped the engram settings and prompts: the integration is gone");
+                }
+                ai
+            }
             Some(StoredAi::V1(v1)) => migrate_ai(store, v1).await?,
         };
         let integ = Integrations {
