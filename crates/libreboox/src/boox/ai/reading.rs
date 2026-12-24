@@ -28,13 +28,6 @@
 //!   record; the AI record holds the text (status 5 when the stream was interrupted or the tablet
 //!   left) and the follow-up questions.
 //!
-//! - engram (only once the owner set it up, `ai::engram`): an own prompt of kind `engram_keep`
-//!   keeps `HighlightText` (else the question), headed `From "<book>" by <author>`, in engram; one
-//!   of kind `engram_ask` is answered by engram from the notes. Neither calls the chat model nor
-//!   asks follow-up questions; the reply streams as one text and is stored as the answer. A
-//!   template with `{notes}` gets engram's excerpts for the highlighted text and the question;
-//!   when engram cannot be searched the request is refused (`100008`, `engram::MSG_NOTES_FAILED`).
-//!
 //! Nothing here logs a prompt, an answer, a URL or an id.
 
 use std::pin::pin;
@@ -48,13 +41,12 @@ use tokio::time::sleep_until;
 use super::store::{STATUS_DONE, STATUS_INTERRUPTED};
 use super::{MSG_NOT_SET_UP, NOT_SET_UP, Ndjson, NdjsonTx, limit, not_set_up, ok, read_json, stream_line};
 use crate::ai::client::{AiError, ChatRequest, Content, Message, Part, Role};
-use crate::ai::engram::{self, MSG_ENGRAM_FAILED, MSG_ENGRAM_NOT_SET_UP, MSG_NOTES_FAILED, NOTES_HITS};
 use crate::ai::jobs::new_id;
 use crate::ai::prompt::{self, Vars};
 use crate::ai::seen::{self, Kind};
 use crate::ai::upstream;
 use crate::app::AppState;
-use crate::settings::{Feature, PromptKind};
+use crate::settings::Feature;
 
 const ROUTE: &str = "/service/ai/reading";
 /// `ContextWindow` when the tablet sends none, or no number.
@@ -147,19 +139,15 @@ impl Question {
     fn summary(&self) -> String {
         self.texts.join("\n")
     }
-
-    /// The name an own prompt answers to: `HighlightType` for a highlight, else `Scene`.
-    fn prompt_name(&self) -> &str {
-        if self.action == "highlight" && !self.highlight_type.is_empty() { &self.highlight_type } else { &self.scene }
-    }
 }
 
 /// The system text for a question (see the module docs).
-fn system_text(st: &AppState, body: &Value, params: &Value, q: &Question, notes: &str) -> String {
+fn system_text(st: &AppState, body: &Value, params: &Value, q: &Question) -> String {
     let (a, book) = (author(params), text(params, "BookName"));
+    let name = if q.action == "highlight" && !q.highlight_type.is_empty() { &q.highlight_type } else { &q.scene };
     let integ = st.settings.current();
-    let template = prompt::resolve(&integ.ai, q.prompt_name(), "reading").template();
-    let vars = Vars { author: &a, book: &book, text: &q.highlight_text, notes, ..Vars::default() };
+    let template = prompt::resolve(&integ.ai, name, "reading").template();
+    let vars = Vars { author: &a, book: &book, text: &q.highlight_text, ..Vars::default() };
     let mut s = prompt::render(template, &vars);
     let options = body.get("Options").cloned().unwrap_or(Value::Null);
     let hint = prompt::lang_hint(&text(&options, "Lang"));
@@ -271,6 +259,18 @@ async fn ask(st: &AppState, body: &Value, params: &Value) -> Response {
     let has_image = parts.iter().any(|p| matches!(p, Part::Image { .. }));
     let feature = if has_image { Feature::Vision } else { Feature::Chat };
     let (tx, res) = Ndjson::response(st, ROUTE);
+    let up = match upstream(st, feature).await {
+        Ok(Some(u)) => u,
+        Ok(None) => {
+            tx.line(&stream_line(NOT_SET_UP, MSG_NOT_SET_UP, true, false, vec![], 0, "", ""));
+            return res;
+        }
+        Err(e) => {
+            super::log_internal(ROUTE, super::error_kind(&e));
+            tx.line(&stream_line(super::OTHER, super::MSG_INTERNAL, true, false, vec![], 0, "", ""));
+            return res;
+        }
+    };
     let conversation = Some(text(body, "ConversationId")).filter(|c| !c.is_empty()).unwrap_or_else(new_id);
     let q = Question {
         conversation,
@@ -285,110 +285,19 @@ async fn ask(st: &AppState, body: &Value, params: &Value) -> Response {
     };
     seen::record(&st.store, Kind::ReadingScene, &q.scene).await;
     seen::record(&st.store, Kind::Highlight, &q.highlight_type).await;
-    let integ = st.settings.current();
-    let own = integ.ai.prompts.iter().find(|p| !q.prompt_name().is_empty() && p.name == q.prompt_name());
-    if let Some(p) = own
-        && p.kind != PromptKind::Model
-    {
-        let kind = p.kind;
-        let st = st.clone();
-        let (a, book) = (author(params), text(params, "BookName"));
-        tokio::spawn(async move { from_engram(st, tx, q, kind, &book, &a).await });
-        return res;
-    }
-    let template = prompt::resolve(&integ.ai, q.prompt_name(), "reading").template().to_owned();
-    let up = match upstream(st, feature).await {
-        Ok(Some(u)) => u,
-        Ok(None) => {
-            tx.line(&stream_line(NOT_SET_UP, MSG_NOT_SET_UP, true, false, vec![], 0, "", ""));
-            return res;
-        }
-        Err(e) => {
-            super::log_internal(ROUTE, super::error_kind(&e));
-            tx.line(&stream_line(super::OTHER, super::MSG_INTERNAL, true, false, vec![], 0, "", ""));
-            return res;
-        }
-    };
-    let mut notes = String::new();
-    if template.contains(prompt::NOTES) {
-        let query = [q.highlight_text.as_str(), &q.texts.join("\n")].join("\n");
-        match engram::connection(st).await {
-            Ok(None) => {}
-            Ok(Some(e)) => match st.ai.client.engram_search(&e, query.trim(), NOTES_HITS).await {
-                Ok(hits) => notes = engram::excerpts(&hits),
-                Err(_) => {
-                    tx.line(&stream_line(super::UPSTREAM_FAILED, MSG_NOTES_FAILED, true, false, vec![], 0, "", ""));
-                    return res;
-                }
-            },
-            Err(e) => {
-                super::log_internal(ROUTE, super::error_kind(&e));
-                tx.line(&stream_line(super::OTHER, super::MSG_INTERNAL, true, false, vec![], 0, "", ""));
-                return res;
-            }
-        }
-    }
-    let system = system_text(st, body, params, &q, &notes);
+    let system = system_text(st, body, params, &q);
     let user = if has_image { Content::Parts(parts) } else { Content::Text(q.texts.join("\n")) };
-    let mut messages = vec![Message { role: Role::System, content: Content::Text(system) }];
+    let mut messages = Vec::new();
+    // Empty when the owner's template held only the retired `{notes}`.
+    if !system.trim().is_empty() {
+        messages.push(Message { role: Role::System, content: Content::Text(system) });
+    }
     messages.extend(history(body));
     messages.push(Message { role: Role::User, content: user });
     let req = ChatRequest { model: up.1.clone(), messages, max_tokens: None };
     let st = st.clone();
     tokio::spawn(async move { answer(st, tx, up.0, req, q).await });
     res
-}
-
-/// An `engram_keep` or `engram_ask` prompt: engram's reply as one text, stored as the answer.
-async fn from_engram(st: AppState, tx: NdjsonTx, q: Question, kind: PromptKind, book: &str, author: &str) {
-    let Ok(Some(e)) = engram::connection(&st).await else {
-        tx.line(&stream_line(NOT_SET_UP, MSG_ENGRAM_NOT_SET_UP, true, false, vec![], 0, "", ""));
-        return;
-    };
-    let (user_id, ai_id) = records(&st, &q).await;
-    let guard = st.ai.register(&q.conversation);
-    let token = guard.token().clone();
-    let line = |code: i64, msg: &str, fin: bool, list: Vec<String>, total: usize| {
-        stream_line(code, msg, fin, false, list, total, &user_id, &ai_id)
-    };
-    let question = q.texts.join("\n");
-    let reply = async {
-        if kind == PromptKind::EngramKeep {
-            let kept = if q.highlight_text.trim().is_empty() { question.as_str() } else { q.highlight_text.as_str() };
-            engram::keep(&st.ai.client, &e, &engram::with_provenance(book, author, kept)).await
-        } else {
-            engram::ask(&st.ai.client, &e, question.trim()).await
-        }
-    };
-    let mut reply = pin!(reply);
-    let (full, status) = loop {
-        tokio::select! {
-            r = &mut reply => match r {
-                Ok(t) => {
-                    let total = t.chars().count();
-                    tx.line(&line(0, "", true, whole(&t), total));
-                    tx.line(&line(0, "", true, vec![], total));
-                    break (t, STATUS_DONE);
-                }
-                Err(_) => {
-                    tx.line(&line(super::UPSTREAM_FAILED, MSG_ENGRAM_FAILED, true, vec![], 0));
-                    break (String::new(), STATUS_DONE);
-                }
-            },
-            () = tx.closed() => break (String::new(), STATUS_INTERRUPTED),
-            () = token.cancelled() => {
-                tx.line(&line(0, "", true, vec![], 0));
-                break (String::new(), STATUS_INTERRUPTED);
-            }
-            () = sleep_until(tx.next_keepalive()) => { tx.line(&line(0, "", false, vec![], 0)); }
-        }
-    };
-    if !ai_id.is_empty()
-        && let Err(e) = st.store.ai_record_finish(&ai_id, &full, status, &[]).await
-    {
-        tracing::warn!(route = ROUTE, kind = super::error_kind(&e), "AI reading: the answer could not be stored");
-    }
-    drop(guard);
 }
 
 /// The record ids, or empty ids when the records could not be stored (the answer still streams).

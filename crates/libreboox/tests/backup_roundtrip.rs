@@ -95,6 +95,17 @@ async fn server_a(dir: &Path) -> (A, Vec<u8>) {
         .unwrap();
     st.store.set_secret(&ai_key_id(&endpoint), "sk-test").await.unwrap();
     st.store.set_secret(&libreboox::webdav::secret_id("nc1"), "app-pw").await.unwrap();
+    // What 2026.12.26 stored for its engram integration: address, a prompt it answered, token.
+    sqlx::query(
+        "UPDATE setting SET value = json_set(value, '$.engram', json('{\"url\":\"https://notes.example.org/\"}'), \
+         '$.prompts', json('[{\"name\":\"ask\",\"title\":\"Ask\",\"scene\":\"conversation\",\"template\":\"\",\"kind\":\"engram_ask\"}, \
+         {\"name\":\"mine\",\"title\":\"Mine\",\"scene\":\"conversation\",\"template\":\"{text} {notes}\",\"kind\":\"model\"}]')) \
+         WHERE key = 'ai'",
+    )
+    .execute(st.store.pool())
+    .await
+    .unwrap();
+    st.store.set_secret("engram:token", "made-up-token").await.unwrap();
     // Gateway documents: one with an attachment, one tombstone, a notebook, a book the tablet uploaded.
     fake.put_raw(
         "with-attachment",
@@ -190,6 +201,9 @@ async fn a_server_restored_from_a_backup_serves_the_same_library_notes_templates
     assert!(st.templates.get("Week.pdf").await.unwrap().is_some(), "the template");
     assert_eq!(st.store.secret(&ai_key_id(&a.endpoint)).await.unwrap().as_deref(), Some("sk-test"));
     assert_eq!(st.settings.current().ai.endpoints.len(), 1);
+    let prompts: Vec<String> = st.settings.current().ai.prompts.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(prompts, ["mine"], "an older backup's engram prompts are dropped");
+    assert_eq!(st.store.secret("engram:token").await.unwrap(), None, "and its token");
     assert_eq!(st.store.secret(&libreboox::webdav::secret_id("nc1")).await.unwrap().as_deref(), Some("app-pw"));
     assert_eq!(count(pool, "device").await, 0, "no device of A");
     assert_eq!(count(pool, "gateway_checkpoint").await, 0, "the feeds start over");

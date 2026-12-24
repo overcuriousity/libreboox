@@ -286,7 +286,6 @@ async fn scene_and_highlight_pick_the_template() {
     h.st.settings
         .update(&h.st.store, |i| {
             i.ai.prompts.push(Prompt {
-                kind: Default::default(),
                 name: "deep_read".into(),
                 title: "Deep read".into(),
                 scene: "reading".into(),
@@ -586,7 +585,6 @@ async fn owner_reading_text_and_scene_prompts_are_used_and_names_recorded() {
         .update(&h.st.store, |i| {
             i.ai.builtin.insert("reading".into(), "Mine: {book} by {author}.".into());
             i.ai.prompts.push(Prompt {
-                kind: Default::default(),
                 name: "explain".into(),
                 title: "Explain".into(),
                 scene: "conversation".into(),

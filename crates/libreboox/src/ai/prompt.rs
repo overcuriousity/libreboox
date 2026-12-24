@@ -1,11 +1,11 @@
 //! Prompt templates: the owner's (Integrations → AI → Prompts) and the built-in ones per cluster
-//! type, with the placeholders `{author}`, `{book}`, `{text}`, `{lang}`, `{words}` and `{notes}`
-//! (excerpts from the owner's engram; empty while engram is not set up).
+//! type, with the placeholders `{author}`, `{book}`, `{text}`, `{lang}` and `{words}`.
 
 use crate::settings::{AiSettings, Prompt};
 
-/// The placeholder filled with excerpts from engram.
-pub const NOTES: &str = "{notes}";
+/// A placeholder of 2026.12.25 and 2026.12.26 (the retired engram integration). Prompts written
+/// then may still hold it: it fills in nothing, so the model never reads it.
+const OLD_NOTES: &str = "{notes}";
 
 /// The values a template's placeholders take.
 #[derive(Debug, Clone, Copy, Default)]
@@ -15,7 +15,6 @@ pub struct Vars<'a> {
     pub text: &'a str,
     pub lang: &'a str,
     pub words: u32,
-    pub notes: &'a str,
 }
 
 /// `template` with each placeholder replaced by its value, in one pass: text inserted for one
@@ -34,7 +33,7 @@ pub fn render(template: &str, vars: &Vars) -> String {
             ("{text}", vars.text),
             ("{lang}", vars.lang),
             ("{words}", words.as_str()),
-            (NOTES, vars.notes),
+            (OLD_NOTES, ""),
         ]
         .into_iter()
         .find(|(name, _)| rest.starts_with(name));
@@ -139,11 +138,9 @@ pub fn resolve<'a>(ai: &'a AiSettings, name: &str, cluster: &str) -> Source<'a> 
 }
 
 /// The owner's chat prompt whose title opens `text` (what a chip types on the tablet: the chip
-/// sends only its title), and the text after the title. Case is ignored; the title must end at a
-/// word's end; `:`, `,`, `-` and spaces after it are dropped. The longest title wins.
-pub fn by_title<'a>(ai: &'a AiSettings, text: &str) -> Option<(&'a Prompt, String)> {
-    let t = text.trim_start();
-    let lower = t.to_lowercase();
+/// sends only its title). Case is ignored; the title must end at a word's end. The longest title wins.
+pub fn by_title<'a>(ai: &'a AiSettings, text: &str) -> Option<&'a Prompt> {
+    let lower = text.trim_start().to_lowercase();
     ai.prompts
         .iter()
         .filter(|p| p.scene == "conversation" && !p.title.trim().is_empty())
@@ -153,14 +150,10 @@ pub fn by_title<'a>(ai: &'a AiSettings, text: &str) -> Option<(&'a Prompt, Strin
             if rest.chars().next().is_some_and(char::is_alphanumeric) {
                 return None;
             }
-            // Cut `t` after as many characters as the title has (lower-casing keeps the count for
-            // all but a few letters, which then match no title).
-            let cut = t.char_indices().nth(title.chars().count()).map_or(t.len(), |(i, _)| i);
-            let rest = t[cut..].trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '-' | '–'));
-            Some((p, title.chars().count(), rest.trim_end().to_owned()))
+            Some((p, title.chars().count()))
         })
-        .max_by_key(|(_, n, _)| *n)
-        .map(|(p, _, rest)| (p, rest))
+        .max_by_key(|(_, n)| *n)
+        .map(|(p, _)| p)
 }
 
 /// "Answer in {lang}."; an empty language gives the empty string. The tablet's `WordCount` is not
@@ -176,11 +169,10 @@ pub fn lang_hint(lang: &str) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use crate::settings::PromptKind;
 
     fn p(name: &str, title: &str, scene: &str) -> Prompt {
         let (name, title, scene) = (name.into(), title.into(), scene.into());
-        Prompt { name, title, scene, template: "t".into(), kind: PromptKind::Model }
+        Prompt { name, title, scene, template: "t".into() }
     }
 
     #[test]
@@ -188,17 +180,23 @@ mod tests {
         let ai = AiSettings {
             prompts: vec![
                 p("k", "Keep", "conversation"),
-                p("ke", "Keep to engram", "conversation"),
+                p("ke", "Keep to read", "conversation"),
                 p("x", "Ask", "example"),
             ],
             ..AiSettings::default()
         };
-        let pick = |t: &str| by_title(&ai, t).map(|(p, rest)| (p.name.clone(), rest));
-        assert_eq!(pick("keep to engram: the text"), Some(("ke".into(), "the text".into())), "longest, case ignored");
-        assert_eq!(pick("  Keep - this "), Some(("k".into(), "this".into())));
-        assert_eq!(pick("Keep"), Some(("k".into(), String::new())));
+        let pick = |t: &str| by_title(&ai, t).map(|p| p.name.as_str());
+        assert_eq!(pick("keep to read: the text"), Some("ke"), "longest, case ignored");
+        assert_eq!(pick("  Keep - this "), Some("k"));
+        assert_eq!(pick("Keep"), Some("k"));
         assert_eq!(pick("Keeper of the keys"), None, "the title must end at a word's end");
         assert_eq!(pick("Ask why"), None, "only chat prompts");
         assert_eq!(pick("I keep it"), None, "only at the start");
+    }
+
+    #[test]
+    fn the_retired_notes_placeholder_fills_in_nothing() {
+        let vars = Vars { text: "a {notes} b", ..Vars::default() };
+        assert_eq!(render("Notes: {notes}. {text}", &vars), "Notes: . a {notes} b", "only the template's own");
     }
 }

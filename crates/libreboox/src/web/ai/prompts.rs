@@ -17,13 +17,13 @@
 use askama::Template;
 use oc_kit::ui::{Html, Icon};
 
-use super::{Draft, PLACEHOLDERS, PLACEHOLDERS_ENGRAM};
+use super::{Draft, PLACEHOLDERS};
 use crate::ai::prompt::{self, EDITABLE, Source, Vars};
 use crate::ai::seen::{self, Kind};
 use crate::app::AppState;
 use crate::boox::ai::{bookparse, minutes, translate};
 use crate::error::Error;
-use crate::settings::{AiSettings, Prompt, PromptKind};
+use crate::settings::{AiSettings, Prompt};
 use crate::web::integrations::{badge, utc};
 
 /// The sample values a preview is rendered with.
@@ -33,7 +33,6 @@ pub(super) const SAMPLE: Vars<'static> = Vars {
     text: "It is a truth universally acknowledged…",
     lang: "de",
     words: 300,
-    notes: "[1] On first impressions\nFirst impressions mislead; Austen's title said so first.",
 };
 /// The sample language, as the tablet sends it.
 const SAMPLE_LANG: &str = "de";
@@ -99,8 +98,6 @@ struct OwnRow {
     draft_template: String,
     /// Why the Edit was refused.
     error: Option<Html>,
-    /// What answers it, for a prompt engram answers or keeps; `None` for the chat model.
-    kind: Option<&'static str>,
 }
 
 struct SeenRow {
@@ -131,10 +128,6 @@ pub(super) struct PromptsView {
     placeholders: &'static str,
     sample: String,
     errors: Vec<(String, String)>,
-    /// engram is set up: the kind choice is offered.
-    engram_on: bool,
-    /// The kind of a refused add form.
-    add_kind: PromptKind,
 }
 
 impl PromptsView {
@@ -213,19 +206,7 @@ pub(super) fn own_row(p: &Prompt, d: &Draft) -> Html {
         draft_scene: draft.map_or_else(|| p.scene.clone(), |f| f.scene.clone()),
         draft_template: draft.map_or_else(|| p.template.clone(), |f| f.template.clone()),
         error: error(&d.errors, &format!("prompt-{}", p.name)),
-        kind: kind_label(p.kind),
     })
-}
-
-/// What answers a prompt of `kind`, for its row; `None` for the chat model.
-fn kind_label(kind: PromptKind) -> Option<&'static str> {
-    match kind {
-        PromptKind::Model => None,
-        PromptKind::EngramAsk => Some("Answered by engram from your notes; the template is not used."),
-        PromptKind::EngramKeep => Some(
-            "Keeps the text after its title (or the last answer, or a highlight) in engram; the template is not used.",
-        ),
-    }
 }
 
 /// What a request naming `name` (or of chat type `cluster`) is answered with, in words.
@@ -344,9 +325,7 @@ pub(super) async fn view(st: &AppState, ai: &AiSettings, d: &Draft) -> Result<Pr
         actions: actions(&seen_actions),
         add_preview: preview(&add_template),
         add_template,
-        placeholders: if ai.engram.is_some() { PLACEHOLDERS_ENGRAM } else { PLACEHOLDERS },
-        engram_on: ai.engram.is_some(),
-        add_kind: add.map(|f| f.kind).unwrap_or_default(),
+        placeholders: PLACEHOLDERS,
         sample: format!(
             "Previews use: {{author}} {}, {{book}} {}, {{text}} {}, {{lang}} {}, {{words}} {}.",
             SAMPLE.author, SAMPLE.book, SAMPLE.text, SAMPLE.lang, SAMPLE.words
