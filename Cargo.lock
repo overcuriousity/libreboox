@@ -2131,7 +2131,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libreboox"
-version = "2026.12.26"
+version = "2026.12.27"
 dependencies = [
  "aes 0.9.4",
  "askama",
