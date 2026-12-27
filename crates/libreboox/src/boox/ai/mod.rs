@@ -9,7 +9,7 @@
 //! `service/asr` or `bookparse` stays refused.
 //!
 //! [`handle`] is the only registration point. Before a feature runs it:
-//! 1. checks the device bearer ([`device`]), except for the four [`open_route`]s (`modelConfig`,
+//! 1. checks the device bearer ([`device`]), except for the six [`open_route`]s (`modelConfig`,
 //!    `ai/prompt/list`, the files upload with its own key, the transcription result URL): a missing or wrong bearer
 //!    is a `401` envelope and nothing is read;
 //! 2. refuses a body whose declared length is over the feature's [`LIMITS`] entry with a `413`
@@ -52,6 +52,7 @@ pub mod bookparse;
 pub mod chat;
 pub mod conversations;
 pub mod lists;
+pub mod live;
 pub mod minutes;
 pub mod ocr;
 pub mod reading;
@@ -154,6 +155,7 @@ pub const ROUTES: &[(&str, &str, Handler)] = &[
     ("GET", "/service/ai/meetings/queryMinutes", Handler::Minutes),
     ("POST", "/service/ai/meetings/minutes", Handler::Minutes),
     ("GET", "/service/asr/languages", Handler::Asr),
+    ("GET", "/service/asr/token", Handler::Asr),
     ("POST", "/service/asr/createTask", Handler::Asr),
     ("POST", "/service/asr/getTask", Handler::Asr),
     ("GET", "/service/asr/result/{id}", Handler::Asr),
@@ -187,10 +189,18 @@ pub fn owns(method: &Method, key: &str) -> Option<Handler> {
 /// The routes that take no device bearer: the model and prompt lists (R§3; ksync's
 /// `getModelList(page, pageSize)` and `getPromptList(page, pageSize, scene)` send no token, and a
 /// refused prompt list leaves the tablet without a permission, so every question is turned down
-/// as "Insufficient remaining quota"), the files upload (it checks the raw files key, R§6.2) and
-/// the transcription result (an unguessable 128-bit id, R§9b).
+/// as "Insufficient remaining quota"), the files upload (it checks the raw files key, R§6.2) the transcription result (an unguessable 128-bit id, R§9b), and what dictation asks for before it
+/// connects (the speech service sends no token; neither answer is secret, see `live`).
 pub fn open_route(pattern: &str) -> bool {
-    matches!(pattern, "/service/ai/modelConfig" | "/ai/prompt/list" | FILES | "/service/asr/result/{id}")
+    matches!(
+        pattern,
+        "/service/ai/modelConfig"
+            | "/ai/prompt/list"
+            | FILES
+            | "/service/asr/result/{id}"
+            | "/service/asr/languages"
+            | "/service/asr/token"
+    )
 }
 
 /// Segment `n` of `key` (0 is the first after the leading `/`), percent-decoded; `None` if absent

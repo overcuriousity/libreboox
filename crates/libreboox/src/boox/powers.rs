@@ -22,7 +22,9 @@ const DEFAULTS: [(&str, &str); 2] = [("GPT", "chatgptGPT"), ("readerAiAssistant"
 /// asks with tag `FY` and gates the ONYX engine (Volcengine, libreboox's `service/translate*`) on
 /// target `feishuFY` (`TranslationProvider.toTarget`, proven from the vendor code). Bing, Google and
 /// Baidu call their providers directly and are not enabled here.
-const TAGGED: [(&str, &str); 1] = [("FY", "feishuFY")];
+/// Speech recognition asks with tag `NLP`; every engine is gated on target `onyxNLP`
+/// (`SpeechRecProvider.getQuotaTarget`, proven).
+const TAGGED: [(&str, &str); 2] = [("FY", "feishuFY"), ("NLP", "onyxNLP")];
 
 /// Whether `powers::handle` answers this method and (API-relative) path.
 pub fn owns(method: &Method, path: &str) -> bool {

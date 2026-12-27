@@ -172,6 +172,16 @@ async fn translation_tag_enables_the_onyx_engine() {
 }
 
 #[tokio::test]
+async fn speech_tag_enables_dictation() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let t = token_of(&h).await;
+    let f = form(&[("model", "Go103"), ("tag", "NLP")]);
+    let (_, b) = send(&h, get("/api/1/userPowers/useinfo").post().bearer(&t).form(f)).await;
+    assert_eq!(targets(&b), ["chatgptGPT", "normalReaderAiAssistant", "onyxNLP"]);
+}
+
+#[tokio::test]
 async fn update_and_uselimit_echo_beans() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness(dir.path()).await;

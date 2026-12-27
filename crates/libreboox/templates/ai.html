@@ -28,7 +28,7 @@
   <section id="ai-features" class="oc-stack" aria-labelledby="ai-features-head">
   {%- block features %}
     <h2 class="oc-text-section" id="ai-features-head">Models per feature</h2>
-    <p class="oc-secondary">Answers the features without a model picker on the tablet: the reading assistant, translation, book summary, meeting minutes and transcription. The chat model is also the tablet's chat while no model is listed under Models on the tablet.</p>
+    <p class="oc-secondary">Answers the features without a model picker on the tablet: the reading assistant, translation, book summary, meeting minutes, and transcription with dictation. The chat model is also the tablet's chat while no model is listed under Models on the tablet.</p>
     {%- if endpoints.is_empty() %}
     {%- if let Some(e) = self.err("models") %}{{ e }}{% endif %}
     <div class="oc-empty"><p>Add an endpoint first.</p></div>

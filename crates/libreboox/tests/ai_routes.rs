@@ -54,6 +54,7 @@ const OWNED: &[(&str, &str, u16, &str)] = &[
     ("GET", "/api/v2/service/ai/meetings/queryMinutes", 404, "refused"),
     ("POST", "/api/v2/service/ai/meetings/minutes", 404, "refused"),
     ("GET", "/api/1/service/asr/languages", 404, "refused"),
+    ("GET", "/api/1/service/asr/token", 404, "refused"),
     ("POST", "/api/1/service/asr/createTask", 404, "refused"),
     ("POST", "/api/1/service/asr/getTask", 404, "refused"),
     ("GET", "/api/1/service/asr/result/5e3a91c0aa", 404, "refused"),
@@ -87,7 +88,6 @@ async fn stubs_answer_as_today() {
     let extra: &[(&str, &str, u16, &str)] = &[
         // Not owned: refused as before.
         ("POST", "/api/1/service/ai/meetings/push", 404, "refused"),
-        ("GET", "/api/1/service/asr/token", 404, "refused"),
         ("GET", "/api/1/service/volc/speech/LanguageSupport", 404, "refused"),
         ("HEAD", "/api/v2/service/ai/modelConfig", 404, "refused"),
     ];
@@ -135,6 +135,8 @@ async fn ai_routes_need_the_device_bearer() {
             "/api/v2/service/ai/modelConfig",
             "/api/1/ai/prompt/list",
             "/compatible-mode/v1/files",
+            "/api/1/service/asr/languages",
+            "/api/1/service/asr/token",
             "/api/1/service/asr/result/5e3a91c0aa"
         ]
     );

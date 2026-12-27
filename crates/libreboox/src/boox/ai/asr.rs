@@ -6,7 +6,8 @@
 //! at once and nothing is fetched). A background job (`ai::jobs`) reads it (`oss::read_own`) only
 //! once it holds an upstream permit, and transcribes it through the owner's `audio/transcriptions`;
 //! at most [`QUEUE_MAX`] transcription jobs wait or run, so queued tasks hold no audio in memory.
-//! Without `FileUrl` the tablet asks for live dictation, which is not available. `getTask` reports the job as `ONGOING`, `COMPLETED` or `FAILED` (the job's sentence in the
+//! Without `FileUrl` the tablet asks for live meeting transcription (notes app, cluster language `zh`
+//! only), which is not available; dictation is `live`. `getTask` reports the job as `ONGOING`, `COMPLETED` or `FAILED` (the job's sentence in the
 //! envelope's `message`); when completed, its `result.transcription` is the result URL.
 //!
 //! The result URL takes no device bearer (the tablet fetches it as a plain URL): it answers only a
@@ -32,15 +33,39 @@ use crate::app::AppState;
 use crate::boox::oss;
 use crate::settings::Feature;
 
-/// The languages the recorder offers (R§9b: CN, EN, JA, KO, YUE, MULTI).
+/// Lets the endpoint detect the language.
+const ANY_LANGUAGE: &str = "multilingual";
+/// The languages live dictation offers (`LoadLangListRequest`, the only caller, takes any list;
+/// the tablet translates the names it knows and starts with `en`): code and name.
 const LANGUAGES: &[(&str, &str)] = &[
-    ("cn", "Chinese"),
+    (ANY_LANGUAGE, "Automatic"),
     ("en", "English"),
-    ("ja", "Japanese"),
-    ("ko", "Korean"),
-    ("yue", "Cantonese"),
-    ("multilingual", "Multilingual"),
+    ("de", "Deutsch"),
+    ("fr", "Français"),
+    ("es", "Español"),
+    ("it", "Italiano"),
+    ("pt", "Português"),
+    ("nl", "Nederlands"),
+    ("pl", "Polski"),
+    ("cs", "Čeština"),
+    ("da", "Dansk"),
+    ("sv", "Svenska"),
+    ("fi", "Suomi"),
+    ("hu", "Magyar"),
+    ("el", "Ελληνικά"),
+    ("tr", "Türkçe"),
+    ("uk", "Українська"),
+    ("ru", "Русский"),
+    ("ar", "العربية"),
+    ("vi", "Tiếng Việt"),
+    ("th", "ไทย"),
+    ("zh", "中文"),
+    ("ja", "日本語"),
+    ("ko", "한국어"),
 ];
+/// What precedes the language in an `appKey`: the live connection names its app key only, so each
+/// language has its own.
+const APP_KEY: &str = "libreboox-";
 
 /// The sample rate of a PCM recording when the tablet names none.
 const DEFAULT_RATE: u32 = 16_000;
@@ -54,6 +79,7 @@ const MSG_UNKNOWN_TASK: &str = "The transcription task is not known.";
 pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
     match (req.method().clone(), key) {
         (Method::GET, "/service/asr/languages") => languages(st, req.uri().path()).await,
+        (Method::GET, "/service/asr/token") => super::live::token(st, req.uri().path()).await,
         (Method::POST, "/service/asr/createTask") => create(st, req).await,
         (Method::POST, "/service/asr/getTask") => get(st, req).await,
         (Method::GET, _) => result(st, key, req.uri().path()).await,
@@ -62,7 +88,10 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
 }
 
 /// Whether transcription is set up; `Err` with the answer when it cannot be told.
-async fn set_up(st: &AppState, route: &str) -> Result<Option<(crate::ai::client::Upstream, String)>, Response> {
+pub(super) async fn set_up(
+    st: &AppState,
+    route: &str,
+) -> Result<Option<(crate::ai::client::Upstream, String)>, Response> {
     crate::ai::upstream(st, Feature::Transcription).await.map_err(|e| internal(route, error_kind(&e)))
 }
 
@@ -73,7 +102,7 @@ async fn languages(st: &AppState, path: &str) -> Response {
         Err(res) => return res,
     }
     let list: Vec<Value> =
-        LANGUAGES.iter().map(|(l, n)| json!({"appKey": "libreboox", "language": l, "name": n})).collect();
+        LANGUAGES.iter().map(|(l, n)| json!({"appKey": format!("{APP_KEY}{l}"), "language": l, "name": n})).collect();
     ok(Value::Array(list))
 }
 
@@ -132,6 +161,12 @@ fn upstream_language(source: &str) -> Option<&'static str> {
     }
 }
 
+/// The upstream `language` for the app key of a live connection; `None` lets the endpoint detect it.
+pub(super) fn app_key_language(app_key: &str) -> Option<&'static str> {
+    let code = app_key.strip_prefix(APP_KEY)?;
+    LANGUAGES.iter().map(|(l, _)| *l).find(|l| *l == code && *l != ANY_LANGUAGE)
+}
+
 /// A file name extension: 1 to 8 ASCII letters or digits, lowercased.
 fn extension(s: &str) -> Option<String> {
     let s = s.trim().trim_start_matches('.');
@@ -147,7 +182,7 @@ fn url_extension(url: &str) -> Option<String> {
 
 /// 16-bit mono little-endian PCM wrapped in place in a WAV (RIFF) header at `rate` samples per
 /// second (the samples are moved, not copied into a second buffer).
-fn wav(mut pcm: Vec<u8>, rate: u32) -> Vec<u8> {
+pub(super) fn wav(mut pcm: Vec<u8>, rate: u32) -> Vec<u8> {
     let len = u32::try_from(pcm.len()).unwrap_or(u32::MAX - 36);
     let mut header = Vec::with_capacity(44);
     header.extend_from_slice(b"RIFF");

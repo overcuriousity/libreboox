@@ -37,6 +37,8 @@ pub enum Route {
     /// one root route (`/compatible-mode/v1/files`).
     Ai(String),
     Blip,
+    /// The live dictation WebSocket ([`ai::live`]).
+    Speech,
     Oss,
     LogSink,
     TemplateHub,
@@ -197,8 +199,8 @@ const TABLE: &[(Scope, Match, Category)] = &[
     (Api, Under("/mottos"), Refused),
     (Api, Under("/poetries"), Refused),
     // AI / Assistant, meeting minutes, book parsing, speech recognition: the paths `ai::owns` takes
-    // are answered there (spec §6.2.5); everything else below these stays refused (live speech,
-    // meeting push, `service/volc`: spec §6.7).
+    // are answered there (spec §6.2.5); everything else below these stays refused (meeting push,
+    // `service/volc`: spec §6.7).
     (Api, Under("/service/ai"), Refused),
     (Api, Is("/ai/prompt/list"), Refused),
     (Api, Under("/bookparse"), Refused),
@@ -288,6 +290,9 @@ pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> R
     }
     if under(path, "/sink/log") {
         return Route::LogSink;
+    }
+    if under(path, ai::live::PATH) {
+        return Route::Speech;
     }
     if under(path, "/replicate") {
         return Route::Blip;
@@ -476,7 +481,9 @@ fn host_allowed(req: &Request, dep: &Deployment) -> bool {
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .or_else(|| req.uri().authority().map(|a| a.as_str()));
-    host.is_some_and(|h| dep.host_allowed(h))
+    // A client may name the scheme's own port (the speech engine is a native library, not OkHttp).
+    let default_port = if dep.secure { ":443" } else { ":80" };
+    host.is_some_and(|h| dep.host_allowed(h) || h.strip_suffix(default_port).is_some_and(|h| dep.host_allowed(h)))
 }
 
 async fn handle(st: &AppState, route: Route, req: Request) -> Response {
@@ -490,6 +497,7 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
         Route::Account(path) => account::handle(st, &path, req).await,
         Route::Ai(key) => ai::handle(st, &key, req).await,
         Route::Blip => blip::handle(st, req).await,
+        Route::Speech => ai::live::handle(st, req).await,
         Route::Oss => oss::handle(st, req).await,
         Route::TemplateHub => templates::hub(st, req.method(), req.headers()).await,
         Route::TemplateFile(name) => templates::file(st, req.method(), &name).await,
@@ -583,6 +591,8 @@ mod tests {
             (Method::GET, "/templates/files/dots.pdf", None, Route::TemplateFile("dots.pdf".into())),
             (Method::GET, "/templates/hubx", None, Route::Unknown),
             (Method::GET, "/replicate", None, Route::Blip),
+            (Method::GET, "/replicate/speech/key", None, Route::Speech),
+            (Method::GET, "/replicate/speechx", None, Route::Blip),
             (Method::GET, "/libreboox-abc", None, Route::Oss),
             (Method::GET, "/libreboox-abc/q_abc/x", None, Route::Oss),
             (Method::GET, "/libreboox-abcd", None, Route::Unknown),
@@ -593,7 +603,7 @@ mod tests {
             // The AI routes (Task A4): what `ai::owns` takes, before the table.
             (Method::POST, "/api/1/service/sendMessageWithStream", None, ai_("/service/sendMessageWithStream")),
             (Method::POST, "/api/1/service/ai/meetings/push", None, Route::Refused),
-            (Method::GET, "/api/1/service/asr/token", None, Route::Refused),
+            (Method::GET, "/api/1/service/asr/token", None, ai_("/service/asr/token")),
             (Method::GET, "/api/v2/users/anonymousId", None, ai_("/users/anonymousId")),
             (Method::POST, "/api/v2/users/anonymousId", None, a("/users/anonymousId")),
             (

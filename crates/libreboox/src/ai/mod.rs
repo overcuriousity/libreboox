@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod ocr;
 pub mod prompt;
 pub mod seen;
+pub mod speech;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};

@@ -72,25 +72,6 @@ async fn result(h: &AiHarness, id: &str) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn languages_six_entries() {
-    let dir = tempfile::tempdir().unwrap();
-    let fake = FakeAi::start();
-    let h = AiHarness::new(dir.path(), Some(&fake)).await;
-    let (s, _, b) = h.call(Method::GET, "/api/1/service/asr/languages", true, None, Body::empty()).await;
-    assert_eq!(s, StatusCode::OK);
-    let v: Value = serde_json::from_slice(&b).unwrap();
-    let e = |l: &str, n: &str| json!({"appKey": "libreboox", "language": l, "name": n});
-    assert_eq!(
-        v,
-        json!({"code": 0, "result_code": 0, "message": "", "data": [
-            e("cn", "Chinese"), e("en", "English"), e("ja", "Japanese"),
-            e("ko", "Korean"), e("yue", "Cantonese"), e("multilingual", "Multilingual"),
-        ]})
-    );
-    assert!(fake.calls().is_empty());
-}
-
-#[tokio::test]
 async fn file_task_completes_with_result_url() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeAi::start();

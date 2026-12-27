@@ -205,6 +205,8 @@ pub fn ai_key_id(endpoint: &str) -> String {
 pub const AI_KEY: &str = "ai:api-key";
 /// The secret-table id of the key the tablet uploads books with (`/compatible-mode/v1/files`).
 pub const AI_FILES_KEY: &str = "ai:files-key";
+/// The secret-table id of the key that signs live dictation tokens (never leaves the server).
+pub const AI_SPEECH_KEY: &str = "ai:speech-key";
 
 /// A WebDAV directory whose books are mirrored into the library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

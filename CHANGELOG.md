@@ -6,6 +6,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ### Added
 
+- **Dictation**: the microphone key of the BOOX keyboard works with your **Transcription** model. The tablet streams the microphone to libreboox and gets the text back while you speak; no third party is involved. It needs nothing but the model, chosen under **Integrations**, **AI**; pick your language on the tablet, which starts with English. Built from the vendor code and the speech engine's public protocol; not confirmed on a tablet yet. See the guide, section 13.
 - **Page OCR** (**Integrations**, **AI**, **Page OCR**): online recognition in the tablet's reader is answered by Tesseract on your server. Install Tesseract with the languages of your books, tick them, and Save; until then it stays off. No AI endpoint is involved, pages go to no other service, and each image is deleted once it is read. Built from the vendor code; not confirmed on a tablet yet. See the guide, section 13.
 
 ## [2026.12.27] - 2026-12-24
