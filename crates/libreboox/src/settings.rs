@@ -295,6 +295,7 @@ pub struct Integrations {
     pub ai: AiSettings,
     pub library: LibrarySettings,
     pub filter: FilterSettings,
+    pub share: ShareSettings,
 }
 
 /// What the companion's DNS filter blocks besides libreboox's own block list.
@@ -305,6 +306,17 @@ pub struct FilterSettings {
     /// both block the name and its subdomains.
     pub custom: Vec<String>,
 }
+
+/// Where the QR codes that NeoReader shows point.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShareSettings {
+    /// The bitvault that takes the shared files; none: libreboox serves them itself.
+    pub bitvault: Option<Url>,
+}
+
+/// The secret id of that bitvault's uploader password.
+pub const BITVAULT_PASSWORD: &str = "share:bitvault";
 
 /// Most custom filter entries accepted.
 pub const MAX_FILTER_ENTRIES: usize = 500;
@@ -339,6 +351,7 @@ pub const K_NEXTCLOUD: &str = "nextcloud";
 const K_AI: &str = "ai";
 const K_LIBRARY: &str = "library";
 const K_FILTER: &str = "filter";
+const K_SHARE: &str = "share";
 /// Present once [`Settings::load`] has looked for the 2026.12.6 key ([`AI_KEY`]) to copy.
 const K_AI_KEY_CHECKED: &str = "ai_legacy_key_checked";
 /// The secret id of the engram integration's API token (2026.12.25 and 2026.12.26); deleted on load.
@@ -395,6 +408,8 @@ pub enum Field {
     LibraryInterval,
     /// A custom filter entry is not a host name, or there are too many.
     FilterEntry,
+    /// The bitvault address is not http or https, or plain http outside the local network.
+    BitvaultUrl,
 }
 
 fn invalid(field: Field, msg: String) -> Error {
@@ -468,6 +483,14 @@ impl Integrations {
         // Only a changed list is checked: a stored row that no longer validates never blocks other saves.
         if self.filter != old.filter {
             self.filter.validate()?;
+        }
+        if let Some(u) = self.share.bitvault.as_ref().filter(|_| self.share != old.share) {
+            let why = match u.scheme() {
+                _ if !is_http(u) => "The bitvault address must be http or https.",
+                "http" if !is_local_host(u) => "The bitvault address must use https outside the local network.",
+                _ => return Ok(()),
+            };
+            return Err(invalid(Field::BitvaultUrl, why.into()));
         }
         Ok(())
     }
@@ -808,6 +831,7 @@ impl Settings {
             ai,
             library: decode(&rows, K_LIBRARY, &mut bad).unwrap_or_default(),
             filter: decode(&rows, K_FILTER, &mut bad).unwrap_or_default(),
+            share: decode(&rows, K_SHARE, &mut bad).unwrap_or_default(),
         };
         Ok(Self(Arc::new(Inner {
             current: RwLock::new(Arc::new(integ)),
@@ -851,6 +875,7 @@ impl Settings {
         put(K_AI, old.ai != next.ai, serde_json::to_string(&next.ai))?;
         put(K_LIBRARY, old.library != next.library, serde_json::to_string(&next.library))?;
         put(K_FILTER, old.filter != next.filter, serde_json::to_string(&next.filter))?;
+        put(K_SHARE, old.share != next.share, serde_json::to_string(&next.share))?;
         let (this, store, now) = (self.clone(), store.clone(), (store.clock)());
         tokio::spawn(async move {
             let _guard = guard;

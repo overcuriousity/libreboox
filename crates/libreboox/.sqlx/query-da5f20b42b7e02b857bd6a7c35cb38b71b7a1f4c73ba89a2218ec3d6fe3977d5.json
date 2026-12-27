@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "UPDATE blob SET key = ?1 WHERE key = ?2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 2
+    },
+    "nullable": []
+  },
+  "hash": "da5f20b42b7e02b857bd6a7c35cb38b71b7a1f4c73ba89a2218ec3d6fe3977d5"
+}
