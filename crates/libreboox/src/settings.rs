@@ -438,7 +438,7 @@ fn is_http(u: &Url) -> bool {
 
 /// A host on the owner's own network: loopback, private or link-local addresses, `localhost`, a
 /// single-label name, or a name under `.lan`, `.local`, `.home.arpa` or `.internal`.
-fn is_local_host(u: &Url) -> bool {
+pub(crate) fn is_local_host(u: &Url) -> bool {
     match u.host() {
         Some(url::Host::Ipv4(a)) => a.is_loopback() || a.is_private() || a.is_link_local(),
         Some(url::Host::Ipv6(a)) => a.is_loopback() || a.is_unique_local() || a.is_unicast_link_local(),

@@ -615,6 +615,7 @@ If your libreboox is not reachable from outside, use a [bitvault](https://github
 
 - Unlisted pastes are not encrypted: whoever runs or administers that bitvault can read the file.
 - Its settings must offer `unlisted` pastes and an expiry of 24 hours. Saving checks this.
+- Any address that opens it in a browser will do: libreboox adds `https://` and drops the path. If something is wrong, the message under the field says what, for example that there is no server with that name.
 - When bitvault does not answer, sharing fails on the tablet. libreboox never makes a link of its own instead.
 
 ## 17. Sending files to the tablet

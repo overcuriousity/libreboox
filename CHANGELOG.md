@@ -4,6 +4,14 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+### Changed
+
+- **Sharing**: the bitvault address is marked as optional and corrected when you save: a missing `https://` is added, a pasted page is cut to the start page, and a redirect on the same host is followed.
+
+### Fixed
+
+- **Sharing**: "bitvault did not answer" named no cause. The message now stays on the page and tells apart a name that does not exist, a refused connection, a timeout, a certificate that is not accepted, and a server that is not a bitvault.
+
 ## [2026.12.29] - 2026-12-27
 
 ### Fixed
