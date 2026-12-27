@@ -79,3 +79,12 @@ libreboox puts a sentence in the answer's `message` (and, for a book summary, in
 | `POST service/asr/createTask` | The `/api/1/` base (inferred); PCM framing: 16-bit mono WAV (guess). | "Transcribe" on a saved recording creates a task. Live dictation still says it is unavailable. | `/service/asr/createTask` | not reachable (see the languages row). |
 | `POST service/asr/getTask` | `taskStatus` values `ONGOING`, `COMPLETED`, `FAILED` (inferred). | The tablet polls until done. | `/service/asr/getTask` | not reachable (see the languages row). |
 | `GET service/asr/result/{id}` | Fetched without a token is accepted (guess). | Timed paragraphs show. | `/service/asr/result/{id}` | not reachable (see the languages row). |
+
+## Page OCR
+
+| Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
+|---|---|---|---|---|
+| `pageOcr` document (Sync Gateway), key `feishuPageOCR` | The channel and the other fields (inferred, as for `aliyunAI`). | With a language ticked and the tablet synced, start **Online Recognition** on a scanned page. If no `service/ocr` arrives, the tablet did not find the document. | | |
+| `POST service/ocr` | The answer's shape (proven from the vendor code). | The recognised text can be selected, the marks lie on the words, words and lines are separated by one space, umlauts are right. | `/service/ocr` | |
+| `POST service/ocr`, a crop | Same route as a page (proven from the vendor code). | OCR of a cropped part. | `/service/ocr` | |
+| `POST service/ocr`, code `100004` | The tablet shows `message` (guess). | Untick every language, do not sync, and try again. Note the text shown. | `/service/ocr` | |

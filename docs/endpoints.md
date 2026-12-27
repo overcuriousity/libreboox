@@ -146,13 +146,18 @@ Not set up (no endpoint, or the feature's model empty): chat, reading, translati
 
 The research these rest on is static. "tablet: pending" stays until [the tablet checklist](qualification/phase3-ai-checklist.md) confirms the shapes.
 
-### OCR and live speech (research)
+### Page OCR
+
+| What | Endpoints | Today |
+|---|---|---|
+| Online OCR in the reader (Volcengine-shaped, via the main API) | `POST service/ocr`, `POST service/ocr/file` | done (tablet: pending): Tesseract on this server, in the languages the owner ticked. The `pageOcr` document in Sync Gateway makes the tablet choose this engine. No language ticked: code `100004`, "OCR is not set up in libreboox."; a page that cannot be read: `-1`, "libreboox could not read the page." |
+
+### Live speech (research)
 
 The firmware calls these engines directly or with a token from Onyx. Phase 5 finds out per engine whether its address or credentials come from the server. If they do, libreboox answers with an address on itself and translates to the owner's endpoint; if not, the feature stays off. Until then no token for a third party is ever issued.
 
 | What | Endpoints | Today | Phase |
 |---|---|---|---|
-| Cloud OCR (Volcengine-shaped, via the main API) | `POST service/ocr/file`, `POST service/ocr` | 501, recorded as unknown | planned, phase 5 |
 | Token for live speech recognition | `GET service/asr/token` | 404, recorded as refused | planned, phase 5 |
 | Languages of live speech recognition | `GET service/volc/speech/LanguageSupport` | 404, recorded as refused | planned, phase 5 |
 
@@ -254,12 +259,12 @@ Owner's options: don't sign in (the design's choice); books from WebDAV director
 
 ## Totals
 
-Every row of `inventory.tsv` is in exactly one category, in its `category` column. Method: rows whose path libreboox answers today (the route tables in `crates/libreboox/src/boox/` and `boox/ai/`) are `replaced`; the rest by interface, and by path where an interface is split: the engine token and OCR calls `planned:5`, third-party SDKs and engines `kept:third-party`, stores `kept:store`, cloud-storage and calendar providers `kept:user-chosen`, firmware, app updates, MyScript, dictionaries, fonts and screensavers `kept:vendor`, everything else `blocked`. Count with `cut -f5 docs/endpoints/inventory.tsv | sort | uniq -c`.
+Every row of `inventory.tsv` is in exactly one category, in its `category` column. Method: rows whose path libreboox answers today (the route tables in `crates/libreboox/src/boox/` and `boox/ai/`) are `replaced`; the rest by interface, and by path where an interface is split: the engine token calls `planned:5`, third-party SDKs and engines `kept:third-party`, stores `kept:store`, cloud-storage and calendar providers `kept:user-chosen`, firmware, app updates, MyScript, dictionaries, fonts and screensavers `kept:vendor`, everything else `blocked`. Count with `cut -f5 docs/endpoints/inventory.tsv | sort | uniq -c`.
 
 | Category | Section | Rows |
 |---|---|---|
-| `replaced` | Replaced by libreboox, done | 48 |
-| `planned:5` | Replaced, planned: engine research | 4 |
+| `replaced` | Replaced by libreboox, done | 50 |
+| `planned:5` | Replaced, planned: engine research | 2 |
 | `blocked` | Not replaced: blocked | 209 |
 | `kept:vendor` | Cannot change: Onyx content and updates | 32 |
 | `kept:third-party` | Cannot change: engines and SDKs | 22 |
@@ -267,4 +272,4 @@ Every row of `inventory.tsv` is in exactly one category, in its `category` colum
 | `kept:user-chosen` | Cannot change: services the owner signs into | 147 |
 | | **All** | **559** |
 
-Of these, 48 rows get a working answer from libreboox today, 279 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 2 are Onyx calls to a URL set at call time, which libreboox never hands out.
+Of these, 50 rows get a working answer from libreboox today, 277 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 2 are Onyx calls to a URL set at call time, which libreboox never hands out.

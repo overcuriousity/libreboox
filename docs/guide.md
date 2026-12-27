@@ -516,7 +516,13 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 
 **Errors on the tablet.** libreboox sends a sentence with every failure: "AI is not set up in libreboox." (code `100004`); "The AI endpoint did not answer.", "The AI endpoint refused the request." or, when it answered HTTP 429, "The AI endpoint is rate-limiting; try again later." (code `100008`). A failed job's sentence goes with its poll too: in the book summary's `errorMessage`, and in the answer's `message` for minutes and transcription, whose answers have no field for it. Whether and where the tablet shows these sentences is not confirmed yet (it may show its own text instead); the job list on the AI page always shows them.
 
-**Stays off:** live dictation, text-to-speech and cloud OCR (phase 5: they call third parties directly); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
+**Stays off:** live dictation and text-to-speech (phase 5: they call third parties directly); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
+
+**Page OCR.** Makes the text of scanned pages selectable in the reader, with Tesseract on your server instead of an AI endpoint.
+- Install Tesseract and the languages of your books on the server, for German and English on Debian or Ubuntu: `sudo apt install tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng`. Then tick them on **Integrations**, **AI**, **Page OCR** and Save. The tablet does not say which language a page is in, so all ticked languages are tried on every page: fewer are faster and more accurate.
+- On the tablet choose **Online Recognition** in the reader's OCR dialog. Its label says "Only Chinese and English"; that is fixed in the app, and the languages you ticked apply. The offline choice in the same dialog runs on the tablet and never asks libreboox.
+- The tablet learns about it with its next sync. One page is read at a time, and a page that takes longer than 50 s fails. Printed text only: Tesseract does not read handwriting.
+- The page image is deleted once it is read, and one left by a cancelled request with a later page, after an hour. The recognised text stays on the tablet; libreboox keeps none.
 
 **Book summary.**
 - The tablet uploads the book to libreboox with its own key, the files key. It is the only secret the tablet gets: libreboox puts it in the `aliyunAI` document in Sync Gateway (in the format the tablet requires, which carries its own key, so treat it as readable; channels of your uid, which every enrolled tablet reads). Revoking a device replaces the key.

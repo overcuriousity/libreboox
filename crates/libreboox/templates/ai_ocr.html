@@ -1,0 +1,22 @@
+<section id="ai-ocr" class="oc-stack" aria-labelledby="ai-ocr-head">
+    <h2 class="oc-text-section" id="ai-ocr-head">Page OCR</h2>
+    <p class="oc-secondary">Answers online recognition in the tablet's reader. Pages are read by Tesseract on this server, without an endpoint, and each image is deleted afterwards.</p>
+    <p>{{ state }}</p>
+    {%- if let Some(p) = problem %}
+    {{ p }}
+    <p class="oc-secondary">On Debian or Ubuntu, for German: <span class="oc-mono">sudo apt install tesseract-ocr tesseract-ocr-deu</span></p>
+    {%- endif %}
+    {%- if !choices.is_empty() %}
+    <form class="oc-form" hx-post="/integrations/ai/ocr" hx-target="#ai-ocr" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+      <fieldset class="lb-plain" aria-describedby="ai-ocr-hint">
+        <legend>Languages of your pages</legend>
+        {%- for c in choices %}
+        <label class="oc-row"><input type="checkbox" name="lang" value="{{ c.name }}"{% if c.checked %} checked{% endif %}> {{ c.name }}{% if c.gone %} (not installed){% endif %}</label>
+        {%- endfor %}
+      </fieldset>
+      <span class="oc-secondary" id="ai-ocr-hint">Tick only what your books use: each further language makes reading slower. None turns it off.</span>
+      {%- if let Some(e) = err %}{{ e }}{% endif %}
+      <div class="oc-form__actions"><button type="submit" class="oc-btn">Save</button></div>
+    </form>
+    {%- endif %}
+</section>

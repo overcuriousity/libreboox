@@ -1,15 +1,19 @@
-//! The `aliyunAI` cloud-config document (R§6.1): where the tablet uploads a book for the summary
-//! (`baseUrl`, libreboox's public base) and the key it sends (`apiKey`, the files key, secret
-//! `ai:files-key`). It is the only secret the tablet gets, by design.
+//! The cloud-config documents: what the tablet's apps look up to pick a service.
 //!
-//! The document `<uid>-cloudconfig-aliyunAI` lives in Sync Gateway, scope `<uid>-MESSAGE` (the
-//! message channel the tablet replicates). The tablet picks it by `msgType` 4, `key` `aliyunAI`,
+//! - `aliyunAI` (R§6.1): where the tablet uploads a book for the summary (`baseUrl`, libreboox's
+//!   public base) and the key it sends (`apiKey`, the files key, secret `ai:files-key`). It is the
+//!   only secret the tablet gets, by design. Looked up by `key`.
+//! - `feishuPageOCR`: the online OCR engine that calls libreboox (`boox::ai::ocr`). Looked up by
+//!   `configType` `pageOcr`; its `key` names the engine, which takes no `content`.
+//!
+//! A document `<uid>-cloudconfig-<key>` lives in Sync Gateway, scope `<uid>-MESSAGE` (the message
+//! channel the tablet replicates). The tablet picks it by `msgType` 4, `key` or `configType`,
 //! `clusterLang` (the cluster's `lang`), `configStatus`/`active` 1 and the newest `updatedAt`
 //! (proven); the other fields and the channel follow the message documents seen so far (inferred).
 //!
 //! Published at start ([`publish_at_start`]), after the owner saves the AI models
-//! ([`publish_soon`]) and after a device revoke rotates the key ([`rotate_key`]). With the book
-//! summary not set up the document is off: `configStatus` 0, `active` 0, `content` `"{}"`.
+//! or the OCR languages ([`publish_soon`]) and after a device revoke rotates the key ([`rotate_key`]). With the book
+//! summary or OCR not set up its document is off: `configStatus` 0, `active` 0, `content` `"{}"`.
 //! Publishing never logs the key, the document or its URL.
 //!
 //! The tablet decrypts every cloud-config `content` before it reads it
@@ -30,9 +34,13 @@ use crate::error::Error;
 use crate::settings::{AI_FILES_KEY, Feature};
 use crate::store::token;
 
-/// The document's `key`.
+/// The book upload document's `key`.
 pub const KEY: &str = "aliyunAI";
-/// The document's `msgType` (cloud config).
+/// The OCR document's `key`: the engine whose calls go to the cluster's main API, so to libreboox.
+pub const OCR_KEY: &str = "feishuPageOCR";
+/// The OCR document's `configType`.
+const OCR_TYPE: &str = "pageOcr";
+/// A document's `msgType` (cloud config).
 pub const MSG_TYPE: i64 = 4;
 /// The first publish at start waits at most this long; then it retries in the background.
 const START_WAIT: Duration = Duration::from_secs(5);
@@ -43,9 +51,9 @@ const RETRY_EVERY: Duration = Duration::from_secs(60);
 /// One publish at a time: each reads the document's revision before it writes.
 static PUBLISHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The document id for installation `uid`.
-pub fn doc_id(uid: &str) -> String {
-    format!("{uid}-cloudconfig-{KEY}")
+/// The id of the document `key` for installation `uid`.
+pub fn doc_id(uid: &str, key: &str) -> String {
+    format!("{uid}-cloudconfig-{key}")
 }
 
 /// The files key, created on first use (43 URL-safe characters).
@@ -136,40 +144,55 @@ pub fn open(sealed: &str) -> Option<String> {
     Some(text.trim_end_matches(' ').to_owned())
 }
 
-/// The document as it should be now, without times; `content` still plain.
-async fn document(st: &AppState) -> Result<Value, Error> {
+/// The document `key` as it should be now, without times; `content` still plain.
+async fn document(st: &AppState, key: &str) -> Result<Value, Error> {
     let uid = st.store.uid().to_owned();
     let lang = crate::boox::cluster::cluster(&st.cfg, &uid, &st.store.bucket())["lang"].clone();
-    let (on, content) = if set_up(st) {
+    let (on, content) = if key == OCR_KEY {
+        (i64::from(!st.settings.current().ai.ocr.is_empty()), "{}".to_owned())
+    } else if set_up(st) {
         let base = format!("{}/", st.cfg.base());
         (1, json!({"baseUrl": base, "apiKey": files_key(st).await?}).to_string())
     } else {
         (0, "{}".to_owned())
     };
-    let id = doc_id(&uid);
-    Ok(json!({
+    let id = doc_id(&uid, key);
+    let mut doc = json!({
         "user": uid,
         "dbId": format!("{uid}-MESSAGE"),
         "uniqueId": id,
         "msgType": MSG_TYPE,
-        "key": KEY,
+        "key": key,
         "clusterLang": lang,
         "configStatus": on,
         "active": on,
         "content": content,
-    }))
+    });
+    if key == OCR_KEY {
+        doc["configType"] = json!(OCR_TYPE);
+    }
+    Ok(doc)
 }
 
-/// Writes the document unless Sync Gateway already holds the same one (then `updatedAt` stays).
+/// Writes each document unless Sync Gateway already holds the same one (then its `updatedAt` stays).
 pub async fn publish(st: &AppState) -> Result<(), Error> {
     // A restore is replacing the Gateway documents: writing now would be purged or kept stale.
     if st.backup.is_restoring() {
         return Ok(());
     }
     let _one = PUBLISHING.lock().await;
-    let mut doc = document(st).await?;
-    let id = doc_id(st.store.uid());
+    publish_one(st, KEY).await?;
+    publish_one(st, OCR_KEY).await
+}
+
+async fn publish_one(st: &AppState, key: &str) -> Result<(), Error> {
+    let mut doc = document(st, key).await?;
+    let id = doc_id(st.store.uid(), key);
     let old = st.gateway.get_doc(&id).await?;
+    // Without OCR there is no document to take back: the tablet finds none either way.
+    if key == OCR_KEY && old.is_none() && doc["active"] == 0 {
+        return Ok(());
+    }
     // `content` is compared as the tablet reads it: each seal is different.
     let same = old.as_ref().is_some_and(|o| {
         doc.as_object().is_some_and(|d| {
@@ -218,7 +241,7 @@ async fn retrying(st: &AppState, first: Duration, every: Duration, retries: u32)
         match publish(st).await {
             Ok(()) => return true,
             Err(e) if tries == retries => {
-                tracing::warn!("Could not publish the book summary settings to the tablet: {e}");
+                tracing::warn!("Could not publish the AI settings to the tablet: {e}");
                 return false;
             }
             Err(_) => {}
@@ -320,7 +343,7 @@ mod tests {
         assert_eq!(doc["createdAt"], updated);
         // The same document again is not rewritten.
         publish(&st).await.unwrap();
-        assert_eq!(fake.doc(&doc_id(&uid)).unwrap()["_rev"], doc["_rev"]);
+        assert_eq!(fake.doc(&doc_id(&uid, KEY)).unwrap()["_rev"], doc["_rev"]);
     }
 
     #[tokio::test]
@@ -329,14 +352,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let st = state(dir.path(), &fake).await;
         publish(&st).await.unwrap();
-        let doc = fake.doc(&doc_id(st.store.uid())).unwrap();
+        let doc = fake.doc(&doc_id(st.store.uid(), KEY)).unwrap();
         assert_eq!((doc["configStatus"].clone(), doc["active"].clone()), (json!(0), json!(0)));
         assert_eq!(content(&doc), json!({}));
         assert_eq!(st.store.secret(AI_FILES_KEY).await.unwrap(), None, "no key without the summary");
         // Set up, then off again: the published document follows, keeping its createdAt.
         set_up_summary(&st).await;
         publish(&st).await.unwrap();
-        let on = fake.doc(&doc_id(st.store.uid())).unwrap();
+        let on = fake.doc(&doc_id(st.store.uid(), KEY)).unwrap();
         assert_eq!(on["active"], 1);
         st.settings
             .update(&st.store, |i| {
@@ -346,10 +369,36 @@ mod tests {
             .await
             .unwrap();
         publish(&st).await.unwrap();
-        let off = fake.doc(&doc_id(st.store.uid())).unwrap();
+        let off = fake.doc(&doc_id(st.store.uid(), KEY)).unwrap();
         assert_eq!((off["configStatus"].clone(), content(&off)), (json!(0), json!({})));
         assert_eq!(off["createdAt"], doc["createdAt"]);
         assert_eq!(off["_rev"], "3-fake");
+    }
+
+    #[tokio::test]
+    async fn the_ocr_document_follows_the_languages() {
+        let fake = FakeGateway::start("neocloud").await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path(), &fake).await;
+        publish(&st).await.unwrap();
+        let id = format!("{}-cloudconfig-feishuPageOCR", st.store.uid());
+        assert!(fake.doc(&id).is_none(), "nothing to take back");
+        st.settings.update(&st.store, |i| i.ai.ocr = vec!["deu".into()]).await.unwrap();
+        publish(&st).await.unwrap();
+        let on = fake.doc(&id).unwrap();
+        assert_eq!((on["msgType"].clone(), on["key"].clone()), (json!(4), json!("feishuPageOCR")));
+        assert_eq!(on["configType"], "pageOcr");
+        assert_eq!((on["configStatus"].clone(), on["active"].clone()), (json!(1), json!(1)));
+        assert_eq!(content(&on), json!({}));
+        // Another language changes nothing for the tablet, and OCR leaves the book upload as it was.
+        st.settings.update(&st.store, |i| i.ai.ocr = vec!["eng".into()]).await.unwrap();
+        publish(&st).await.unwrap();
+        assert_eq!(fake.doc(&id).unwrap()["_rev"], on["_rev"]);
+        assert_eq!(fake.doc(&doc_id(st.store.uid(), KEY)).unwrap()["_rev"], "1-fake");
+        st.settings.update(&st.store, |i| i.ai.ocr.clear()).await.unwrap();
+        publish(&st).await.unwrap();
+        let off = fake.doc(&id).unwrap();
+        assert_eq!((off["configStatus"].clone(), off["active"].clone()), (json!(0), json!(0)));
     }
 
     #[tokio::test]
@@ -368,7 +417,7 @@ mod tests {
         assert_ne!(new, old);
         assert!(!key_matches(&st, &old).await.unwrap());
         assert!(key_matches(&st, &new).await.unwrap());
-        let id = doc_id(st.store.uid());
+        let id = doc_id(st.store.uid(), KEY);
         let start = std::time::Instant::now();
         loop {
             let doc = fake.doc(&id).unwrap();
@@ -397,7 +446,7 @@ mod tests {
         });
         assert!(retrying(&st, Duration::ZERO, Duration::from_millis(50), 10).await);
         heal.await.unwrap();
-        assert_eq!(fake.doc(&doc_id(st.store.uid())).unwrap()["active"], 1);
+        assert_eq!(fake.doc(&doc_id(st.store.uid(), KEY)).unwrap()["active"], 1);
         fake.set_fail(true);
         assert!(!retrying(&st, Duration::ZERO, Duration::from_millis(1), 2).await);
     }

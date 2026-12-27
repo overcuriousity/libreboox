@@ -57,6 +57,8 @@ const OWNED: &[(&str, &str, u16, &str)] = &[
     ("POST", "/api/1/service/asr/createTask", 404, "refused"),
     ("POST", "/api/1/service/asr/getTask", 404, "refused"),
     ("GET", "/api/1/service/asr/result/5e3a91c0aa", 404, "refused"),
+    ("POST", "/api/1/service/ocr", 501, "unknown"),
+    ("POST", "/api/1/service/ocr/file", 501, "unknown"),
 ];
 
 /// Owned routes whose feature is implemented; each feature's own test file covers them.
@@ -74,6 +76,8 @@ const SERVED: &[&str] = &[
     "/api/v2/service/ai/conversation/c1/interrupt",
     "/api/v2/service/ai/conversation/c1/record/r1",
     "/api/v2/users/anonymousId",
+    "/api/1/service/ocr",
+    "/api/1/service/ocr/file",
 ];
 
 #[tokio::test]

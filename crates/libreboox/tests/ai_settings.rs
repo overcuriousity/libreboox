@@ -8,6 +8,7 @@ mod support;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::connect_info::MockConnectInfo;
@@ -1428,4 +1429,55 @@ async fn builtin_prompts_shown_changed_reset_and_previewed() {
 
     let html = h.fragment("/integrations/ai/prompts/preview", &form(&[("template", "On {book} by {author}.")])).await;
     assert!(html.contains("On Pride and Prejudice by Jane Austen.\n\nAnswer in de."), "{html}");
+}
+
+/// A `tesseract` that has German and English.
+fn tesseract(dir: &std::path::Path) -> libreboox::ai::ocr::Runner {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = dir.join("tesseract");
+    std::fs::write(&exe, "#!/bin/sh\nprintf 'List of available languages (3):\\ndeu\\neng\\nosd\\n'\n").unwrap();
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    libreboox::ai::ocr::Runner { exe: exe.into(), limit: Duration::from_secs(20) }
+}
+
+#[tokio::test]
+async fn ocr_languages_are_ticked_and_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.st.ai.set_ocr(tesseract(dir.path()));
+    let html = h.page().await;
+    assert!(html.contains(r#"name="lang" value="deu"> deu"#), "{html}");
+    assert!(!html.contains(r#"value="osd""#), "{html}");
+
+    let html = h.fragment("/integrations/ai/ocr", &form(&[("lang", "deu"), ("lang", "eng"), ("lang", "deu")])).await;
+    assert!(html.contains("Saved."), "{html}");
+    assert!(html.contains(r#"value="deu" checked"#), "{html}");
+    assert_eq!(h.ai().ocr, ["deu", "eng"]);
+
+    // Never an argument of its own, never a path.
+    for bad in ["-psm", "../x", "deu+eng", ""] {
+        let html = h.fragment("/integrations/ai/ocr", &form(&[("lang", bad)])).await;
+        assert!(!html.contains("Saved."), "{bad}: {html}");
+        assert_eq!(h.ai().ocr, ["deu", "eng"], "{bad}");
+    }
+
+    let html = h.fragment("/integrations/ai/ocr", "").await;
+    assert!(html.contains("Off"), "{html}");
+    assert!(h.ai().ocr.is_empty());
+}
+
+#[tokio::test]
+async fn ocr_says_what_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path(), true).await;
+    h.st.ai.set_ocr(tesseract(dir.path()));
+    let html = h.fragment("/integrations/ai/ocr", &form(&[("lang", "fra")])).await;
+    assert!(html.contains("no longer installed"), "{html}");
+    assert!(html.contains(r#"value="fra" checked> fra (not installed)"#), "{html}");
+
+    let gone = libreboox::ai::ocr::Runner { exe: dir.path().join("none").into(), limit: Duration::from_secs(20) };
+    h.st.ai.set_ocr(gone);
+    let html = h.page().await;
+    assert!(html.contains("Tesseract is not installed on this server."), "{html}");
+    assert!(html.contains("apt install tesseract-ocr"), "{html}");
 }

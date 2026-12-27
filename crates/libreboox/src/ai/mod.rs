@@ -10,6 +10,7 @@ pub mod client;
 pub mod cloud_config;
 pub mod extract;
 pub mod jobs;
+pub mod ocr;
 pub mod prompt;
 pub mod seen;
 
@@ -156,6 +157,8 @@ pub struct AiState {
     pub capture: capture::Capture,
     /// Book-summary limits, shared by clones (tests change them after the router is built).
     books: Arc<RwLock<Books>>,
+    /// How Tesseract is started, shared by clones like `books`.
+    ocr: Arc<RwLock<ocr::Runner>>,
     /// The endpoints' model lists and last checks; "Not checked" after a restart.
     pub catalog: ModelCatalog,
     /// Running streams by conversation id, each with the registration's sequence number.
@@ -179,6 +182,7 @@ impl AiState {
             jobs: Arc::new(Semaphore::new(JOBS)),
             capture: capture::Capture::default(),
             books: Arc::new(RwLock::new(Books::default())),
+            ocr: Arc::new(RwLock::new(ocr::Runner::default())),
             catalog: ModelCatalog::default(),
             cancels: Arc::new(Mutex::new((0, HashMap::new()))),
             removed: Arc::new(Mutex::new(HashMap::new())),
@@ -192,6 +196,15 @@ impl AiState {
     /// Replaces the book-summary limits for every clone.
     pub fn set_books(&self, b: Books) {
         *self.books.write().unwrap_or_else(PoisonError::into_inner) = b;
+    }
+
+    pub fn ocr(&self) -> ocr::Runner {
+        self.ocr.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Replaces how Tesseract is started for every clone.
+    pub fn set_ocr(&self, r: ocr::Runner) {
+        *self.ocr.write().unwrap_or_else(PoisonError::into_inner) = r;
     }
 
     /// Registers a running stream of `conversation`; [`AiState::interrupt`] cancels its token until
