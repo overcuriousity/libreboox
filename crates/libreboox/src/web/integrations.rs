@@ -371,6 +371,7 @@ async fn overview(State(st): State<AppState>, ctx: Ctx) -> Result<Response, Erro
         Area { warning: notes_warning, ..line("Notes", "", notes) },
         line("Templates", "/integrations/templates", super::templates::summary(&st).await?),
         Area { badge: Some(super::ai::state_badge(&st)), ..line("AI", "/integrations/ai", String::new()) },
+        line("Send to tablet", "/integrations/send", super::send::summary(&st).await?),
         line("Sharing", "/integrations/sharing", super::sharing::summary(&st)),
         line("Tablet", "/integrations/tablet", tablet_line(&st).await),
     ];

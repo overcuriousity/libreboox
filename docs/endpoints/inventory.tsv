@@ -313,8 +313,8 @@ com.onyx.android.sdk.data.v1.OnyxProductionTestService	GET	api/productionTest/qu
 com.onyx.android.sdk.data.v1.OnyxProductionTestService	POST	api/productionTest	'postTestInfoData'	blocked
 com.onyx.android.sdk.data.v1.OnyxPushService	DELETE	push/message/{id}	'pushRecordDelete'	blocked
 com.onyx.android.sdk.data.v1.OnyxPushService	GET	push/broadcast	'pushBroadcastList'	blocked
-com.onyx.android.sdk.data.v1.OnyxPushService	GET	push/message	'pushRecordList'	blocked
-com.onyx.android.sdk.data.v1.OnyxPushService	POST	push/message/batchDelete	'deleteRecords'	blocked
+com.onyx.android.sdk.data.v1.OnyxPushService	GET	push/message	'pushRecordList'	replaced
+com.onyx.android.sdk.data.v1.OnyxPushService	POST	push/message/batchDelete	'deleteRecords'	replaced
 com.onyx.android.sdk.data.v1.OnyxPushService	POST	push	'pushMessage'	blocked
 com.onyx.android.sdk.data.v1.OnyxPushService	POST	push/saveAndPush	'pushSavingBook'	blocked
 com.onyx.android.sdk.data.v1.OnyxShareService	GET	filedatas/shareFileData	'shareDocument'	blocked

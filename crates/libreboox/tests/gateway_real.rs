@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use libreboox::config::GatewayConfig;
-use libreboox::gateway::{COOKIE_NAME, Client, DocRev, principal};
+use libreboox::gateway::{COOKIE_NAME, Changes, Client, DocRev, principal};
 use reqwest::StatusCode;
 use serde_json::json;
 
@@ -104,6 +104,25 @@ async fn real_gateway_session_roundtrip() {
     assert_eq!(get_db(&http, &a).await, StatusCode::UNAUTHORIZED);
     assert_eq!(get_db(&http, &b).await, StatusCode::UNAUTHORIZED);
     gw.delete_sessions(&principal(&hex(32))).await.unwrap(); // a user that never existed
+}
+
+/// A deleted document reaches the devices that may read it: its tombstone stays in the channel.
+#[tokio::test]
+async fn real_deletion_reaches_the_channel() {
+    if !enabled() {
+        return;
+    }
+    let _serial = SERIAL.lock().await;
+    let uid = format!("q_{}", hex(32));
+    let gw = Client::new(&cfg("neocloud"), &uid).unwrap();
+    let (id, channel) = (hex(32), format!("{uid}-MESSAGE"));
+    gw.put_doc(&id, &json!({"user": uid, "dbId": channel})).await.unwrap();
+    let Changes::Page(_, before) = gw.changes(&channel, "", 10).await.unwrap() else { panic!("too large") };
+    gw.delete_doc(&id).await.unwrap();
+    assert_eq!(gw.get_doc(&id).await.unwrap(), None);
+    let Changes::Page(after, _) = gw.changes(&channel, &before, 10).await.unwrap() else { panic!("too large") };
+    assert!(after.iter().any(|d| d["_deleted"] == true && d["_id"] == *id), "{after:?}");
+    gw.delete_doc(&id).await.unwrap(); // already gone
 }
 
 /// The tablet's path: `users/syncToken` through libreboox stores a grant whose backend session works.

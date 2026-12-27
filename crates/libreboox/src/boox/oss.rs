@@ -270,7 +270,7 @@ fn civil(secs: i64) -> (i32, u8, u8, u8, u8, u8) {
 }
 
 /// `2006-01-02T15:04:05.000Z`, as OSS writes times in XML.
-fn iso_millis(secs: i64) -> String {
+pub(super) fn iso_millis(secs: i64) -> String {
     let (y, mo, d, h, mi, s) = civil(secs);
     format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.000Z")
 }
@@ -394,10 +394,15 @@ async fn serve(st: &AppState, req: Request) -> Result<Response, Fail> {
         return Err(Fail::denied());
     }
     let query = req.uri().query().unwrap_or("");
-    if raw.to_ascii_lowercase().contains("%2f") || (!query.is_empty() && !key.is_empty()) {
+    if raw.to_ascii_lowercase().contains("%2f") {
         return Err(Fail::invalid());
     }
-    authenticate(st, req.method(), req.headers(), &format!("/{bucket}/{key}")).await?;
+    let resource = format!("/{bucket}/{key}");
+    if !query.is_empty() && !key.is_empty() {
+        presigned(st, req.method(), query, &resource).await?;
+    } else {
+        authenticate(st, req.method(), req.headers(), &resource).await?;
+    }
     if key.is_empty() {
         if *req.method() != Method::GET {
             return Err(Fail::new(StatusCode::NOT_IMPLEMENTED, "NotImplemented"));
@@ -442,13 +447,43 @@ async fn authenticate(st: &AppState, method: &Method, h: &HeaderMap, resource: &
         );
         return Err(f);
     }
+    check_signature(&secret, &canonical(method, h, resource), signature)
+}
+
+fn check_signature(secret: &str, signed: &str, signature: &str) -> Result<(), Fail> {
     let mut mac = Hmac::<Sha1>::new_from_slice(secret.as_bytes()).map_err(|e| Fail::unavailable("signing", &e))?;
-    mac.update(canonical(method, h, resource).as_bytes());
+    mac.update(signed.as_bytes());
     let expected = STANDARD.encode(mac.finalize().into_bytes());
     if !constant_time_eq(expected.as_bytes(), signature.as_bytes()) {
         return Err(Fail::new(StatusCode::FORBIDDEN, "SignatureDoesNotMatch"));
     }
     Ok(())
+}
+
+/// A GET whose URL the tablet signed itself (BooxDrop, [`super::push`]): the query holds exactly
+/// `OSSAccessKeyId`, `Expires` (Unix seconds), `Signature` and `security-token`. The signature covers
+/// the method, `Expires` in place of `Date` and the resource with the token; no header is signed. The
+/// same grant as for a signed request must be live, so no URL outlives it.
+async fn presigned(st: &AppState, method: &Method, query: &str, resource: &str) -> Result<(), Fail> {
+    if *method != Method::GET {
+        return Err(Fail::invalid());
+    }
+    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes()).into_owned().collect();
+    let one = |name: &str| pairs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).ok_or_else(Fail::invalid);
+    let (id, expires) = (one("OSSAccessKeyId")?, one("Expires")?);
+    let (signature, token) = (one("Signature")?, one("security-token")?);
+    if pairs.len() != 4 {
+        return Err(Fail::invalid());
+    }
+    if expires.parse::<i64>().map_err(|_| Fail::invalid())? <= (st.store.clock)() {
+        return Err(Fail::denied());
+    }
+    let (secret, security) =
+        st.store.oss_grant(id).await.map_err(|e| Fail::unavailable("grant lookup", &e))?.ok_or_else(Fail::denied)?;
+    if !constant_time_eq(security.as_bytes(), token.as_bytes()) {
+        return Err(Fail::denied());
+    }
+    check_signature(&secret, &format!("{method}\n\n\n{expires}\n{resource}?security-token={token}"), signature)
 }
 
 /// Removes an in-flight upload file unless it was moved into place.
@@ -795,6 +830,20 @@ pub async fn delete_own_key(st: &AppState, key: &str) -> Result<bool, Error> {
         tracing::warn!("cannot remove a deleted object's file: {e}");
     }
     Ok(true)
+}
+
+/// Gives the stored object `from` the key `to` (both this installation's own); its file and upload
+/// time stay. `to` must be a key that is never uploaded to, as an upload picks its file by its key.
+pub async fn rename_own_key(st: &AppState, from: &str, to: &str) -> Result<(), Error> {
+    if !native_key(to, st.store.uid()) {
+        return Err(OcError::internal("an object to rename gets an invalid key").into());
+    }
+    let _commit = COMMIT.lock().await;
+    sqlx::query!("UPDATE blob SET key = ?1 WHERE key = ?2", to, from)
+        .execute(st.store.pool())
+        .await
+        .map_err(OcError::from)?;
+    Ok(())
 }
 
 /// The stored object `key` opened for reading, with its size and content type.

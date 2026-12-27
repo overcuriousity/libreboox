@@ -25,7 +25,7 @@ use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use super::templates::{ATTR, method_not_allowed};
-use super::{envelope, oss, powers};
+use super::{envelope, oss, powers, push};
 use crate::app::AppState;
 use crate::bitvault;
 use crate::error::Error;
@@ -193,7 +193,7 @@ pub async fn sweep(st: &AppState) -> Result<(), Error> {
     Ok(())
 }
 
-/// [`sweep`] now and every hour.
+/// [`sweep`] now and every hour, and the removed files of [`push`].
 pub fn start_sweeping(st: &AppState) {
     let st = st.clone();
     tokio::spawn(async move {
@@ -202,6 +202,9 @@ pub fn start_sweeping(st: &AppState) {
             tick.tick().await;
             if let Err(e) = sweep(&st).await {
                 tracing::warn!("Could not delete old shared files: {e}");
+            }
+            if let Err(e) = push::sweep(&st).await {
+                tracing::warn!("Could not delete removed files: {e}");
             }
         }
     });

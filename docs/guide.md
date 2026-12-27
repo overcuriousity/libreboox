@@ -610,6 +610,13 @@ If your libreboox is not reachable from outside, use a [bitvault](https://github
 - Its settings must offer `unlisted` pastes and an expiry of 24 hours. Saving checks this.
 - When bitvault does not answer, sharing fails on the tablet. libreboox never makes a link of its own instead.
 
+## 17. Sending files to the tablet
+
+**Integrations → Send to tablet** takes any file up to 512 MiB. The tablet learns of it with its next sync and lists it in BooxDrop, which saves it in the tablet's `Push` folder: by itself during the first day, after that when you tap it. Every tablet of this libreboox gets it.
+
+- Files stay on libreboox until you remove them there or delete them in BooxDrop. They are part of a backup.
+- BooxDrop's transfer within your network needs no server and keeps working as before. Its remote access from outside and its WeChat transfer do not work with libreboox.
+
 ## Logs and privacy
 
 - Keep the default log level in production. With `RUST_LOG=debug`, oc-kit's trace layer logs the URIs of requests the owner UI answers, unknown paths included, and those paths can carry account ids or keys.

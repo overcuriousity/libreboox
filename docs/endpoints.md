@@ -124,6 +124,15 @@ Notes, reader data and calendar memos are sync documents in Couchbase replicatio
 |---|---|---|---|
 | `url` (NeoReader: a screenshot, or a PDF exported from Markdown) | POST | A link (`/s/<token>`, above) to the file the reader has just put into the OSS store under `<uid>/share/`. The reader shows it as a QR code. With a bitvault set: the address of an unlisted paste there with the file, for 24 hours; 502 when it takes none. | done, tablet: pending |
 
+### Files sent to the tablet
+
+| Endpoint | Method | libreboox answers | Phase |
+|---|---|---|---|
+| `push/message?where=` (BooxDrop's search) | GET | `{count, list}` without an envelope: the files sent from the web app whose name contains `title`, newest first, by `limit` and `offset`. | done, tablet: pending |
+| `push/message/batchDelete` (BooxDrop's delete) | POST | Deletes the files and messages named in `ids`; an unknown id is ignored. | done, tablet: pending |
+
+BooxDrop's own list and its automatic download need no endpoint: each file is a synced message document (`<uid>-MESSAGE`, `msgType` 2, `contentType` `digital_content`). The download is a presigned GET on the OSS store (query `OSSAccessKeyId`, `Expires`, `Signature`, `security-token`). BooxDrop's remote access, an unencrypted WebSocket at `/share/<uid>` on port 80, is not served (owner decision 2026-12-27).
+
 ### Note templates
 
 | Endpoint | Method | libreboox answers | Phase |
@@ -170,7 +179,7 @@ The firmware calls these engines directly or with a token from Onyx. Phase 5 fin
 
 ### Areas with no replacement
 
-Push, Send2Boox, backup, updates, dictionaries, fonts, stores, holidays and RSS have no replacement in libreboox, done or planned. They are in the two sections below.
+Send2Boox, backup, updates, dictionaries, fonts, stores, holidays and RSS have no replacement in libreboox, done or planned. They are in the two sections below.
 
 ## Not replaced: blocked
 
@@ -188,7 +197,7 @@ Onyx's own services that libreboox refuses. The call reaches libreboox (the clus
 | Terms, privacy, feature flags | `OnyxStatementUpdateCheckService`, `data.v2.ContentService`, `OnyxOTAService` | `GET updateLogs/agreement/updatedAt`, `GET updateLogs/privacy/updatedAt`, `GET service/noteLab/features`, `GET updateLogs/html/title`, `GET deviceconfigs/query` | 404, recorded as telemetry | Terms and privacy update checks and the lab-feature list get nothing. |
 | Help, FAQ, manual | `FeedbackService`, `UserManualService` | `GET faqs/category/list`, `GET faqs`, `GET faqs/{id}`, `GET cloudFiles/download/list` | 404, recorded as telemetry | Help, FAQ and the online manual do not load. |
 | Feedback | `AIAssistantService` | `POST feedbacks` | 404, recorded as refused | Feedback cannot be sent. |
-| Push, Send2Boox, share | `OnyxPushService`, `OnyxShareService` | `DELETE push/message/{id}`, `GET push/broadcast`, `GET push/message`, `POST push/message/batchDelete`, `POST push`, `POST push/saveAndPush`, `GET filedatas/shareFileData`, `GET users` | 404, recorded as refused (`users`: 501, recorded as unknown) | Send2Boox, push to the device and sharing notes by link do not work. |
+| Push, Send2Boox, share | `OnyxPushService`, `OnyxShareService` | `DELETE push/message/{id}`, `GET push/broadcast`, `POST push`, `POST push/saveAndPush`, `GET filedatas/shareFileData`, `GET users` | 404, recorded as refused (`users`: 501, recorded as unknown) | Send2Boox's own site, sending from the tablet and sharing notes by link do not work. Files are sent from libreboox's web app instead (above). |
 | Device messages | `CloudAccountService`, `data.v2.ContentService` | see account extras (`devices/action/state`); `GET messages/type/notification`, `POST messages/setMessagesAsReaded` | 501, recorded as unknown | No BOOX notifications. |
 | Cloud backup, export to the Onyx cloud | `OnyxBackupService`, `OnyxNoteService` | `DELETE appDatas/{appDataID}/{dataFileID}`, `GET appDatas/findBackupDatas`, `POST appDatas/add`, `POST appDatas/uploadData`, `POST /api/1/AppDatas/newUploadNote` | 404, recorded as refused | No BOOX cloud backup. Notes are kept by sync instead. |
 | App store, shared app settings | `OnyxOTAService`, `EACCloudService` | `GET apks/getByPkg`, `GET apks`, `GET apks/{id}`, `GET apks/search`, `GET apks/touchDownloadCount`, `GET categories/app`, `POST apks/batchQuery`, `DELETE appConf/{id}`, `GET appConf/checkVersion`, `GET appConf/getConfByCode`, `GET appConf/my`, `GET appConf/query`, `GET appConf/recommended`, `GET AppConfs/checkVersion`, `GET AppConfs/getConfByCode`, `GET AppConfs/query`, `GET appConf/tags`, `POST appConf/{id}/download`, `POST appConf` | 404, recorded as refused | The app store is disabled by setup. F-Droid or Obtainium instead. |
@@ -270,13 +279,13 @@ Every row of `inventory.tsv` is in exactly one category, in its `category` colum
 
 | Category | Section | Rows |
 |---|---|---|
-| `replaced` | Replaced by libreboox, done | 51 |
+| `replaced` | Replaced by libreboox, done | 53 |
 | `planned:5` | Replaced, planned: engine research | 2 |
-| `blocked` | Not replaced: blocked | 208 |
+| `blocked` | Not replaced: blocked | 206 |
 | `kept:vendor` | Cannot change: Onyx content and updates | 32 |
 | `kept:third-party` | Cannot change: engines and SDKs | 22 |
 | `kept:store` | Cannot change: book stores | 97 |
 | `kept:user-chosen` | Cannot change: services the owner signs into | 147 |
 | | **All** | **559** |
 
-Of these, 51 rows get a working answer from libreboox today, 276 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 2 are Onyx calls to a URL set at call time, which libreboox never hands out.
+Of these, 53 rows get a working answer from libreboox today, 274 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 2 are Onyx calls to a URL set at call time, which libreboox never hands out.

@@ -11,6 +11,7 @@ pub mod cluster;
 pub mod envelope;
 pub mod oss;
 pub mod powers;
+pub mod push;
 pub mod share;
 pub mod sinks;
 pub mod sync;
@@ -45,6 +46,8 @@ pub enum Route {
     TemplateFile(String),
     /// NeoReader asks for a link to a file it uploaded, for its QR code.
     ShareLink,
+    /// BooxDrop's search and delete of the files sent to the tablet ([`push::owns`]).
+    Push,
     /// What follows `/s/`, unchecked: the link itself, opened by anyone who scanned the code.
     Shared(String),
     /// The cloud-data host's cloud-storage certificate list, which the Library needs for WebDAV.
@@ -323,6 +326,9 @@ pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> R
     if *method == Method::POST && api_key(path) == Some("/url") {
         return Route::ShareLink;
     }
+    if api_key(path).is_some_and(|key| push::owns(method, key)) {
+        return Route::Push;
+    }
     match listed(path) {
         Some(Category::Telemetry) => return Route::Telemetry,
         Some(_) => return Route::Refused,
@@ -511,6 +517,7 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
             None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
         },
         Route::ShareLink => share::create(st, req).await,
+        Route::Push => push::handle(st, req).await,
         Route::Shared(token) => share::open(st, req.method(), &token).await,
         Route::Unknown => envelope::fail(StatusCode::NOT_FOUND),
     }
@@ -608,6 +615,10 @@ mod tests {
             // The AI routes (Task A4): what `ai::owns` takes, before the table.
             (Method::POST, "/api/1/service/sendMessageWithStream", None, ai_("/service/sendMessageWithStream")),
             (Method::POST, "/api/1/service/ai/meetings/push", None, Route::Refused),
+            (Method::GET, "/api/1/push/message", None, Route::Push),
+            (Method::POST, "/api/1/push/message/batchDelete", None, Route::Push),
+            (Method::POST, "/api/1/push/message", None, Route::Refused),
+            (Method::DELETE, "/api/1/push/message/1", None, Route::Refused),
             (Method::GET, "/api/1/service/asr/token", None, Route::Refused),
             (Method::GET, "/api/v2/users/anonymousId", None, ai_("/users/anonymousId")),
             (Method::POST, "/api/v2/users/anonymousId", None, a("/users/anonymousId")),

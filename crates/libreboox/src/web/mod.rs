@@ -8,6 +8,7 @@ mod blocklist;
 mod devices;
 mod integrations;
 mod requests;
+mod send;
 mod setup;
 mod sharing;
 mod status;
@@ -35,6 +36,7 @@ use crate::error::Error;
 pub use backup::UPLOAD as RESTORE_UPLOAD;
 pub(crate) use integrations::NO_PASSWORD;
 pub use integrations::{Accounts, BOOK_BATCH, BOOK_UPLOAD, Health};
+pub use send::UPLOAD as SEND_UPLOAD;
 pub use templates::MAX_BATCH as TEMPLATE_BATCH;
 
 /// The one account's name on first start; Account can change it.
@@ -133,6 +135,7 @@ pub fn routes() -> Router<AppState> {
         .merge(tablet_apps::routes())
         .merge(templates::routes())
         .merge(sharing::routes())
+        .merge(send::routes())
         .merge(setup::routes())
         .merge(blocklist::routes())
         .merge(requests::routes())

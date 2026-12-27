@@ -967,3 +967,65 @@ async fn a_bitvault_that_refuses_gives_no_link() {
     assert_eq!(share(&h, Some(&h.bearer), &key, &h.bucket()).await.0, StatusCode::BAD_GATEWAY);
     assert_eq!(h.blob_rows().await.len(), 1);
 }
+
+/// The URL the OSS SDK presigns for `key`: the signature covers `Expires` in place of `Date`, no
+/// headers, and the resource with the security token.
+fn presigned(h: &Harness, c: &Creds, method: &str, key: &str, expires: i64) -> String {
+    let mut mac = Hmac::<Sha1>::new_from_slice(c.secret.as_bytes()).unwrap();
+    mac.update(format!("{method}\n\n\n{expires}\n/{}/{key}?security-token={}", h.bucket(), c.token).as_bytes());
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("Expires", &expires.to_string())
+        .append_pair("OSSAccessKeyId", &c.id)
+        .append_pair("Signature", &STANDARD.encode(mac.finalize().into_bytes()))
+        .append_pair("security-token", &c.token)
+        .finish();
+    format!("/{}?{query}", key.replace(' ', "%20"))
+}
+
+async fn plain(h: &Harness, method: Method, uri: &str) -> (StatusCode, Bytes) {
+    let (s, _, b) = open_link(h, method, uri).await;
+    (s, b)
+}
+
+/// BooxDrop downloads a file sent to the tablet by a URL it presigns itself.
+#[tokio::test]
+async fn a_presigned_url_reads_its_object_until_it_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let key = format!("{}/push/a b.pdf", h.uid());
+    h.put(&c, &key, b"book").await;
+    let soon = h.now.load(Ordering::SeqCst) + 1800;
+    let url = presigned(&h, &c, "GET", &key, soon);
+    assert_eq!(plain(&h, Method::GET, &url).await, (StatusCode::OK, Bytes::from_static(b"book")));
+
+    // It names one object and one method, and nothing in it may change.
+    let other = format!("{}/push/b.pdf", h.uid());
+    h.put(&c, &other, b"other").await;
+    let query = url.split_once('?').unwrap().1;
+    let changed = [
+        (Method::GET, format!("/{other}?{query}")),
+        (Method::GET, url.replace(&soon.to_string(), &(soon + 1).to_string())),
+        (Method::GET, format!("{url}&x=1")),
+        (Method::GET, format!("{url}&Expires={soon}")),
+        (Method::GET, url.replace("security-token", "token")),
+        (Method::GET, url.split("&Signature").next().unwrap().to_owned()),
+        (Method::HEAD, url.clone()),
+        (Method::DELETE, url.clone()),
+        (Method::DELETE, presigned(&h, &c, "DELETE", &key, soon)),
+        (Method::PUT, presigned(&h, &c, "PUT", &key, soon)),
+    ];
+    for (method, uri) in changed {
+        let s = plain(&h, method.clone(), &uri).await.0;
+        assert!(s.is_client_error(), "{method} {uri}: {s}");
+    }
+    assert_eq!(h.blob_rows().await.len(), 2);
+
+    h.now.fetch_add(1800, Ordering::SeqCst);
+    assert_eq!(plain(&h, Method::GET, &url).await.0, StatusCode::FORBIDDEN, "expired");
+    // An expiry far ahead does not outlive the credentials it was signed with.
+    let late = presigned(&h, &c, "GET", &key, soon + 30 * 24 * 3600);
+    assert_eq!(plain(&h, Method::GET, &late).await.0, StatusCode::OK);
+    h.now.fetch_add(1800, Ordering::SeqCst);
+    assert_eq!(plain(&h, Method::GET, &late).await.0, StatusCode::FORBIDDEN);
+}
