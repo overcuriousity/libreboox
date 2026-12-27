@@ -511,12 +511,13 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 | Book summary | summary | EPUB, PDF, TXT only (no MOBI, AZW3, DJVU, scanned PDFs). See below. |
 | Meeting minutes | minutes (a vision model: it reads the handwritten pages) | Three options: Summary, To-dos, Decisions. |
 | Transcription of recordings | transcription | At most 100 MiB per recording; at most 3 waiting. |
+| Dictation (microphone key of the BOOX keyboard) | transcription | See below. Not confirmed on a tablet yet. |
 
 **Not set up.** Without an endpoint, or with a feature's model empty, chat, reading, translation, minutes, book summary and transcription answer with code `100004` and the message "AI is not set up in libreboox." Lists, polls and uploads answer as before (refused; [endpoints.md](endpoints.md), AI). Conversations are stored either way.
 
 **Errors on the tablet.** libreboox sends a sentence with every failure: "AI is not set up in libreboox." (code `100004`); "The AI endpoint did not answer.", "The AI endpoint refused the request." or, when it answered HTTP 429, "The AI endpoint is rate-limiting; try again later." (code `100008`). A failed job's sentence goes with its poll too: in the book summary's `errorMessage`, and in the answer's `message` for minutes and transcription, whose answers have no field for it. Whether and where the tablet shows these sentences is not confirmed yet (it may show its own text instead); the job list on the AI page always shows them.
 
-**Stays off:** live dictation and text-to-speech (phase 5: they call third parties directly); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
+**Stays off:** online text-to-speech (it calls a third party directly); live transcription in the notes app (shown only in the China cluster); sending minutes to WeChat or by mail; feedback (thumbs down). When generating minutes the tablet may ask to bind WeChat; no answer of libreboox is known to stop that. Dismiss it. The tablet test records whether it appears.
 
 **Page OCR.** Makes the text of scanned pages selectable in the reader, with Tesseract on your server instead of an AI endpoint.
 - Install Tesseract and the languages of your books on the server, for German and English on Debian or Ubuntu: `sudo apt install tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng`. Then tick them on **Integrations**, **AI**, **Page OCR** and Save. The tablet does not say which language a page is in, so all ticked languages are tried on every page: fewer are faster and more accurate.
@@ -525,9 +526,15 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 - The page image is deleted once it is read, and one left by a cancelled request with a later page, after an hour. The recognised text stays on the tablet; libreboox keeps none.
 
 **Book summary.**
-- The tablet uploads the book to libreboox with its own key, the files key. It is the only secret the tablet gets: libreboox puts it in the `aliyunAI` document in Sync Gateway (in the format the tablet requires, which carries its own key, so treat it as readable; channels of your uid, which every enrolled tablet reads). Revoking a device replaces the key.
+- The tablet uploads the book to libreboox with its own key, the files key. libreboox puts it in the `aliyunAI` document in Sync Gateway (in the format the tablet requires, which carries its own key, so treat it as readable; channels of your uid, which every enrolled tablet reads). Revoking a device replaces the key.
 - Uploads: at most 128 MiB each and 2 GiB in all; when full the tablet gets "libreboox has no room for more books." Old books go after 7 days.
 - The text is read in a separate process limited to 1 GiB of memory and 120 s. A book longer than about 1.9 million characters is refused ("This book is too long to summarise.").
+
+**Dictation.** The microphone key of the BOOX keyboard, answered by your **Transcription** model.
+- The tablet streams the microphone to libreboox, which splits the speech at the pauses and sends each piece to the model; silence is not sent. While you speak, the piece so far is sent again now and then for the text that shows meanwhile, so one minute of speech is a few minutes of audio for the model. A model that answers a few seconds of speech in under a second feels best. If your server loads the model only when it is asked, the first text after a break comes that much later; libreboox waits up to 90 seconds, but the tablet may give up sooner, so keep the model loaded if you can.
+- Choose the language on the tablet; it starts with English. **Automatic** leaves it to the model, which is less reliable for short sentences.
+- The tablet learns about it with its next sync after you choose the model. Nothing to change in nginx: the connection runs below `/replicate`.
+- The address the tablet gets holds a key, which reaches the tablet like the files key does. Whoever learns it, for example from a reverse-proxy access log, can transcribe on your endpoint until a device revoke replaces it. libreboox keeps no audio and no text of a dictation.
 
 **Transcription link.** When a transcription is done, the tablet fetches its result from `https://<your libreboox>/api/1/service/asr/result/<id>` without a token. The id is random (128 bits), but anyone who learns the link, for example from a reverse-proxy access log, can read that transcript for up to 7 days.
 

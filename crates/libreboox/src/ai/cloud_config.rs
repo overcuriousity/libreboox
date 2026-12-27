@@ -2,9 +2,12 @@
 //!
 //! - `aliyunAI` (R§6.1): where the tablet uploads a book for the summary (`baseUrl`, libreboox's
 //!   public base) and the key it sends (`apiKey`, the files key, secret `ai:files-key`). It is the
-//!   only secret the tablet gets, by design. Looked up by `key`.
+//!   only key the tablet sends elsewhere than to the address it came with. Looked up by `key`.
 //! - `feishuPageOCR`: the online OCR engine that calls libreboox (`boox::ai::ocr`). Looked up by
 //!   `configType` `pageOcr`; its `key` names the engine, which takes no `content`.
+//! - `aliyunNLP`: the speech engine for dictation, whose address (`wssUrl`) is libreboox's
+//!   (`boox::ai::live`), with the speech key (secret `ai:speech-key`) in it. Looked up by
+//!   `configType` `asr`.
 //! - `feishuFY`: the translation engines the tablet offers. Looked up by `configType` `translate`;
 //!   this one entry leaves only ONYX, whose calls reach libreboox (`boox::ai::translate`). Without
 //!   it the tablet also offers Bing, and picks it unless its language is Chinese.
@@ -16,7 +19,8 @@
 //!
 //! Published at start ([`publish_at_start`]), after the owner saves the AI models
 //! or the OCR languages ([`publish_soon`]) and after a device revoke rotates the key
-//! ([`rotate_key`]). With the book summary, OCR or translation not set up its document is off: `configStatus` 0, `active` 0, `content` `"{}"`.
+//! ([`rotate_key`]). With the book summary, OCR, dictation or translation not set up its document is
+//! off: `configStatus` 0, `active` 0, `content` `"{}"`.
 //! Publishing never logs the key, the document or its URL.
 //!
 //! The tablet decrypts every cloud-config `content` before it reads it
@@ -34,13 +38,15 @@ use sha2::{Digest, Sha256};
 
 use crate::app::AppState;
 use crate::error::Error;
-use crate::settings::{AI_FILES_KEY, Feature};
+use crate::settings::{AI_FILES_KEY, AI_SPEECH_KEY, Feature};
 use crate::store::token;
 
 /// The book upload document's `key`.
 pub const KEY: &str = "aliyunAI";
 /// The OCR document's `key`: the engine whose calls go to the cluster's main API, so to libreboox.
 pub const OCR_KEY: &str = "feishuPageOCR";
+/// The dictation document's `key`: the engine that takes its address from the document.
+pub const SPEECH_KEY: &str = "aliyunNLP";
 /// The translation document's `key`: the ONYX engine, whose calls go to libreboox.
 pub const TRANSLATE_KEY: &str = "feishuFY";
 /// A document's `msgType` (cloud config).
@@ -61,26 +67,40 @@ pub fn doc_id(uid: &str, key: &str) -> String {
 
 /// The files key, created on first use (43 URL-safe characters).
 pub async fn files_key(st: &AppState) -> Result<String, Error> {
-    if let Some(k) = st.store.secret(AI_FILES_KEY).await? {
+    created(st, AI_FILES_KEY).await
+}
+
+/// The secret `id`, created on first use.
+async fn created(st: &AppState, id: &str) -> Result<String, Error> {
+    if let Some(k) = st.store.secret(id).await? {
         return Ok(k);
     }
     let k = token();
-    st.store.set_secret(AI_FILES_KEY, &k).await?;
+    st.store.set_secret(id, &k).await?;
     Ok(k)
 }
 
 /// Whether `presented` is the current files key (compared in constant time; no key: never).
 pub async fn key_matches(st: &AppState, presented: &str) -> Result<bool, Error> {
-    let Some(k) = st.store.secret(AI_FILES_KEY).await? else {
+    matches_secret(st, AI_FILES_KEY, presented).await
+}
+
+/// [`key_matches`] for the speech key.
+pub async fn speech_key_matches(st: &AppState, presented: &str) -> Result<bool, Error> {
+    matches_secret(st, AI_SPEECH_KEY, presented).await
+}
+
+async fn matches_secret(st: &AppState, id: &str, presented: &str) -> Result<bool, Error> {
+    let Some(k) = st.store.secret(id).await? else {
         return Ok(false);
     };
     let (a, b) = (Sha256::digest(k.as_bytes()), Sha256::digest(presented.as_bytes()));
     Ok(a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0)
 }
 
-/// Whether the book summary has a model (and so an endpoint).
-fn set_up(st: &AppState) -> bool {
-    st.settings.current().ai.model_for(Feature::Summary).is_some()
+/// Whether `f` has a model (and so an endpoint).
+fn set_up(st: &AppState, f: Feature) -> bool {
+    st.settings.current().ai.model_for(f).is_some()
 }
 
 /// `plain` in the tablet's cloud-config format: lowercase hex of a little-endian `u32` tail
@@ -151,6 +171,7 @@ pub fn open(sealed: &str) -> Option<String> {
 fn config_type(key: &str) -> Option<&'static str> {
     match key {
         OCR_KEY => Some("pageOcr"),
+        SPEECH_KEY => Some("asr"),
         TRANSLATE_KEY => Some("translate"),
         _ => None,
     }
@@ -163,9 +184,17 @@ async fn document(st: &AppState, key: &str) -> Result<Value, Error> {
     let ai = &st.settings.current().ai;
     let (on, content) = if key == OCR_KEY {
         (i64::from(!ai.ocr.is_empty()), "{}".to_owned())
+    } else if key == SPEECH_KEY {
+        if set_up(st, Feature::Transcription) {
+            let url =
+                format!("{}{}/{}", st.cfg.wss_base(), crate::boox::ai::live::PATH, created(st, AI_SPEECH_KEY).await?);
+            (1, json!({"wssUrl": url}).to_string())
+        } else {
+            (0, "{}".to_owned())
+        }
     } else if key == TRANSLATE_KEY {
         (i64::from(ai.model_for(Feature::Translation).is_some()), "{}".to_owned())
-    } else if set_up(st) {
+    } else if set_up(st, Feature::Summary) {
         let base = format!("{}/", st.cfg.base());
         (1, json!({"baseUrl": base, "apiKey": files_key(st).await?}).to_string())
     } else {
@@ -198,6 +227,7 @@ pub async fn publish(st: &AppState) -> Result<(), Error> {
     let _one = PUBLISHING.lock().await;
     publish_one(st, KEY).await?;
     publish_one(st, OCR_KEY).await?;
+    publish_one(st, SPEECH_KEY).await?;
     publish_one(st, TRANSLATE_KEY).await
 }
 
@@ -267,14 +297,19 @@ async fn retrying(st: &AppState, first: Duration, every: Duration, retries: u32)
     }
 }
 
-/// Replaces the files key (a revoked tablet's copy stops working at once) and republishes the
-/// document in the background. Without a key there is nothing to rotate.
+/// Replaces the files key and the speech key (a revoked tablet's copies stop working at once) and
+/// republishes the documents in the background. A key that was never made is not made here.
 pub async fn rotate_key(st: &AppState) -> Result<(), Error> {
-    if st.store.secret(AI_FILES_KEY).await?.is_none() {
-        return Ok(());
+    let mut rotated = false;
+    for id in [AI_FILES_KEY, AI_SPEECH_KEY] {
+        if st.store.secret(id).await?.is_some() {
+            st.store.set_secret(id, &token()).await?;
+            rotated = true;
+        }
     }
-    st.store.set_secret(AI_FILES_KEY, &token()).await?;
-    publish_soon(st);
+    if rotated {
+        publish_soon(st);
+    }
     Ok(())
 }
 
@@ -337,6 +372,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let st = state(dir.path(), &fake).await;
         set_up_summary(&st).await;
+        let before = st.store.now();
         publish(&st).await.unwrap();
         let uid = st.store.uid().to_owned();
         let doc = fake.doc(&format!("{uid}-cloudconfig-aliyunAI")).unwrap();
@@ -355,7 +391,7 @@ mod tests {
         assert_eq!(c["apiKey"], key.as_str());
         assert!(key_matches(&st, &key).await.unwrap() && !key_matches(&st, "other").await.unwrap());
         let updated = doc["updatedAt"].as_i64().unwrap();
-        assert_eq!(updated, st.store.now() * 1000);
+        assert!((before * 1000..=st.store.now() * 1000).contains(&updated));
         assert_eq!(doc["createdAt"], updated);
         // The same document again is not rewritten.
         publish(&st).await.unwrap();
@@ -438,6 +474,37 @@ mod tests {
         publish(&st).await.unwrap();
         let off = fake.doc(&id).unwrap();
         assert_eq!((off["configStatus"].clone(), off["active"].clone()), (json!(0), json!(0)));
+    }
+
+    #[tokio::test]
+    async fn the_dictation_document_carries_the_address_and_follows_the_model() {
+        let fake = FakeGateway::start("neocloud").await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path(), &fake).await;
+        set_up_summary(&st).await;
+        publish(&st).await.unwrap();
+        let id = doc_id(st.store.uid(), "aliyunNLP");
+        assert!(fake.doc(&id).is_none(), "never published while transcription is off");
+
+        let model = |on: bool| {
+            st.settings.update(&st.store, move |i| {
+                i.ai.models.transcription = on.then(|| crate::settings::ModelRef::new("default", "w"));
+            })
+        };
+        model(true).await.unwrap();
+        publish(&st).await.unwrap();
+        let doc = fake.doc(&id).unwrap();
+        assert_eq!((&doc["configType"], &doc["key"]), (&json!("asr"), &json!("aliyunNLP")));
+        assert_eq!((&doc["active"], &doc["configStatus"]), (&json!(1), &json!(1)));
+        let key = st.store.secret(AI_SPEECH_KEY).await.unwrap().unwrap();
+        assert_eq!(content(&doc), json!({"wssUrl": format!("wss://libreboox.test/replicate/speech/{key}")}));
+
+        rotate_key(&st).await.unwrap();
+        assert!(!speech_key_matches(&st, &key).await.unwrap());
+        model(false).await.unwrap();
+        publish(&st).await.unwrap();
+        let doc = fake.doc(&id).unwrap();
+        assert_eq!((&doc["active"], content(&doc)), (&json!(0), json!({})));
     }
 
     #[tokio::test]

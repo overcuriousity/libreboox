@@ -85,10 +85,22 @@ libreboox puts a sentence in the answer's `message` (and, for a book summary, in
 
 | Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
 |---|---|---|---|---|
-| `GET service/asr/languages` | Language codes (guess). | Six languages listed. | `/service/asr/languages` | not reachable 2026-12-15: transcription is in the notes app only (the voice recorder has none), behind `SPEECH_TO_TEXT`, which the feature table has only under `zh` (as the Book summary rows). On the roadmap (see Status). |
-| `POST service/asr/createTask` | The `/api/1/` base (inferred); PCM framing: 16-bit mono WAV (guess). | "Transcribe" on a saved recording creates a task. Live dictation still says it is unavailable. | `/service/asr/createTask` | not reachable (see the languages row). |
+| `GET service/asr/languages` | (now under Dictation, below) | | `/service/asr/languages` | not reachable 2026-12-15: transcription is in the notes app only (the voice recorder has none), behind `SPEECH_TO_TEXT`, which the feature table has only under `zh` (as the Book summary rows). On the roadmap (see Status). |
+| `POST service/asr/createTask` | The `/api/1/` base (inferred); PCM framing: 16-bit mono WAV (guess). | "Transcribe" on a saved recording creates a task. | `/service/asr/createTask` | not reachable (see the languages row). |
 | `POST service/asr/getTask` | `taskStatus` values `ONGOING`, `COMPLETED`, `FAILED` (inferred). | The tablet polls until done. | `/service/asr/getTask` | not reachable (see the languages row). |
 | `GET service/asr/result/{id}` | Fetched without a token is accepted (guess). | Timed paragraphs show. | `/service/asr/result/{id}` | not reachable (see the languages row). |
+
+## Dictation
+
+Set a **Transcription** model, let the tablet sync, then use the microphone key of the BOOX keyboard in any text field.
+
+| To confirm | On the tablet | If not | Result |
+|---|---|---|---|
+| The tablet picks libreboox's engine (inferred from the vendor code). | The microphone key starts listening without an error. | **Requests** shows whether `service/asr/token` or `service/asr/languages` was asked; the log says "Dictation failed" with a reason. | |
+| The engine sends 16-bit PCM and the documented messages (guess: it is a native library outside the APK). | Text appears while speaking and stays when you pause. | The log names a refused format. | |
+| The language list. | German can be chosen; the text comes in German. | | |
+| Spaces. libreboox ends each sentence with one. | Two sentences in a row are separated by exactly one space. | | |
+| A revoke replaces the key. | After revoke and Undo, dictation works again once the tablet has synced. | | |
 
 ## Page OCR
 
