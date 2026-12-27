@@ -1,0 +1,11 @@
+<div id="sharing" class="oc-columns oc-stack">
+  {%- let crumb = "Sharing" %}{% include "breadcrumb.html" %}
+  <div class="oc-page-head"><h1 class="oc-text-page">Sharing</h1></div>
+  <p class="oc-secondary">NeoReader shares a screenshot or an exported PDF as a QR code. Whoever scans it opens the file without signing in, for 24 hours. By default the code opens a link on this libreboox, so the phone must be able to reach this server.</p>
+  <form class="oc-form" hx-post="/integrations/sharing" hx-target="#sharing" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">
+    <div class="oc-field"><label for="sh-url">bitvault address</label><input class="oc-input oc-mono" id="sh-url" name="url" type="text" inputmode="url" value="{{ url }}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="sh-url-hint"><span class="oc-secondary" id="sh-url-hint">With an address set, each shared file becomes an unlisted, unencrypted paste on that bitvault and the code opens it there. Leave it empty to use this libreboox.</span></div>
+    {%- if let Some(e) = error %}{{ e }}{% endif %}
+    <div class="oc-field"><label for="sh-password">Uploader password</label><input class="oc-input" id="sh-password" name="password" type="password" autocomplete="new-password" aria-describedby="sh-password-hint"><span class="oc-secondary" id="sh-password-hint">{% if has_password %}A password is stored. Leave this empty to keep it.{% else %}Only if your bitvault asks for one.{% endif %}</span></div>
+    <div class="oc-form__actions"><button type="submit" class="oc-btn oc-btn--primary">Save</button></div>
+  </form>
+</div>

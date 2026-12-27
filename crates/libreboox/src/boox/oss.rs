@@ -720,12 +720,13 @@ pub async fn read_key(st: &AppState, key: &str, max: u64) -> Result<Option<Vec<u
     Ok(read_stored(st, key, max).await?.map(|(_, bytes)| bytes))
 }
 
-/// An object's key, size and MD5 (hex), as listed.
+/// An object's key, size, MD5 (hex) and upload time (Unix seconds), as listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectInfo {
     pub key: String,
     pub size: i64,
     pub md5: String,
+    pub modified: i64,
 }
 
 /// The stored objects whose key starts with `prefix`, in key order, at most `max`.
@@ -740,7 +741,7 @@ pub async fn list_prefix(st: &AppState, prefix: &str, max: usize) -> Result<Vec<
         if let Some(last) = rows.last() {
             after.clone_from(&last.key);
         }
-        out.extend(rows.into_iter().map(|r| ObjectInfo { key: r.key, size: r.size, md5: r.md5 }));
+        out.extend(rows.into_iter().map(|r| ObjectInfo { key: r.key, size: r.size, md5: r.md5, modified: r.modified }));
         if done {
             break;
         }

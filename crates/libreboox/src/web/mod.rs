@@ -9,6 +9,7 @@ mod devices;
 mod integrations;
 mod requests;
 mod setup;
+mod sharing;
 mod status;
 mod tablet;
 mod tablet_apps;
@@ -131,6 +132,7 @@ pub fn routes() -> Router<AppState> {
         .merge(tablet::routes())
         .merge(tablet_apps::routes())
         .merge(templates::routes())
+        .merge(sharing::routes())
         .merge(setup::routes())
         .merge(blocklist::routes())
         .merge(requests::routes())

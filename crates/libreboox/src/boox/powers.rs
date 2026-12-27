@@ -87,7 +87,7 @@ pub async fn handle(st: &AppState, path: &str, req: Request) -> Response {
 }
 
 /// `{"result_code":0,"code":0,"message":"","data":…}`.
-fn result(data: Value) -> Response {
+pub(super) fn result(data: Value) -> Response {
     axum::response::IntoResponse::into_response(axum::Json(
         json!({"result_code": 0, "code": 0, "message": "", "data": data}),
     ))

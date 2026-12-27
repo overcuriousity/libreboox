@@ -597,6 +597,19 @@ Notebooks sync between the tablets and libreboox on their own (the notes app's c
 - **"not all notes have synced yet"** (a warning): a tablet has counted more notebooks than libreboox holds for over an hour. Open the notes app on that tablet and check its sync.
 - When Sync Gateway cannot be read, the row says why and shows the last count.
 
+## 16. Sharing by QR code
+
+In NeoReader, sharing a screenshot or a PDF exported from Markdown as a QR code puts the file on your libreboox. Whoever scans the code opens it without signing in, so the phone must be able to reach your libreboox.
+
+- The link holds a random 256-bit token and works for 24 hours. Until then anyone who has it, for example from a reverse-proxy access log, can open that file and nothing else. It cannot be withdrawn earlier.
+- Pictures and text open in the browser; other files are downloaded. Expired files are deleted within the hour.
+
+If your libreboox is not reachable from outside, use a [bitvault](https://github.com/overcuriousity/bitvault) that is: enter its address under **Integrations → Sharing**, and its uploader password if it has one. Each shared file then becomes an unlisted paste there for 24 hours, and the code opens that page.
+
+- Unlisted pastes are not encrypted: whoever runs or administers that bitvault can read the file.
+- Its settings must offer `unlisted` pastes and an expiry of 24 hours. Saving checks this.
+- When bitvault does not answer, sharing fails on the tablet. libreboox never makes a link of its own instead.
+
 ## Logs and privacy
 
 - Keep the default log level in production. With `RUST_LOG=debug`, oc-kit's trace layer logs the URIs of requests the owner UI answers, unknown paths included, and those paths can carry account ids or keys.

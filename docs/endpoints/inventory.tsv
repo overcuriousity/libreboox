@@ -319,7 +319,7 @@ com.onyx.android.sdk.data.v1.OnyxPushService	POST	push	'pushMessage'	blocked
 com.onyx.android.sdk.data.v1.OnyxPushService	POST	push/saveAndPush	'pushSavingBook'	blocked
 com.onyx.android.sdk.data.v1.OnyxShareService	GET	filedatas/shareFileData	'shareDocument'	blocked
 com.onyx.android.sdk.data.v1.OnyxShareService	GET	users	'getShareUser'	blocked
-com.onyx.android.sdk.data.v1.OnyxShareService	POST	url	'generateShareUrl'	blocked
+com.onyx.android.sdk.data.v1.OnyxShareService	POST	url	'generateShareUrl'	replaced
 com.onyx.android.sdk.data.v1.OnyxStatementUpdateCheckService	GET	updateLogs/agreement/updatedAt	'agreementUpdateAt'	blocked
 com.onyx.android.sdk.data.v1.OnyxStatementUpdateCheckService	GET	updateLogs/privacy/updatedAt	'privacyUpdateAt'	blocked
 com.onyx.android.sdk.data.v1.OnyxStatisticsService	GET	/api/1/statistics/annotationByDocId	'getAnnotationListByDocId'	blocked

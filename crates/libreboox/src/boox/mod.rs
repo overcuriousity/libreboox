@@ -11,6 +11,7 @@ pub mod cluster;
 pub mod envelope;
 pub mod oss;
 pub mod powers;
+pub mod share;
 pub mod sinks;
 pub mod sync;
 pub mod template_store;
@@ -42,6 +43,10 @@ pub enum Route {
     TemplateHub,
     /// The file name after `/templates/files/`, unchecked.
     TemplateFile(String),
+    /// NeoReader asks for a link to a file it uploaded, for its QR code.
+    ShareLink,
+    /// What follows `/s/`, unchecked: the link itself, opened by anyone who scanned the code.
+    Shared(String),
     /// The cloud-data host's cloud-storage certificate list, which the Library needs for WebDAV.
     CloudCertificates,
     Telemetry,
@@ -160,6 +165,8 @@ const TABLE: &[(Scope, Match, Category)] = &[
     // Sync and storage / Send2Boox and push (OnyxPushService, OnyxShareService).
     (Api, Under("/push"), Refused),
     (Api, Is("/filedatas/shareFileData"), Refused),
+    // `POST url`, the reader's link for a shared file, is answered (`share`); nothing asks with
+    // another method.
     (Api, Is("/url"), Refused),
     // Sync and storage / Backup of app data (OnyxBackupService) and export to the Onyx cloud
     // (OnyxNoteService `AppDatas/newUploadNote`).
@@ -298,6 +305,9 @@ pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> R
     if let Some(name) = path.strip_prefix("/templates/files/") {
         return Route::TemplateFile(name.to_owned());
     }
+    if let Some(token) = path.strip_prefix("/s/") {
+        return Route::Shared(token.to_owned());
+    }
     let oss_auth = auth.is_some_and(|a| a.starts_with("OSS "));
     let uid_key =
         path.strip_prefix('/').and_then(|p| p.strip_prefix(ids.uid.as_str())).is_some_and(|r| r.starts_with('/'));
@@ -309,6 +319,9 @@ pub fn classify(method: &Method, path: &str, auth: Option<&str>, ids: &Ids) -> R
     }
     if let Some(key) = ai_key(method, path) {
         return Route::Ai(key.to_owned());
+    }
+    if *method == Method::POST && api_key(path) == Some("/url") {
+        return Route::ShareLink;
     }
     match listed(path) {
         Some(Category::Telemetry) => return Route::Telemetry,
@@ -497,6 +510,8 @@ async fn handle(st: &AppState, route: Route, req: Request) -> Response {
             Some(res) => res,
             None => sinks::refuse(&st.store, req.method(), req.uri().path(), Category::Refused).await,
         },
+        Route::ShareLink => share::create(st, req).await,
+        Route::Shared(token) => share::open(st, req.method(), &token).await,
         Route::Unknown => envelope::fail(StatusCode::NOT_FOUND),
     }
 }
@@ -617,6 +632,14 @@ mod tests {
             (Method::GET, "/api/1/ai/prompt/list", None, ai_("/ai/prompt/list")),
             (Method::GET, "/api/v2/bookparse/record/12345678", None, ai_("/bookparse/record/12345678")),
             (Method::GET, "/api/v2/bookparse/record", None, Route::Refused),
+            // Sharing by QR code: the link request, and the link a phone opens.
+            (Method::POST, "/api/1/url", Some("Bearer x"), Route::ShareLink),
+            (Method::POST, "/api/v2/url/", None, Route::ShareLink),
+            (Method::GET, "/api/1/url", None, Route::Refused),
+            (Method::POST, "/url", None, Route::Unknown),
+            (Method::GET, "/s/abc", None, Route::Shared("abc".into())),
+            (Method::GET, "/s", None, Route::Unknown),
+            (Method::GET, "/setup", None, Route::Unknown),
         ];
         for (m, p, auth, want) in cases {
             assert_eq!(&classify(m, p, *auth, &ids()), want, "{m} {p} {auth:?}");
