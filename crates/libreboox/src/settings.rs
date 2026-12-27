@@ -145,6 +145,8 @@ pub struct AiSettings {
     pub builtin: std::collections::BTreeMap<String, String>,
     /// Body capture is on until this time (Unix seconds).
     pub capture_until: Option<i64>,
+    /// The Tesseract languages pages are read in (`crate::ai::ocr`), in order; none: OCR is off.
+    pub ocr: Vec<String>,
 }
 
 impl AiSettings {
@@ -385,6 +387,8 @@ pub enum Field {
     AiModel,
     /// A prompt is refused.
     AiPrompt,
+    /// An OCR language is no language name, or there are too many.
+    OcrLanguage,
     /// A library folder is refused.
     LibraryDir,
     /// The library check interval is out of range.
@@ -485,6 +489,8 @@ impl FilterSettings {
 
 /// Longest model name, tablet model name and prompt title or name accepted.
 const MAX_NAME: usize = 200;
+/// Every further language makes a page slower to read, and less exact.
+const MAX_OCR_LANGUAGES: usize = 8;
 /// Longest prompt template accepted (64 KiB).
 const MAX_TEMPLATE: usize = 64 * 1024;
 
@@ -590,6 +596,12 @@ impl AiSettings {
             if self.prompts[..i].iter().any(|o| o.name == p.name) {
                 return Err(invalid(Field::AiPrompt, format!("A prompt named {:?} exists already.", p.name)));
             }
+        }
+        if self.ocr.len() > MAX_OCR_LANGUAGES || !self.ocr.iter().all(|l| crate::ai::ocr::is_language(l)) {
+            return Err(invalid(
+                Field::OcrLanguage,
+                format!("Choose at most {MAX_OCR_LANGUAGES} languages from the list."),
+            ));
         }
         for (id, t) in &self.builtin {
             if !crate::ai::prompt::EDITABLE.iter().any(|b| b.id == id) {
@@ -699,6 +711,7 @@ impl AiSettingsV1 {
             prompts: self.prompts,
             builtin: Default::default(),
             capture_until: self.capture_until,
+            ocr: Vec::new(),
         }
     }
 }

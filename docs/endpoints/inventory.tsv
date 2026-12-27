@@ -437,8 +437,8 @@ com.onyx.android.sdk.ocr.baidu.service.BaiduOCRService	GET	oauth/2.0/token	'acce
 com.onyx.android.sdk.ocr.baidu.service.BaiduOCRService	POST	rest/2.0/ocr/v1/accurate	'accurateOCR'	kept:third-party
 com.onyx.android.sdk.ocr.google.service.GoogleOCRService	POST	images\\:annotate	'ocr'	kept:third-party
 com.onyx.android.sdk.ocr.tencent.service.TencentOCRService	POST	ocr_generalocr	'generalOCR'	kept:third-party
-com.onyx.android.sdk.ocr.volcengine.service.VolcengineOCRService	POST	service/ocr/file	'generalOCR'	planned:5
-com.onyx.android.sdk.ocr.volcengine.service.VolcengineOCRService	POST	service/ocr	'generalOCR'	planned:5
+com.onyx.android.sdk.ocr.volcengine.service.VolcengineOCRService	POST	service/ocr/file	'generalOCR'	replaced
+com.onyx.android.sdk.ocr.volcengine.service.VolcengineOCRService	POST	service/ocr	'generalOCR'	replaced
 com.onyx.android.sdk.speech.client.service.OnyxSpeechService	GET	service/volc/speech/LanguageSupport	'getVolcLanguageInfo'	planned:5
 com.onyx.android.sdk.speech.service.SpeechCloudService	GET		'getTranscriptionResult'	replaced
 com.onyx.android.sdk.speech.service.SpeechCloudService	GET	service/asr/languages	'getAliYunSpeechLangList'	replaced

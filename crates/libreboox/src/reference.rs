@@ -954,8 +954,12 @@ pub fn features(integ: &Integrations) -> Vec<Feature> {
         "Cloud OCR (ONYX provider)",
         "service/ocr, service/ocr/file",
         "onyxHostBaseUrl",
-        (State::Warn, "Not served: 501, recorded under Requests (planned)".to_owned()),
-        "Nothing to set yet.",
+        if ai.ocr.is_empty() {
+            (State::Warn, "Off: no language chosen".to_owned())
+        } else {
+            (State::Ok, format!("Read by Tesseract on this server ({})", ai.ocr.join(", ")))
+        },
+        "Integrations → AI: Page OCR.",
     );
     add(
         "Live dictation",

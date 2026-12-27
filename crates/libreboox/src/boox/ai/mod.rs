@@ -53,6 +53,7 @@ pub mod chat;
 pub mod conversations;
 pub mod lists;
 pub mod minutes;
+pub mod ocr;
 pub mod reading;
 pub mod store;
 pub mod translate;
@@ -100,6 +101,8 @@ pub enum Handler {
     Minutes,
     /// `service/asr/*` (`asr.rs`).
     Asr,
+    /// `service/ocr`, `service/ocr/file` (`ocr.rs`).
+    Ocr,
 }
 
 impl Handler {
@@ -114,6 +117,7 @@ impl Handler {
             Self::BookParse => "bookparse",
             Self::Minutes => "minutes",
             Self::Asr => "asr",
+            Self::Ocr => "ocr",
         }
     }
 }
@@ -153,6 +157,8 @@ pub const ROUTES: &[(&str, &str, Handler)] = &[
     ("POST", "/service/asr/createTask", Handler::Asr),
     ("POST", "/service/asr/getTask", Handler::Asr),
     ("GET", "/service/asr/result/{id}", Handler::Asr),
+    ("POST", "/service/ocr", Handler::Ocr),
+    ("POST", "/service/ocr/file", Handler::Ocr),
 ];
 
 /// Whether `pattern` matches `key` segment by segment (`{id}`: any non-empty segment).
@@ -208,6 +214,8 @@ pub const LIMITS: &[(&str, usize)] = &[
     ("minutes", 256 * KIB),
     ("bookparse", 256 * KIB),
     ("asr", 64 * KIB),
+    // A page as PNG, sent or read from the own store.
+    ("ocr", 64 * MIB),
     // GETs only; no body is expected.
     ("lists", 64 * KIB),
     ("files", 128 * MIB),
@@ -709,6 +717,7 @@ pub async fn handle(st: &AppState, key: &str, req: Request) -> Response {
         Handler::BookParse => bookparse::handle(st, key, req).await,
         Handler::Minutes => minutes::handle(st, key, req).await,
         Handler::Asr => asr::handle(st, key, req).await,
+        Handler::Ocr => ocr::handle(st, key, req).await,
     };
     captured(st, pattern, res).await
 }

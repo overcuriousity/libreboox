@@ -57,6 +57,7 @@ const JOBS_SHOWN: i64 = 20;
 const PLACEHOLDERS: &str = "{author} {book} {text} {lang} {words}";
 
 mod jobs;
+mod ocr;
 mod prompts;
 
 use jobs::{jobs_part, jobs_section};
@@ -80,6 +81,7 @@ pub fn routes() -> Router<AppState> {
         .route("/integrations/ai/builtin/{id}", post(save_builtin))
         .route("/integrations/ai/builtin/{id}/reset", post(reset_builtin))
         .route("/integrations/ai/restore/{token}", post(restore))
+        .route("/integrations/ai/ocr", post(ocr::save))
         .route("/integrations/ai/jobs", get(jobs_part))
         .route("/integrations/ai/capture", post(capture_turn))
         .route("/integrations/ai/capture/remove", post(capture_remove))
@@ -312,6 +314,7 @@ struct View {
     model: ModelForm,
     upstream: Html,
     prompts: Html,
+    ocr: Html,
     jobs: Html,
     errors: Vec<(String, String)>,
     capture: Html,
@@ -440,6 +443,7 @@ async fn view(st: &AppState, d: Draft) -> Result<View, Error> {
         model,
         upstream,
         prompts: prompts_html,
+        ocr: ocr::section(st, None).await,
         jobs: jobs_section(st).await?,
         errors: d.errors,
         capture: capture_section(st, false),
