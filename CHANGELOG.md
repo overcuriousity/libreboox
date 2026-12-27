@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.28] - 2026-12-27
+
 ### Added
 
 - **Dictation**: the microphone key of the BOOX keyboard works with your **Transcription** model. The tablet streams the microphone to libreboox and gets the text back while you speak; no third party is involved. It needs nothing but the model, chosen under **Integrations**, **AI**; pick your language on the tablet, which starts with English. Built from the vendor code and the speech engine's public protocol; not confirmed on a tablet yet. See the guide, section 13.
