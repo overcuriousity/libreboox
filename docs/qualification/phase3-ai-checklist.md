@@ -29,6 +29,7 @@ Marks: **inferred** follows from the code's shapes but was never seen; **guess**
 
 | Endpoint | To confirm (inferred / guess) | On the tablet | Capture `route` | Result |
 |---|---|---|---|---|
+| `translate` document (Sync Gateway), key `feishuFY` | The channel and the other fields (inferred, as for `aliyunAI`). | With a translation model set and the tablet synced, the engine list of the reader's translation shows only ONYX, and it is selected without a tap. | | |
 | `POST service/translateViaStream` | Lines are cumulative, the last wins (inferred); how often lines may come (libreboox: at most one per 250 ms, one per finished text, keepalive after 20 s); the error is read from `result_code` and `ResponseMetadata.Error` (inferred). | Reader and dictionary with the Volcengine provider translate a word, a sentence, a paragraph. A failing endpoint shows an error, not a hang. | `/service/translateViaStream` | confirmed in the reader 2026-12-15 (libreboox 2026.12.18, ONYX, a selection of several paragraphs). Needed the `feishuFY` quota fix: before it the tablet sent nothing ("Fehler beim Abrufen der Daten"). Dictionary app, Übersetzung tab confirmed 2026-12-15: a word and a sentence (ONYX is ksync's `VolcengineTranslateProvider`, about 0.5 s). A failing endpoint and the line timing not checked. |
 | `POST service/translate` | `DetectedSourceLanguage` empty when the source is automatic (guess). | As above, where the app does not stream; a long paragraph does not time out (non-streamed, no keepalive). | `/service/translate` | |
 

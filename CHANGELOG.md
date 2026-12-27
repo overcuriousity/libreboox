@@ -8,6 +8,10 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 - **Page OCR** (**Integrations**, **AI**, **Page OCR**): online recognition in the tablet's reader is answered by Tesseract on your server. Install Tesseract with the languages of your books, tick them, and Save; until then it stays off. No AI endpoint is involved, pages go to no other service, and each image is deleted once it is read. Built from the vendor code; not confirmed on a tablet yet. See the guide, section 13.
 
+### Changed
+
+- **Translation**: with a translation (or chat) model set up, the tablet offers ONYX, the engine libreboox answers, as its only one. Until now it also offered Bing, preselected unless the tablet's language is Chinese, and Bing never worked. Not confirmed on a tablet yet.
+
 ## [2026.12.27] - 2026-12-24
 
 ### Removed
