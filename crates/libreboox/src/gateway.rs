@@ -348,6 +348,20 @@ impl Client {
         Ok(true)
     }
 
+    /// Deletes the document `id`; fine when there is none. The tombstone names the document's owner
+    /// and scope, so the devices that pulled it learn of the deletion.
+    pub async fn delete_doc(&self, id: &str) -> Result<(), Error> {
+        let Some(doc) = self.get_doc(id).await? else {
+            return Ok(());
+        };
+        let tombstone = json!({"_rev": doc["_rev"], "_deleted": true, "user": doc["user"], "dbId": doc["dbId"]});
+        if self.put_doc_if(id, &tombstone).await? {
+            Ok(())
+        } else {
+            Err(Error::Gateway("A document changed while it was being deleted.".into()))
+        }
+    }
+
     /// One page of every document in the database, tombstones included, regardless of channel: each
     /// one's winning revision, at most `limit` changes after `since` (`""`: from the start), and the
     /// sequence to continue from (equal to `since` when nothing is left). `_local/` documents and

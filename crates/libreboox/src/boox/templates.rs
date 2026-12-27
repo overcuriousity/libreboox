@@ -22,7 +22,7 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-
 /// Everything but the unreserved characters is escaped in a link's path segment.
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 /// RFC 5987 `attr-char`: what `filename*` may carry unescaped.
-const ATTR: &AsciiSet = &NON_ALPHANUMERIC
+pub(super) const ATTR: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'!')
     .remove(b'#')
     .remove(b'$')
@@ -273,6 +273,6 @@ pub async fn serve(t: &StoredTemplate, method: &Method, disposition: Disposition
     res
 }
 
-fn method_not_allowed() -> Response {
+pub(super) fn method_not_allowed() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET, HEAD")]).into_response()
 }

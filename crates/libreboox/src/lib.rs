@@ -2,6 +2,7 @@ pub mod ai;
 pub mod apk;
 pub mod app;
 pub mod backup;
+pub mod bitvault;
 pub mod boox;
 pub mod bundled;
 pub mod companion;

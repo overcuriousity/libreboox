@@ -507,7 +507,7 @@ Every model is chosen from a list, grouped by endpoint: libreboox asks each endp
 |---|---|---|
 | AI chat (reader "ask", notes "writing", dictionary "asking") | chat, or the picked tablet model | Answers stream. libreboox sends the tablet a keepalive every 20 s, so a slow model does not time out; 50 s with nothing at all from the endpoint ends the answer with "The AI endpoint did not answer." |
 | Reading assistant | chat; images for a photographed page | Up to 3 follow-up questions. |
-| Translation (provider ONYX, in the reader and the dictionary) | translation | At most 50 texts per call. |
+| Translation (provider ONYX, in the reader and the dictionary) | translation | At most 50 texts per call. With a translation model set up, ONYX is the only provider the tablet offers after its next sync; without one it also lists Bing, which does not work. |
 | Book summary | summary | EPUB, PDF, TXT only (no MOBI, AZW3, DJVU, scanned PDFs). See below. |
 | Meeting minutes | minutes (a vision model: it reads the handwritten pages) | Three options: Summary, To-dos, Decisions. |
 | Transcription of recordings | transcription | At most 100 MiB per recording; at most 3 waiting. |
@@ -603,6 +603,26 @@ Notebooks sync between the tablets and libreboox on their own (the notes app's c
 - **Per tablet**: the companion counts the notebooks in the notes app (trash left out) when it opens and with **Check connections**, and sends only the numbers, never titles or content. "notebooks unknown" means the companion could not read the notes app; a tablet without a count is not listed.
 - **"not all notes have synced yet"** (a warning): a tablet has counted more notebooks than libreboox holds for over an hour. Open the notes app on that tablet and check its sync.
 - When Sync Gateway cannot be read, the row says why and shows the last count.
+
+## 16. Sharing by QR code
+
+In NeoReader, sharing a screenshot or a PDF exported from Markdown as a QR code puts the file on your libreboox. Whoever scans the code opens it without signing in, so the phone must be able to reach your libreboox.
+
+- The link holds a random 256-bit token and works for 24 hours. Until then anyone who has it, for example from a reverse-proxy access log, can open that file and nothing else. It cannot be withdrawn earlier.
+- Pictures and text open in the browser; other files are downloaded. Expired files are deleted within the hour.
+
+If your libreboox is not reachable from outside, use a [bitvault](https://github.com/overcuriousity/bitvault) that is: enter its address under **Integrations → Sharing**, and its uploader password if it has one. Each shared file then becomes an unlisted paste there for 24 hours, and the code opens that page.
+
+- Unlisted pastes are not encrypted: whoever runs or administers that bitvault can read the file.
+- Its settings must offer `unlisted` pastes and an expiry of 24 hours. Saving checks this.
+- When bitvault does not answer, sharing fails on the tablet. libreboox never makes a link of its own instead.
+
+## 17. Sending files to the tablet
+
+**Integrations → Send to tablet** takes any file up to 512 MiB. The tablet learns of it with its next sync and lists it in BooxDrop, which saves it in the tablet's `Push` folder: by itself during the first day, after that when you tap it. Every tablet of this libreboox gets it.
+
+- Files stay on libreboox until you remove them there or delete them in BooxDrop. They are part of a backup.
+- BooxDrop's transfer within your network needs no server and keeps working as before. Its remote access from outside and its WeChat transfer do not work with libreboox.
 
 ## Logs and privacy
 

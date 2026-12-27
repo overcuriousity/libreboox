@@ -48,14 +48,14 @@ if (typeof document !== "undefined") {
   document.addEventListener("htmx:afterSettle", showSent);
   document.addEventListener("DOMContentLoaded", showSent);
 
-  // A book over the upload limit is refused before anything is sent: the request is cancelled and
+  // A file over the upload limit is refused before anything is sent: the request is cancelled and
   // the files are named under the upload box.
   document.addEventListener("htmx:beforeRequest", (e) => {
     const input = e.detail.elt.querySelector?.("input[data-lb-max]");
     if (!input) return;
     const max = Number(input.dataset.lbMax);
     const big = [...input.files].filter((f) => f.size > max).map((f) => f.name);
-    const box = document.getElementById("lib-files-error");
+    const box = document.getElementById(input.getAttribute("aria-describedby"));
     if (box) box.hidden = big.length === 0;
     if (big.length === 0) return;
     e.preventDefault();

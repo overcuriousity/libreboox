@@ -67,6 +67,7 @@ These are not Retrofit interfaces, so they are not rows of `inventory.tsv`. All 
 | `/sink/log/…` | any | 204, body discarded unread, not recorded. |
 | `/templates/hub` | GET, HEAD | The Template Hub page: the owner's templates, each a button that hands the template to the notes app (`native.downloadLibrary`). One same-origin script. |
 | `/templates/files/<name>` | GET, HEAD | A template file, by the name the hub lists. |
+| `/s/<token>` | GET, HEAD | A file shared by QR code from the reader, to anyone with the link, for 24 hours. Pictures and text are shown, anything else is downloaded. Then 404, and the file is deleted. |
 | `/api/v1/companion/enroll`, `endpoints`, `revoke`, `reference`, `probe`, `notes` | POST, GET, POST, GET, POST, POST | The companion's API: enrollment with a one-time code (handed out by USB setup only), the cluster entry, revoke (Unenroll); the notebook count (numbers only); the hosts and the Private DNS settings to measure, and the measurement (cleaned rather than refused: what was not asked for is dropped, texts are trimmed; stored per device, answered with each row judged: each row carries `id`, `label` and `how`, its lines `state`, `group`, `item`, `via`, `expected`, `result` and `text`. Groups: `problem`, `blocked`, `libreboox` (a cluster field pointing at libreboox, a host the cluster entry replaces (the companion shows one entry per row, by `label`, with the hosts it replaces), or a host whose DNS answers libreboox's address), `custom` (your own entries, blocked or answered by libreboox), `not_filtered` (accepted) and `info`. A host line in `not_filtered` also carries `why`, a short plain-language reason it is accepted (the row's, or for `data.boox.com` and `en-data.boox.com`, which handwriting recognition calls directly, that reason; the companion shows each reason once with its hosts); `crates/libreboox/src/reference.rs`, which repeats the Hosts table above, a test keeping its listed hosts equal to the block list). |
 | `/api/v1/companion/notes` | POST | The companion's count of notebooks and folders in the notes app (`{"notebooks", "folders", "measuredAt"}`, numbers only; `null` when the notes app could not be read); 204. The latest per device is shown on the Integrations overview beside the notebooks Sync Gateway holds (`crates/libreboox/src/notes.rs`). |
 | `/api/v1/setup/…` | GET, POST | The USB setup runners' API (owner session or setup code). |
@@ -117,6 +118,21 @@ Notes, reader data and calendar memos are sync documents in Couchbase replicatio
 | `certificates/findByNameWithKey` (cloud-data host, `name=cloudStorageV2` or `cloudStorage`) | GET | An empty provider list, encrypted as the app expects. The Library then uses its built-in providers, so WebDAV works. Other names: 404, refused. | done |
 | Books in the BOOX cloud library: uploads, the tablet's own uploads, WebDAV folders | – | No new tablet endpoint: the tablet reads what libreboox already serves. For a book uploaded in the web app or found in the owner's WebDAV folders (read only: PROPFIND and GET), libreboox writes three Sync Gateway documents: the metadata record (`<uid>#<bookId>`, channel `<uid>-READER_LIBRARY`), its commit, and a `msgType` 6 message (`<uid>-MESSAGE`); the file goes to libreboox's own OSS store. Books the tablet uploads itself are listed from the `<uid>-READER_LIBRARY` changes feed (records whose file is in libreboox's store). Delete writes the removal documents (metadata `status` 1 with `librebooxRemoved`, commit, MESSAGE); a record the tablet set to `status` ≠ 0 is in the tablet's trash (kept, listed as such, back at `status` 0 after a restore); a record the tablet deleted deletes the book on libreboox and gets nothing written. Nothing is written to WebDAV. Guide section 14. | done, tablet: pending |
 
+### Sharing by QR code
+
+| Endpoint | Method | libreboox answers | Phase |
+|---|---|---|---|
+| `url` (NeoReader: a screenshot, or a PDF exported from Markdown) | POST | A link (`/s/<token>`, above) to the file the reader has just put into the OSS store under `<uid>/share/`. The reader shows it as a QR code. With a bitvault set: the address of an unlisted paste there with the file, for 24 hours; 502 when it takes none. | done, tablet: pending |
+
+### Files sent to the tablet
+
+| Endpoint | Method | libreboox answers | Phase |
+|---|---|---|---|
+| `push/message?where=` (BooxDrop's search) | GET | `{count, list}` without an envelope: the files sent from the web app whose name contains `title`, newest first, by `limit` and `offset`. | done, tablet: pending |
+| `push/message/batchDelete` (BooxDrop's delete) | POST | Deletes the files and messages named in `ids`; an unknown id is ignored. | done, tablet: pending |
+
+BooxDrop's own list and its automatic download need no endpoint: each file is a synced message document (`<uid>-MESSAGE`, `msgType` 2, `contentType` `digital_content`). The download is a presigned GET on the OSS store (query `OSSAccessKeyId`, `Expires`, `Signature`, `security-token`). BooxDrop's remote access, an unencrypted WebSocket at `/share/<uid>` on port 80, is not served (owner decision 2026-12-27).
+
 ### Note templates
 
 | Endpoint | Method | libreboox answers | Phase |
@@ -133,7 +149,7 @@ All AI in the apps goes through one app (ksync) to the main API. libreboox serve
 |---|---|---|---|
 | Chat stream | `POST service/sendMessageWithStream` (not a Retrofit row) | The answer as a stream of lines from the chat model, or the tablet model picked; a keepalive line every 20 s. Saved in the conversation. | done, tablet: pending |
 | Reading assistant | `POST service/ai/reading` | `init`: the reading prompt for the book. Otherwise a stream from the chat model (images model for a picture), then up to 3 follow-up questions. | done, tablet: pending |
-| Translation (Volcengine-shaped; shown as ONYX on the tablet) | `POST service/translate`, `POST service/translateViaStream` (not a Retrofit row) | The translation of each text (at most 50), in Volcengine's shape; the stream grows line by line. | done, tablet: pending |
+| Translation (Volcengine-shaped; shown as ONYX on the tablet) | `POST service/translate`, `POST service/translateViaStream` (not a Retrofit row) | The translation of each text (at most 50), in Volcengine's shape; the stream grows line by line. The `translate` document in Sync Gateway makes ONYX the only engine the tablet offers. | done, tablet: pending |
 | Conversations | `DELETE service/ai/conversation/{conversationId}/record/{id}`, `DELETE service/ai/conversation`, `DELETE service/ai/conversation/{id}`, `GET service/ai/conversation`, `GET service/ai/conversation/{id}/record`, `POST service/ai/conversation`, `POST service/ai/conversation/{id}/interrupt`, `PUT service/ai/conversation/{id}` | Stored on libreboox until deleted on the tablet; newest first, paged. Interrupt stops the running answer. | done, tablet: pending |
 | Conversation id | `GET users/anonymousId` | The account's uid. | done, tablet: pending |
 | Model and prompt lists | `GET ai/prompt/list`, `GET service/ai/modelConfig` | The owner's prompts for the asked scene; the owner's tablet models, the default marked (one model `libreboox` when none). Neither needs a token (the tablet sends none). | done, tablet: pending |
@@ -167,7 +183,7 @@ Not available: live transcription in the notes app (recorder, meetings). The app
 
 ### Areas with no replacement
 
-Push, Send2Boox, backup, updates, dictionaries, fonts, stores, holidays and RSS have no replacement in libreboox, done or planned. They are in the two sections below.
+Send2Boox, backup, updates, dictionaries, fonts, stores, holidays and RSS have no replacement in libreboox, done or planned. They are in the two sections below.
 
 ## Not replaced: blocked
 
@@ -185,7 +201,7 @@ Onyx's own services that libreboox refuses. The call reaches libreboox (the clus
 | Terms, privacy, feature flags | `OnyxStatementUpdateCheckService`, `data.v2.ContentService`, `OnyxOTAService` | `GET updateLogs/agreement/updatedAt`, `GET updateLogs/privacy/updatedAt`, `GET service/noteLab/features`, `GET updateLogs/html/title`, `GET deviceconfigs/query` | 404, recorded as telemetry | Terms and privacy update checks and the lab-feature list get nothing. |
 | Help, FAQ, manual | `FeedbackService`, `UserManualService` | `GET faqs/category/list`, `GET faqs`, `GET faqs/{id}`, `GET cloudFiles/download/list` | 404, recorded as telemetry | Help, FAQ and the online manual do not load. |
 | Feedback | `AIAssistantService` | `POST feedbacks` | 404, recorded as refused | Feedback cannot be sent. |
-| Push, Send2Boox, share | `OnyxPushService`, `OnyxShareService` | `DELETE push/message/{id}`, `GET push/broadcast`, `GET push/message`, `POST push/message/batchDelete`, `POST push`, `POST push/saveAndPush`, `GET filedatas/shareFileData`, `POST url`, `GET users` | 404, recorded as refused (`users`: 501, recorded as unknown) | Send2Boox, push to the device and share links do not work. |
+| Push, Send2Boox, share | `OnyxPushService`, `OnyxShareService` | `DELETE push/message/{id}`, `GET push/broadcast`, `POST push`, `POST push/saveAndPush`, `GET filedatas/shareFileData`, `GET users` | 404, recorded as refused (`users`: 501, recorded as unknown) | Send2Boox's own site, sending from the tablet and sharing notes by link do not work. Files are sent from libreboox's web app instead (above). |
 | Device messages | `CloudAccountService`, `data.v2.ContentService` | see account extras (`devices/action/state`); `GET messages/type/notification`, `POST messages/setMessagesAsReaded` | 501, recorded as unknown | No BOOX notifications. |
 | Cloud backup, export to the Onyx cloud | `OnyxBackupService`, `OnyxNoteService` | `DELETE appDatas/{appDataID}/{dataFileID}`, `GET appDatas/findBackupDatas`, `POST appDatas/add`, `POST appDatas/uploadData`, `POST /api/1/AppDatas/newUploadNote` | 404, recorded as refused | No BOOX cloud backup. Notes are kept by sync instead. |
 | App store, shared app settings | `OnyxOTAService`, `EACCloudService` | `GET apks/getByPkg`, `GET apks`, `GET apks/{id}`, `GET apks/search`, `GET apks/touchDownloadCount`, `GET categories/app`, `POST apks/batchQuery`, `DELETE appConf/{id}`, `GET appConf/checkVersion`, `GET appConf/getConfByCode`, `GET appConf/my`, `GET appConf/query`, `GET appConf/recommended`, `GET AppConfs/checkVersion`, `GET AppConfs/getConfByCode`, `GET AppConfs/query`, `GET appConf/tags`, `POST appConf/{id}/download`, `POST appConf` | 404, recorded as refused | The app store is disabled by setup. F-Droid or Obtainium instead. |
@@ -267,13 +283,13 @@ Every row of `inventory.tsv` is in exactly one category, in its `category` colum
 
 | Category | Section | Rows |
 |---|---|---|
-| `replaced` | Replaced by libreboox, done | 50 |
+| `replaced` | Replaced by libreboox, done | 53 |
 | `planned:5` | Replaced, planned: engine research | 2 |
-| `blocked` | Not replaced: blocked | 209 |
+| `blocked` | Not replaced: blocked | 206 |
 | `kept:vendor` | Cannot change: Onyx content and updates | 32 |
 | `kept:third-party` | Cannot change: engines and SDKs | 22 |
 | `kept:store` | Cannot change: book stores | 97 |
 | `kept:user-chosen` | Cannot change: services the owner signs into | 147 |
 | | **All** | **559** |
 
-Of these, 50 rows get a working answer from libreboox today, 277 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 2 are Onyx calls to a URL set at call time, which libreboox never hands out.
+Of these, 53 rows get a working answer from libreboox today, 274 more reach libreboox and are refused and recorded, 230 go to a third party and never reach it, and 2 are Onyx calls to a URL set at call time, which libreboox never hands out.

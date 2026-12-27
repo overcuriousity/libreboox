@@ -162,6 +162,8 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     crate::ai::jobs::start_pruning(&st.store).await;
     // AI capture files are deleted once capture has ended, now and every minute.
     crate::ai::capture::start_sweeping(&st).await;
+    // Files shared by QR code are deleted after a day, now and hourly.
+    crate::boox::share::start_sweeping(&st);
     // Templates in Trash for 30 days are deleted, hourly.
     oc_kit::trash::spawn_purger(st.templates.clone(), std::time::Duration::from_secs(3600));
     // The tablet learns where to upload books from a Sync Gateway document (R§6.1).
@@ -178,7 +180,7 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let unknown = Router::new().fallback(unknown).with_state(st.clone());
     let icon = Router::new().route("/favicon.ico", get(favicon));
     let ui = owner.merge(icon).merge(asset_router()).merge(assets().1.clone()).merge(unknown);
-    // Every route keeps the kit's limits (1 MiB bodies), but template and book uploads.
+    // Every route keeps the kit's limits (1 MiB bodies), but template, book and send uploads.
     let uploads = Limits {
         body_bytes: crate::web::TEMPLATE_BATCH,
         timeout: std::time::Duration::from_secs(600),
@@ -204,7 +206,8 @@ pub async fn build(st: AppState) -> Result<Router, Error> {
     let limits = Limits {
         overrides: vec![
             ("/integrations/templates/upload", uploads),
-            (crate::web::BOOK_UPLOAD, books),
+            (crate::web::BOOK_UPLOAD, books.clone()),
+            (crate::web::SEND_UPLOAD, books),
             ("/backup/download", backup),
             (crate::web::RESTORE_UPLOAD, restore),
         ],

@@ -1,0 +1,26 @@
+<div id="send" class="oc-columns oc-stack">
+  {%- let crumb = "Send to tablet" %}{% include "breadcrumb.html" %}
+  <div class="oc-page-head"><h1 class="oc-text-page">Send to tablet</h1></div>
+  <p class="oc-secondary">Any file. It appears in BooxDrop on every tablet of this libreboox, which downloads it by itself during the first day after its sync, or later when you tap it. Files stay here until you remove them. Books belong in the <a href="/integrations/library">Library</a>.</p>
+  <form class="lb-drop" hx-post="/integrations/send/upload" hx-encoding="multipart/form-data" hx-trigger="change" hx-target="#send" hx-swap="outerHTML" data-lb-progress="send-progress">
+    <label class="lb-drop__zone" for="send-files"><span>Drop files here or</span> <span class="oc-btn">{{ oc_kit::ui::Icon::New }}<span>Send files</span></span><span class="oc-secondary">At most 512 MiB each.</span></label>
+    <input class="lb-drop__input" id="send-files" type="file" name="file" multiple data-lb-max="{{ max }}" aria-describedby="send-files-error">
+  </form>
+  <div id="send-files-error" hidden>{{ oc_kit::ui::Html::from(oc_kit::ui::Notice::danger("Larger than 512 MiB, not uploaded.")) }}</div>
+  {%- let progress = "send-progress" %}{% include "upload_progress.html" %}
+  {%- if items.is_empty() %}
+  <div class="oc-empty"><p>Nothing sent yet.</p></div>
+  {%- else %}
+  <ul class="oc-list lb-list" role="list" aria-label="Sent files">
+  {%- for f in items %}
+    <li class="oc-list__item">
+      <div class="oc-list__main oc-stack lb-tight">
+        <span class="oc-list__title lb-break">{{ f.name }}</span>
+        <span class="oc-secondary">{{ f.facts }}</span>
+      </div>
+      <span class="oc-row lb-actions"><button type="button" class="oc-btn oc-btn--danger" hx-post="/integrations/send/{{ f.id }}/remove" hx-target="#send" hx-swap="outerHTML" hx-disabled-elt="this">Remove</button></span>
+    </li>
+  {%- endfor %}
+  </ul>
+  {%- endif %}
+</div>

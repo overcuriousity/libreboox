@@ -781,3 +781,251 @@ async fn store_own_file_then_get() {
     assert!(libreboox::boox::oss::store_own_file(&h.st, "other/reader/x", &src, "application/pdf").await.is_err());
     assert_eq!(h.blob_rows().await.len(), 1);
 }
+
+/// NeoReader's QR sharing: the file goes to `<uid>/share/<name>`, then `POST url` asks for a link.
+async fn share(h: &Harness, bearer: Option<&str>, key: &str, bucket: &str) -> (StatusCode, Value) {
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("key", key)
+        .append_pair("bucket", bucket)
+        .append_pair("expires", "86400")
+        .finish();
+    call_json(&h.app, Method::POST, "/api/1/url", bearer, Some(form), Some("application/x-www-form-urlencoded")).await
+}
+
+/// The path of the link in a `POST url` answer.
+fn link_path(b: &Value) -> String {
+    let url = b["data"]["url"].as_str().unwrap_or_else(|| panic!("no link: {b}"));
+    url.strip_prefix(&format!("https://{HOST}")).unwrap().to_owned()
+}
+
+/// What a phone without any sign-in gets.
+async fn open_link(h: &Harness, method: Method, path: &str) -> (StatusCode, axum::http::HeaderMap, Bytes) {
+    let r = Request::builder().method(method).uri(path).header(header::HOST, HOST).body(Body::empty()).unwrap();
+    let res = h.app.clone().oneshot(r).await.unwrap();
+    let (s, hd) = (res.status(), res.headers().clone());
+    (s, hd, res.into_body().collect().await.unwrap().to_bytes())
+}
+
+#[tokio::test]
+async fn a_shared_file_opens_by_its_link_for_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let key = format!("{}/share/Seite 1.png", h.uid());
+    assert_eq!(h.put(&c, &key, b"picture").await.status(), StatusCode::OK);
+    let (s, b) = share(&h, Some(&h.bearer), &key, &h.bucket()).await;
+    assert_eq!((s, &b["code"], &b["result_code"]), (StatusCode::OK, &json!(0), &json!(0)), "{b}");
+    let path = link_path(&b);
+    assert!(!path.contains(h.uid()), "the link names neither the account nor the file");
+
+    let (s, hd, body) = open_link(&h, Method::GET, &path).await;
+    assert_eq!((s, &body[..]), (StatusCode::OK, &b"picture"[..]));
+    assert_eq!(hd[header::CONTENT_TYPE], "image/png");
+    assert_eq!(hd[header::CONTENT_LENGTH], "7");
+    assert_eq!(hd[header::CONTENT_DISPOSITION], "inline; filename*=UTF-8''Seite%201.png");
+    assert_eq!(hd[header::CACHE_CONTROL], "no-store");
+    assert_eq!(hd[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    let (s, hd, body) = open_link(&h, Method::HEAD, &path).await;
+    assert_eq!((s, body.len()), (StatusCode::OK, 0));
+    assert_eq!(hd[header::CONTENT_LENGTH], "7");
+    assert_eq!(open_link(&h, Method::POST, &path).await.0, StatusCode::METHOD_NOT_ALLOWED);
+
+    h.now.fetch_add(24 * 3600 - 1, Ordering::SeqCst);
+    assert_eq!(open_link(&h, Method::GET, &path).await.0, StatusCode::OK);
+    h.now.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(open_link(&h, Method::GET, &path).await.0, StatusCode::NOT_FOUND);
+}
+
+/// The reader may reuse a file name: an older link must not show the newer file.
+#[tokio::test]
+async fn sharing_the_same_name_again_leaves_the_first_link_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let key = format!("{}/share/a.pdf", h.uid());
+    h.put(&c, &key, b"first").await;
+    let one = link_path(&share(&h, Some(&h.bearer), &key, &h.bucket()).await.1);
+    h.put(&c, &key, b"second").await;
+    let two = link_path(&share(&h, Some(&h.bearer), &key, &h.bucket()).await.1);
+    assert_ne!(one, two);
+    let (_, hd, body) = open_link(&h, Method::GET, &one).await;
+    assert_eq!(&body[..], b"first");
+    assert_eq!(hd[header::CONTENT_DISPOSITION], "attachment; filename*=UTF-8''a.pdf");
+    assert_eq!(&open_link(&h, Method::GET, &two).await.2[..], b"second");
+}
+
+/// A file that a browser would run on this origin is only ever downloaded.
+#[tokio::test]
+async fn a_shared_page_is_downloaded_not_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let key = format!("{}/share/x.html", h.uid());
+    let mut o = h.oss(Method::PUT, &key);
+    o.content_type = Some("text/html".into());
+    h.send(&c, &o, Body::from("<script>1</script>")).await;
+    let path = link_path(&share(&h, Some(&h.bearer), &key, &h.bucket()).await.1);
+    let (_, hd, _) = open_link(&h, Method::GET, &path).await;
+    assert_eq!(hd[header::CONTENT_TYPE], "application/octet-stream");
+    assert_eq!(hd[header::CONTENT_DISPOSITION], "attachment; filename*=UTF-8''x.html");
+}
+
+#[tokio::test]
+async fn only_uploaded_shares_of_a_signed_in_device_get_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let (uid, bucket) = (h.uid().to_owned(), h.bucket());
+    let (key, note) = (format!("{uid}/share/a.png"), format!("{uid}/note/a.png"));
+    h.put(&c, &key, b"a").await;
+    h.put(&c, &note, b"private").await;
+    assert_eq!(share(&h, None, &key, &bucket).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(share(&h, Some("x"), &key, &bucket).await.0, StatusCode::UNAUTHORIZED);
+    for bad in [&*note, &format!("{uid}/share/../note/a.png"), &format!("{uid}/share/"), "q_other/share/a.png", ""] {
+        assert_eq!(share(&h, Some(&h.bearer), bad, &bucket).await.0, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    assert_eq!(share(&h, Some(&h.bearer), &key, "other").await.0, StatusCode::BAD_REQUEST);
+    let gone = format!("{uid}/share/gone.png");
+    assert_eq!(share(&h, Some(&h.bearer), &gone, &bucket).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(h.blob_rows().await.len(), 2, "nothing was stored for a refused link");
+    for p in ["/s/", "/s/x", "/s/..", "/s/%2e%2e", &format!("/s/{}", "A".repeat(43)), &format!("/s/{}", "%".repeat(43))]
+    {
+        assert_eq!(open_link(&h, Method::GET, p).await.0, StatusCode::NOT_FOUND, "{p}");
+    }
+}
+
+#[tokio::test]
+async fn old_shares_are_swept_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let (key, note) = (format!("{}/share/a.png", h.uid()), format!("{}/note/a.png", h.uid()));
+    h.put(&c, &key, b"a").await;
+    h.put(&c, &note, b"n").await;
+    share(&h, Some(&h.bearer), &key, &h.bucket()).await;
+    assert_eq!(h.blob_rows().await.len(), 3);
+    h.now.fetch_add(24 * 3600 - 1, Ordering::SeqCst);
+    libreboox::boox::share::sweep(&h.st).await.unwrap();
+    assert_eq!(h.blob_rows().await.len(), 3, "still within the day");
+    h.now.fetch_add(1, Ordering::SeqCst);
+    libreboox::boox::share::sweep(&h.st).await.unwrap();
+    assert_eq!(h.blob_rows().await.len(), 1);
+    assert_eq!(h.blob_rows().await[0].0, note);
+}
+
+type Got = Arc<std::sync::Mutex<Vec<(Option<String>, String)>>>;
+
+/// A bitvault that records each create (the uploader password and the body) and answers `status`.
+async fn fake_bitvault(status: StatusCode) -> (url::Url, Got) {
+    let got: Got = Arc::default();
+    let seen = got.clone();
+    let create = move |h: axum::http::HeaderMap, b: Bytes| async move {
+        let password = h.get("x-uploader-password").map(|v| String::from_utf8(v.as_bytes().to_vec()).unwrap());
+        seen.lock().unwrap().push((password, String::from_utf8_lossy(&b).into_owned()));
+        (status, axum::Json(json!({"id": "x", "words": "a b c", "url": "https://paste.example/a-b-c"})))
+    };
+    let app = axum::Router::new().route("/sub/api/v1/pastes", axum::routing::post(create));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = url::Url::parse(&format!("http://{}/sub", l.local_addr().unwrap())).unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, got)
+}
+
+#[tokio::test]
+async fn with_a_bitvault_set_the_link_is_a_paste_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let (url, got) = fake_bitvault(StatusCode::CREATED).await;
+    h.st.settings.update(&h.store, |i| i.share.bitvault = Some(url)).await.unwrap();
+    h.store.set_secret(libreboox::settings::BITVAULT_PASSWORD, "pässword").await.unwrap();
+    let c = sts(&h).await;
+    let key = format!("{}/share/a.png", h.uid());
+    h.put(&c, &key, b"picture").await;
+    let (s, b) = share(&h, Some(&h.bearer), &key, &h.bucket()).await;
+    assert_eq!((s, &b["data"]["url"]), (StatusCode::OK, &json!("https://paste.example/a-b-c")), "{b}");
+    assert_eq!(h.blob_rows().await.len(), 1, "no copy for a link of libreboox's own");
+    let got = got.lock().unwrap();
+    let (password, body) = &got[0];
+    assert_eq!(password.as_deref(), Some("pässword"));
+    let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("no {s} in {body}"));
+    // bitvault wants the privacy level before the file.
+    assert!(at("name=\"privacy\"\r\n\r\nunlisted\r\n") < at("name=\"file\"; filename=\"a.png\""), "{body}");
+    assert!(at("name=\"expiry\"\r\n\r\n24hour\r\n") < at("Content-Type: image/png\r\n"), "{body}");
+    assert!(body.contains("\r\n\r\npicture\r\n"), "{body}");
+}
+
+/// The owner chose bitvault: a link of libreboox's own would point the phone somewhere else.
+#[tokio::test]
+async fn a_bitvault_that_refuses_gives_no_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let (url, _) = fake_bitvault(StatusCode::FORBIDDEN).await;
+    h.st.settings.update(&h.store, |i| i.share.bitvault = Some(url)).await.unwrap();
+    let c = sts(&h).await;
+    let key = format!("{}/share/a.png", h.uid());
+    h.put(&c, &key, b"picture").await;
+    assert_eq!(share(&h, Some(&h.bearer), &key, &h.bucket()).await.0, StatusCode::BAD_GATEWAY);
+    assert_eq!(h.blob_rows().await.len(), 1);
+}
+
+/// The URL the OSS SDK presigns for `key`: the signature covers `Expires` in place of `Date`, no
+/// headers, and the resource with the security token.
+fn presigned(h: &Harness, c: &Creds, method: &str, key: &str, expires: i64) -> String {
+    let mut mac = Hmac::<Sha1>::new_from_slice(c.secret.as_bytes()).unwrap();
+    mac.update(format!("{method}\n\n\n{expires}\n/{}/{key}?security-token={}", h.bucket(), c.token).as_bytes());
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("Expires", &expires.to_string())
+        .append_pair("OSSAccessKeyId", &c.id)
+        .append_pair("Signature", &STANDARD.encode(mac.finalize().into_bytes()))
+        .append_pair("security-token", &c.token)
+        .finish();
+    format!("/{}?{query}", key.replace(' ', "%20"))
+}
+
+async fn plain(h: &Harness, method: Method, uri: &str) -> (StatusCode, Bytes) {
+    let (s, _, b) = open_link(h, method, uri).await;
+    (s, b)
+}
+
+/// BooxDrop downloads a file sent to the tablet by a URL it presigns itself.
+#[tokio::test]
+async fn a_presigned_url_reads_its_object_until_it_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = harness(dir.path()).await;
+    let c = sts(&h).await;
+    let key = format!("{}/push/a b.pdf", h.uid());
+    h.put(&c, &key, b"book").await;
+    let soon = h.now.load(Ordering::SeqCst) + 1800;
+    let url = presigned(&h, &c, "GET", &key, soon);
+    assert_eq!(plain(&h, Method::GET, &url).await, (StatusCode::OK, Bytes::from_static(b"book")));
+
+    // It names one object and one method, and nothing in it may change.
+    let other = format!("{}/push/b.pdf", h.uid());
+    h.put(&c, &other, b"other").await;
+    let query = url.split_once('?').unwrap().1;
+    let changed = [
+        (Method::GET, format!("/{other}?{query}")),
+        (Method::GET, url.replace(&soon.to_string(), &(soon + 1).to_string())),
+        (Method::GET, format!("{url}&x=1")),
+        (Method::GET, format!("{url}&Expires={soon}")),
+        (Method::GET, url.replace("security-token", "token")),
+        (Method::GET, url.split("&Signature").next().unwrap().to_owned()),
+        (Method::HEAD, url.clone()),
+        (Method::DELETE, url.clone()),
+        (Method::DELETE, presigned(&h, &c, "DELETE", &key, soon)),
+        (Method::PUT, presigned(&h, &c, "PUT", &key, soon)),
+    ];
+    for (method, uri) in changed {
+        let s = plain(&h, method.clone(), &uri).await.0;
+        assert!(s.is_client_error(), "{method} {uri}: {s}");
+    }
+    assert_eq!(h.blob_rows().await.len(), 2);
+
+    h.now.fetch_add(1800, Ordering::SeqCst);
+    assert_eq!(plain(&h, Method::GET, &url).await.0, StatusCode::FORBIDDEN, "expired");
+    // An expiry far ahead does not outlive the credentials it was signed with.
+    let late = presigned(&h, &c, "GET", &key, soon + 30 * 24 * 3600);
+    assert_eq!(plain(&h, Method::GET, &late).await.0, StatusCode::OK);
+    h.now.fetch_add(1800, Ordering::SeqCst);
+    assert_eq!(plain(&h, Method::GET, &late).await.0, StatusCode::FORBIDDEN);
+}

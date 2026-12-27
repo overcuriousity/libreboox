@@ -8,6 +8,9 @@
 //! - `aliyunNLP`: the speech engine for dictation, whose address (`wssUrl`) is libreboox's
 //!   (`boox::ai::live`), with the speech key (secret `ai:speech-key`) in it. Looked up by
 //!   `configType` `asr`.
+//! - `feishuFY`: the translation engines the tablet offers. Looked up by `configType` `translate`;
+//!   this one entry leaves only ONYX, whose calls reach libreboox (`boox::ai::translate`). Without
+//!   it the tablet also offers Bing, and picks it unless its language is Chinese.
 //!
 //! A document `<uid>-cloudconfig-<key>` lives in Sync Gateway, scope `<uid>-MESSAGE` (the message
 //! channel the tablet replicates). The tablet picks it by `msgType` 4, `key` or `configType`,
@@ -15,8 +18,9 @@
 //! (proven); the other fields and the channel follow the message documents seen so far (inferred).
 //!
 //! Published at start ([`publish_at_start`]), after the owner saves the AI models
-//! or the OCR languages ([`publish_soon`]) and after a device revoke rotates the key ([`rotate_key`]). With the book
-//! summary or OCR not set up its document is off: `configStatus` 0, `active` 0, `content` `"{}"`.
+//! or the OCR languages ([`publish_soon`]) and after a device revoke rotates the key
+//! ([`rotate_key`]). With the book summary, OCR, dictation or translation not set up its document is
+//! off: `configStatus` 0, `active` 0, `content` `"{}"`.
 //! Publishing never logs the key, the document or its URL.
 //!
 //! The tablet decrypts every cloud-config `content` before it reads it
@@ -41,12 +45,10 @@ use crate::store::token;
 pub const KEY: &str = "aliyunAI";
 /// The OCR document's `key`: the engine whose calls go to the cluster's main API, so to libreboox.
 pub const OCR_KEY: &str = "feishuPageOCR";
-/// The OCR document's `configType`.
-const OCR_TYPE: &str = "pageOcr";
 /// The dictation document's `key`: the engine that takes its address from the document.
 pub const SPEECH_KEY: &str = "aliyunNLP";
-/// The dictation document's `configType`.
-const SPEECH_TYPE: &str = "asr";
+/// The translation document's `key`: the ONYX engine, whose calls go to libreboox.
+pub const TRANSLATE_KEY: &str = "feishuFY";
 /// A document's `msgType` (cloud config).
 pub const MSG_TYPE: i64 = 4;
 /// The first publish at start waits at most this long; then it retries in the background.
@@ -165,11 +167,12 @@ pub fn open(sealed: &str) -> Option<String> {
     Some(text.trim_end_matches(' ').to_owned())
 }
 
-/// The `configType` of the documents that are looked up by it.
+/// The `configType` the tablet looks a document up by, if it does.
 fn config_type(key: &str) -> Option<&'static str> {
     match key {
-        OCR_KEY => Some(OCR_TYPE),
-        SPEECH_KEY => Some(SPEECH_TYPE),
+        OCR_KEY => Some("pageOcr"),
+        SPEECH_KEY => Some("asr"),
+        TRANSLATE_KEY => Some("translate"),
         _ => None,
     }
 }
@@ -178,8 +181,9 @@ fn config_type(key: &str) -> Option<&'static str> {
 async fn document(st: &AppState, key: &str) -> Result<Value, Error> {
     let uid = st.store.uid().to_owned();
     let lang = crate::boox::cluster::cluster(&st.cfg, &uid, &st.store.bucket())["lang"].clone();
+    let ai = &st.settings.current().ai;
     let (on, content) = if key == OCR_KEY {
-        (i64::from(!st.settings.current().ai.ocr.is_empty()), "{}".to_owned())
+        (i64::from(!ai.ocr.is_empty()), "{}".to_owned())
     } else if key == SPEECH_KEY {
         if set_up(st, Feature::Transcription) {
             let url =
@@ -188,6 +192,8 @@ async fn document(st: &AppState, key: &str) -> Result<Value, Error> {
         } else {
             (0, "{}".to_owned())
         }
+    } else if key == TRANSLATE_KEY {
+        (i64::from(ai.model_for(Feature::Translation).is_some()), "{}".to_owned())
     } else if set_up(st, Feature::Summary) {
         let base = format!("{}/", st.cfg.base());
         (1, json!({"baseUrl": base, "apiKey": files_key(st).await?}).to_string())
@@ -221,14 +227,15 @@ pub async fn publish(st: &AppState) -> Result<(), Error> {
     let _one = PUBLISHING.lock().await;
     publish_one(st, KEY).await?;
     publish_one(st, OCR_KEY).await?;
-    publish_one(st, SPEECH_KEY).await
+    publish_one(st, SPEECH_KEY).await?;
+    publish_one(st, TRANSLATE_KEY).await
 }
 
 async fn publish_one(st: &AppState, key: &str) -> Result<(), Error> {
     let mut doc = document(st, key).await?;
     let id = doc_id(st.store.uid(), key);
     let old = st.gateway.get_doc(&id).await?;
-    // Never published, so nothing to take back: the tablet finds none either way.
+    // An engine not set up has no document to take back: the tablet finds none either way.
     if config_type(key).is_some() && old.is_none() && doc["active"] == 0 {
         return Ok(());
     }
@@ -365,6 +372,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let st = state(dir.path(), &fake).await;
         set_up_summary(&st).await;
+        let before = st.store.now();
         publish(&st).await.unwrap();
         let uid = st.store.uid().to_owned();
         let doc = fake.doc(&format!("{uid}-cloudconfig-aliyunAI")).unwrap();
@@ -383,7 +391,7 @@ mod tests {
         assert_eq!(c["apiKey"], key.as_str());
         assert!(key_matches(&st, &key).await.unwrap() && !key_matches(&st, "other").await.unwrap());
         let updated = doc["updatedAt"].as_i64().unwrap();
-        assert_eq!(updated, st.store.now() * 1000);
+        assert!((before * 1000..=st.store.now() * 1000).contains(&updated));
         assert_eq!(doc["createdAt"], updated);
         // The same document again is not rewritten.
         publish(&st).await.unwrap();
@@ -417,6 +425,29 @@ mod tests {
         assert_eq!((off["configStatus"].clone(), content(&off)), (json!(0), json!({})));
         assert_eq!(off["createdAt"], doc["createdAt"]);
         assert_eq!(off["_rev"], "3-fake");
+    }
+
+    /// The tablet looks up its translation engines by `configType`; the one entry leaves ONYX, whose
+    /// calls reach libreboox, as the only choice.
+    #[tokio::test]
+    async fn the_translation_document_follows_the_model() {
+        let fake = FakeGateway::start("neocloud").await;
+        let dir = tempfile::tempdir().unwrap();
+        let st = state(dir.path(), &fake).await;
+        let id = doc_id(st.store.uid(), TRANSLATE_KEY);
+        publish(&st).await.unwrap();
+        assert!(fake.doc(&id).is_none(), "nothing to take back");
+        // Translation falls back to the chat model.
+        set_up_summary(&st).await;
+        publish(&st).await.unwrap();
+        let on = fake.doc(&id).unwrap();
+        assert_eq!((on["key"].clone(), on["configType"].clone()), (json!("feishuFY"), json!("translate")));
+        assert_eq!((on["configStatus"].clone(), on["active"].clone()), (json!(1), json!(1)));
+        assert_eq!(content(&on), json!({}), "sealed, and nothing in it");
+        st.settings.update(&st.store, |i| i.ai.models.chat = None).await.unwrap();
+        publish(&st).await.unwrap();
+        let off = fake.doc(&id).unwrap();
+        assert_eq!((off["configStatus"].clone(), off["active"].clone()), (json!(0), json!(0)));
     }
 
     #[tokio::test]
