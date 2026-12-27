@@ -57,8 +57,9 @@ const SESSIONS_MAX: usize = 4;
 const MESSAGE_MAX: usize = 1024 * 1024;
 /// A connection on which nothing arrives for this long is closed.
 const IDLE: Duration = Duration::from_secs(30);
-/// One piece's transcription, the wait for a permit included.
-const ANSWER_WITHIN: Duration = Duration::from_secs(30);
+/// One piece's transcription, the wait for a permit included. Long, because a server that loads its
+/// model on demand took 30 seconds for the first answer.
+const ANSWER_WITHIN: Duration = Duration::from_secs(90);
 /// Pieces waiting for their transcription before no more audio is read.
 const WAITING_MAX: usize = 4;
 /// Interim text: the first after this much speech, then after this much more, or a third of the
@@ -441,7 +442,7 @@ impl<'a> Session<'a> {
                     st.ai.upstream.try_acquire().map_err(|_| none())?
                 };
                 let t = st.ai.client.transcribe(&up, &model, audio, "dictation.wav", language).await;
-                t.map(|t| t.text.trim().to_owned()).map_err(|e| Failed(FAILED_SERVER, upstream_failure(&e).1))
+                t.map(|t| one_line(&t.text)).map_err(|e| Failed(FAILED_SERVER, upstream_failure(&e).1))
             };
             tokio::time::timeout(ANSWER_WITHIN, call).await.unwrap_or_else(|_| Err(none()))
         })
@@ -505,6 +506,11 @@ async fn finished(work: &mut Option<Work>) -> (Option<Span>, Result<String, Fail
         Some(w) => (w.done, (&mut w.answer).await),
         None => std::future::pending().await,
     }
+}
+
+/// `text` on one line: some servers put a line break after each segment.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `text` with a space after it, so that the next sentence does not stick to it: the sync app adds

@@ -156,7 +156,7 @@ async fn open_end_sends_interim_text_and_each_sentence() {
     let dir = tempfile::tempdir().unwrap();
     let fake = FakeAi::start();
     fake.script(text("Hello"));
-    fake.script(text("Hello there."));
+    fake.script(text(" Hello\n there.\n")); // as whisper.cpp writes its segments
     fake.script(text("")); // a cough
     fake.script(text("Bye."));
     let (_h, addr) = serve(dir.path(), Some(&fake)).await;
