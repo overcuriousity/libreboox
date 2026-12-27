@@ -60,8 +60,8 @@ const IDLE: Duration = Duration::from_secs(30);
 /// One piece's transcription, the wait for a permit included. Long, because a server that loads its
 /// model on demand took 30 seconds for the first answer.
 const ANSWER_WITHIN: Duration = Duration::from_secs(90);
-/// Pieces waiting for their transcription before no more audio is read.
-const WAITING_MAX: usize = 4;
+/// Audio waiting for its transcription before no more is read (and pings go unanswered).
+const WAITING_MAX_MS: usize = 300_000;
 /// Interim text: the first after this much speech, then after this much more, or a third of the
 /// piece if that is longer (each request sends the whole piece again).
 const INTERIM_MS: usize = 1200;
@@ -338,7 +338,13 @@ impl<'a> Session<'a> {
                 };
                 return task.event(socket, name, payload).await;
             }
-            let reading = !self.ending && self.waiting.len() < WAITING_MAX;
+            let waiting: usize = self.waiting.iter().map(|u| u.samples.len()).sum();
+            // Also while ending: reading is what answers pings and notices that the tablet has gone.
+            let reading = waiting < WAITING_MAX_MS * self.rate as usize / 1000;
+            let ending = self.ending;
+            let message = async {
+                if ending { Ok(socket.recv().await) } else { tokio::time::timeout(IDLE, socket.recv()).await }
+            };
             tokio::select! {
                 (span, answer) = finished(&mut self.work) => {
                     self.work = None;
@@ -349,9 +355,10 @@ impl<'a> Session<'a> {
                         (None, Err(_)) => {}
                     }
                 }
-                msg = tokio::time::timeout(IDLE, socket.recv()), if reading => match msg {
+                msg = message, if reading => match msg {
                     Err(_) => return Err(End::Failed(Failed(FAILED_IDLE, MSG_IDLE))),
                     Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => return Err(End::Gone),
+                    Ok(Some(Ok(_))) if ending => {}
                     Ok(Some(Ok(Message::Binary(b)))) => self.hear(&b),
                     Ok(Some(Ok(Message::Text(t)))) => self.command(&t),
                     Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
@@ -508,8 +515,11 @@ async fn finished(work: &mut Option<Work>) -> (Option<Span>, Result<String, Fail
     }
 }
 
-/// `text` on one line: some servers put a line break after each segment.
+/// `text` on one line: some servers put a line break after each segment. whisper.cpp breaks inside
+/// words too and starts each new word with a space, so there the break itself stands for nothing.
 fn one_line(text: &str) -> String {
+    let marked = text.lines().any(|l| l.starts_with(' '));
+    let text = if marked { text.replace(['\r', '\n'], "") } else { text.to_owned() };
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -532,6 +542,22 @@ mod tests {
         for (text, want) in [("Hello.", "Hello. "), ("", ""), ("你好。", "你好。"), ("はい", "はい"), ("네", "네 ")]
         {
             assert_eq!(spaced(text.to_owned()), want);
+        }
+    }
+
+    #[test]
+    fn line_breaks_go_without_splitting_words() {
+        for (text, want) in [
+            (" Hello\n there.\n", "Hello there."),
+            // whisper.cpp breaks a line anywhere; a new word starts with its own space.
+            (
+                " die Herstellung von Masch\ninen zur\n Automatisierung",
+                "die Herstellung von Maschinen zur Automatisierung",
+            ),
+            ("One line.\nAnother.\r\nThird.", "One line. Another. Third."),
+            (" \n", ""),
+        ] {
+            assert_eq!(one_line(text), want);
         }
     }
 

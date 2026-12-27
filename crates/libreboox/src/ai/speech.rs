@@ -10,10 +10,11 @@
 use std::collections::VecDeque;
 
 const FRAME_MS: usize = 30;
-/// The RMS (of 16-bit samples) below which a frame is never speech.
-const QUIET: f64 = 100.0;
+/// The RMS (of 16-bit samples) below which a frame is never speech. Low: in quiet recordings of real
+/// speakers half the speech lies below 40.
+const QUIET: f64 = 15.0;
 const OVER_NOISE: f64 = 3.0;
-/// The noise floor assumed until a second of audio has been heard.
+/// The highest noise floor assumed until a second of audio has been heard.
 const FIRST_FLOOR: f64 = 40.0;
 const FLOOR_FRAMES: usize = 3000 / FRAME_MS;
 const FLOOR_AFTER: usize = 1000 / FRAME_MS;
@@ -140,10 +141,8 @@ impl Segmenter {
     }
 
     fn floor(&self) -> f64 {
-        if self.levels.len() < FLOOR_AFTER {
-            return FIRST_FLOOR;
-        }
-        self.levels.iter().copied().fold(f64::INFINITY, f64::min)
+        let most = if self.levels.len() < FLOOR_AFTER { FIRST_FLOOR } else { f64::INFINITY };
+        self.levels.iter().copied().fold(most, f64::min)
     }
 
     fn keep_last(&mut self, n: usize) {
@@ -217,6 +216,19 @@ mod tests {
         let mut s = Segmenter::new(RATE, 800);
         assert!(run(&mut s, &voice(600, 400)).is_empty());
         assert_eq!(s.finish().map(|u| (u.start_ms, u.end_ms)), Some((0, 600)));
+    }
+
+    /// Recordings of real speakers were this quiet.
+    #[test]
+    fn quiet_speech_is_heard_from_its_start() {
+        for before in [100, 300, 2000] {
+            let quiet: Vec<i16> = voice(1500, 40).iter().map(|s| if s.abs() == 10 { s / 5 } else { *s }).collect();
+            let mut s = Segmenter::new(RATE, 800);
+            let mut u = run(&mut s, &[noise(before, 2), quiet, noise(1200, 2)].concat());
+            u.extend(s.finish());
+            assert_eq!(u.len(), 1, "after {before} ms");
+            assert!(u[0].start_ms <= before as u64 && u[0].end_ms >= before as u64 + 1400, "after {before} ms");
+        }
     }
 
     #[test]
