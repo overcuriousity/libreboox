@@ -4,6 +4,14 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.29] - 2026-12-27
+
+### Fixed
+
+- **Dictation** hears quiet speech. Speech far below the usual recording level was taken for silence, so words or whole sentences were missing.
+- **Dictation** with a Whisper model no longer splits words ("Masch inen").
+- **Dictation** answers the connection's keepalive while it waits for the last text, so a slow model no longer costs the text in a client that checks for it.
+
 ## [2026.12.28] - 2026-12-27
 
 ### Added

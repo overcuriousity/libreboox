@@ -180,6 +180,26 @@ async fn open_end_sends_interim_text_and_each_sentence() {
     c.expect("TranscriptionCompleted").await;
 }
 
+/// Clients close a connection whose pings stay unanswered, and the last text can take long.
+#[tokio::test]
+async fn pings_are_answered_while_the_last_text_is_awaited() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeAi::start();
+    fake.script(Script::Delay(Duration::from_secs(2), Box::new(text("Hello."))));
+    let (_h, addr) = serve(dir.path(), Some(&fake)).await;
+    let mut c = Client::open(&addr, SPEECH, HOST).await.unwrap();
+    c.command("SpeechTranscriber", "StartTranscription", start(false, false)).await;
+    c.expect("TranscriptionStarted").await;
+    c.say(&voice(900)).await;
+    c.command("SpeechTranscriber", "StopTranscription", json!({})).await;
+    c.0.send(Message::Ping("p".into())).await.unwrap();
+    let next = tokio::time::timeout(Duration::from_secs(1), c.0.next()).await.expect("a pong before the text");
+    assert!(matches!(next, Some(Ok(Message::Pong(_)))));
+    c.expect("SentenceBegin").await;
+    assert_eq!(c.expect("SentenceEnd").await["result"], "Hello. ");
+    c.expect("TranscriptionCompleted").await;
+}
+
 #[tokio::test]
 async fn silence_reaches_no_model() {
     let dir = tempfile::tempdir().unwrap();
