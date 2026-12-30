@@ -4,7 +4,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
-## [2026.12.30] - 2026-12-29
+## [2026.12.30] - 2026-12-30
 
 ### Changed
 

@@ -1,7 +1,7 @@
 # The libreboox Companion release every libreboox release bundles (release.yml downloads it, checks
 # it against these values and puts it into each release bundle as companion.apk). Written by the
 # companion repository's scripts/release.sh; see docs/guide.md, section 8.
-version=0.5.3
-url=https://github.com/overcuriousity/libreboox-companion/releases/download/v0.5.3/libreboox-companion-0.5.3.apk
-sha256=6ab6ec3d0bab847fd2f25ad585480e1f610f612c713aed304d8a091ea3f48218
+version=0.5.4
+url=https://github.com/overcuriousity/libreboox-companion/releases/download/v0.5.4/libreboox-companion-0.5.4.apk
+sha256=f40577b61829dba337ef7f2eb9045efaa54033978a2619765b1f7c44212735a0
 cert_sha256=ee4270a32f09d8f2f7b3889d5c5d1f37c27beb65947020f38f2cf6befbae01d3
