@@ -4,6 +4,8 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 
 ## [Unreleased]
 
+## [2026.12.30] - 2026-12-30
+
 ### Changed
 
 - **Sharing**: the bitvault address is marked as optional and corrected when you save: a missing `https://` is added, a pasted page is cut to the start page, and a redirect on the same host is followed.
@@ -11,6 +13,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ### Fixed
 
 - **Sharing**: "bitvault did not answer" named no cause. The message now stays on the page and tells apart a name that does not exist, a refused connection, a timeout, a certificate that is not accepted, and a server that is not a bitvault.
+- Companion 0.5.4 (bundled): names that exist only on your own network open with the BOOX filter on. The filter passes on the Wi-Fi's search domain and looks names up as Android does without it. Not confirmed on a tablet yet.
 
 ## [2026.12.29] - 2026-12-27
 
